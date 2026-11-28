@@ -29,7 +29,7 @@
     <button type="button" class="v933-action home-match-featured-control home-match-featured-toggle" data-home-featured-toggle data-pause="{{ ui('Pausar') }}" data-play="{{ ui('Reanudar') }}" data-paused-status="{{ ui('Avance automático pausado') }}" data-playing-status="{{ ui('Avance automático activado') }}" aria-label="{{ ui('Pausar') }}" data-home-featured-tooltip="{{ ui('Pausar') }}" aria-pressed="false">{{ control_icon('toggle') }}<span class="sr-only" data-home-featured-toggle-label>{{ ui('Pausar') }}</span></button>
   </div>
   <span class="sr-only" data-home-featured-status role="status" aria-live="polite" aria-atomic="true"></span>
-  <noscript><div class="home-match-featured-fallback">{{ ui('Ver todos') }}: {% for match in matches[1:] %}<a href="{{ '/match/' ~ match.get('id') }}">{{ match.get('safe_home') or match.get('client_home') or match.get('home_team') }} · {{ match.get('safe_away') or match.get('client_away') or match.get('away_team') }}</a>{% if not loop.last %} · {% endif %}{% endfor %}</div></noscript>
+  <noscript><div class="home-match-featured-fallback">{{ ui('Ver todos') }}: {% for match in matches[1:] %}<a href="{{ match_return_context(match.get('id'), false).get('href') if match_return_context is defined else '/match/' ~ match.get('id') }}">{{ match.get('safe_home') or match.get('client_home') or match.get('home_team') }} · {{ match.get('safe_away') or match.get('client_away') or match.get('away_team') }}</a>{% if not loop.last %} · {% endif %}{% endfor %}</div></noscript>
   {% endif %}
 </div>
 {% endif %}

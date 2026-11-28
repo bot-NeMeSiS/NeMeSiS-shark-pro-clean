@@ -4,6 +4,8 @@ No Flask imitation and no provider. This covers the existing DOM component and
 script in Chromium with an in-memory fetch transport. The separate HTTP tests
 cover the full application route. No external hostname/navigation is required.
 """
+from match_link_assertions import match_selector
+
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from email.utils import format_datetime
@@ -148,7 +150,7 @@ def status(page):
 
 def test_open_card_updates_in_place_and_preserves_navigation_and_focus(screen):
     page,t=screen
-    link=page.locator('a[href="/match/inplace-qa"]');link.focus()
+    link=page.locator(match_selector('inplace-qa'));link.focus()
     page.evaluate('window.savedArticle=document.querySelector("[data-canonical-live]")')
     deliver(page,t,changes={'home_score':2,'minute':70})
     assert page.locator('[data-v934-score]').inner_text()=='2 - 0'
@@ -260,7 +262,7 @@ def test_fresh_observation_restores_live_but_duplicate_old_observation_does_not(
 
 
 def test_terminal_update_withdraws_live_and_retains_focusable_match_link(screen):
-    page,t=screen;page.locator('a[href="/match/inplace-qa"]').focus()
+    page,t=screen;page.locator(match_selector('inplace-qa')).focus()
     deliver(page,t,changes={'status':'FT','home_score':2,'minute':90})
     assert status(page)==('FINISHED','false')
     assert page.locator('[data-v934-minute]').is_hidden()
@@ -268,7 +270,7 @@ def test_terminal_update_withdraws_live_and_retains_focusable_match_link(screen)
     assert page.locator('[data-directo-card-notice]').is_visible()
     assert page.locator('.v933-kpi[href="/live?f=live"] strong').inner_text()=='0'
     assert page.locator('.v933-kpi[href="/live?f=finished"] strong').inner_text()=='1'
-    assert page.locator('a[href="/match/inplace-qa"]').evaluate('(n)=>n===document.activeElement')
+    assert page.locator(match_selector('inplace-qa')).evaluate('(n)=>n===document.activeElement')
     deliver(page,t,elapsed=90)
     assert status(page)==('FINISHED','false')
 

@@ -219,7 +219,7 @@
     <div class="v933-launch-guide-grid is-compact">
       <a class="v933-launch-step" href="/directo" data-launch-step="live">{{ icon('live') }}<span>{{ ui("Directo") }}</span><strong>Ver directo</strong><small>1 toque.</small></a>
       <a class="v933-launch-step" href="/calendario" data-launch-step="match">{{ icon('calendar') }}<span>{{ ui("Calendario") }}</span><strong>{{ ui("Explorar") }}</strong><small>Todo el catálogo.</small></a>
-      <a class="v933-launch-step" href="{{ '/match/' ~ hero_match.get('id') if hero_match and hero_match.get('id') else '/calendario' }}" data-launch-step="match-center">{{ icon('shield') }}<span>Partido</span><strong>Detalle</strong><small>Contexto real.</small></a>
+      <a class="v933-launch-step" href="{{ match_return_context(hero_match.get('id'), false).get('href') if match_return_context is defined and hero_match and hero_match.get('id') else ('/match/' ~ hero_match.get('id') if hero_match and hero_match.get('id') else '/calendario') }}" data-launch-step="match-center">{{ icon('shield') }}<span>Partido</span><strong>Detalle</strong><small>Contexto real.</small></a>
       <a class="v933-launch-step" href="/shark" data-launch-step="shark">{{ icon('shark') }}<span>SHARK</span><strong>{{ ui("Evidencia") }}</strong><small>Sin promesas.</small></a>
       <a class="v933-launch-step" href="/favoritos" data-launch-step="favorites">{{ icon('star') }}<span>{{ ui("Favoritos") }}</span><strong>Personal</strong><small>Tu radar.</small></a>
       <a class="v933-launch-step" href="/soporte" data-launch-step="support">{{ icon('support') }}<span>{{ ui("Ayuda") }}</span><strong>{{ ui("Soporte") }}</strong><small>{{ ui("Cuando lo necesites") }}</small></a>

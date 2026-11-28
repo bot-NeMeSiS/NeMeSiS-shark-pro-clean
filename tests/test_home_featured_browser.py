@@ -5,6 +5,8 @@ provider, API, account mutation or production clock is exercised here. Fixed
 NOW belongs to the existing pure canonical fixture builder; only page.clock
 and an explicitly simulated browser visibility signal control presentation.
 """
+from match_link_assertions import match_selector, is_match_href, is_match_url
+
 from contextlib import contextmanager
 from copy import deepcopy
 from datetime import timedelta
@@ -222,7 +224,7 @@ def test_mixed_today_carousel_preserves_bounded_unique_fixtures_and_native_links
             hidden = root.locator(SLIDE + '[hidden]')
             assert hidden.count() == len(featured_ids) - 1
             assert hidden.evaluate_all('nodes => nodes.every(node => node.inert)')
-            link = root.locator(SLIDE + ':visible a[href="/match/' + identity + '"]')
+            link = root.locator(SLIDE + ':visible ' + match_selector(identity))
             assert link.count() == 1 and link.is_visible()
             page.clock.run_for(9000)
             assert _visible_id(page) == identity
@@ -233,8 +235,8 @@ def test_mixed_today_carousel_preserves_bounded_unique_fixtures_and_native_links
         assert _visible_id(page) == featured_ids[0]
         _assert_clean(page, trace)
         target = featured_ids[0]
-        root.locator(SLIDE + ':visible a[href="/match/' + target + '"]').click()
-        page.wait_for_url(ORIGIN + '/match/' + target)
+        root.locator(SLIDE + ':visible ' + match_selector(target)).click()
+        page.wait_for_url(lambda url: is_match_url(url, target, ORIGIN))
         _assert_clean(page, trace)
 
 
@@ -300,15 +302,15 @@ def test_actual_ssr_keeps_empty_single_and_two_card_controls(
                 # both native links; JavaScript is unnecessary for navigation.
                 if slides == 2:
                     second = hidden.locator(CARD).get_attribute("data-v934-match-id")
-                    link = page.locator(FEATURED + ' noscript a[href="/match/' + second + '"]')
+                    link = page.locator(FEATURED + ' noscript ' + match_selector(second))
                     assert link.is_visible()
                     target = second
                 else:
                     target = first
-                    link = page.locator(FEATURED + ' a[href="/match/' + target + '"]').last
+                    link = page.locator(FEATURED + ' ' + match_selector(target)).last
                 link.focus()
                 page.keyboard.press("Enter")
-                page.wait_for_url(ORIGIN + "/match/" + target)
+                page.wait_for_url(lambda url: is_match_url(url, target, ORIGIN))
         _assert_clean(page, trace, javascript=javascript)
 
 
@@ -350,11 +352,11 @@ def test_nine_second_rotation_then_manual_keyboard_keeps_the_exact_fixture_link(
         previous.focus()
         page.keyboard.press("Shift+Tab")
         focused = page.locator(":focus")
-        assert focused.get_attribute("href") == "/match/" + ids[1]
+        assert is_match_href(focused.get_attribute("href"), ids[1])
         assert focused.evaluate("node => !node.closest('[hidden],[inert]')")
         _assert_clean(page, trace)
         page.keyboard.press("Enter")
-        page.wait_for_url(ORIGIN + "/match/" + ids[1])
+        page.wait_for_url(lambda url: is_match_url(url, ids[1], ORIGIN))
         _assert_clean(page, trace)
 
 
@@ -368,17 +370,17 @@ def test_native_pointer_gesture_cannot_change_target_at_the_timer_boundary(
         _arm_auto_by_native_mouse_exit(page)
         identity = _visible_id(page)
         page.clock.run_for(8990)
-        link = page.locator(FEATURED + " " + SLIDE + ':visible a[href="/match/' + identity + '"]').last
+        link = page.locator(FEATURED + " " + SLIDE + ':visible ' + match_selector(identity)).last
         box = link.bounding_box()
         assert box
         page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
         page.mouse.down()
         page.clock.run_for(30)
         assert _visible_id(page) == identity
-        assert link.get_attribute("href") == "/match/" + identity
+        assert is_match_href(link.get_attribute("href"), identity)
         _assert_clean(page, trace)
         page.mouse.up()
-        page.wait_for_url(ORIGIN + "/match/" + identity)
+        page.wait_for_url(lambda url: is_match_url(url, identity, ORIGIN))
         _assert_clean(page, trace)
 
 
@@ -421,7 +423,7 @@ def test_browser_visibility_and_reduced_motion_pause_without_removing_manual_acc
         assert _visible_id(page) == second
         page.locator("[data-home-featured-prev]").click()
         assert _visible_id(page) == first
-        assert page.locator(FEATURED + ' ' + SLIDE + ':visible a[href="/match/' + first + '"]').last.is_visible()
+        assert page.locator(FEATURED + ' ' + SLIDE + ':visible ' + match_selector(first)).last.is_visible()
         _assert_clean(page, trace)
 
 
@@ -480,8 +482,8 @@ def test_interrupted_dom_pointer_can_resume_only_after_visible_explicit_play(
             "nodes => nodes.map(node => node.dataset.v934MatchId)") == identities
         assert root.locator('a[href^="/match/"]').evaluate_all(
             "nodes => nodes.map(node => node.getAttribute('href'))") == hrefs
-        link = root.locator(SLIDE + ':visible a[href="/match/' + second + '"]').last
-        assert link.is_visible() and link.get_attribute("href") == "/match/" + second
+        link = root.locator(SLIDE + ':visible ' + match_selector(second)).last
+        assert link.is_visible() and is_match_href(link.get_attribute("href"), second)
         assert status.get_attribute("aria-live") == "polite"
         assert status.inner_text() == play_announcement
         _assert_clean(page, trace)
@@ -528,7 +530,7 @@ def test_professional_feature_keeps_controls_and_height_stable_with_long_real_fi
                 assert name.evaluate('node => getComputedStyle(node).webkitLineClamp') in ('none', 'unset')
             assert visible.locator('[data-v934-score]').inner_text() == '0 - 0'
             assert visible.locator('[data-v934-minute]:visible').count() == 0
-            assert visible.locator('a[href="/match/' + identity + '"]').count() == 1
+            assert visible.locator(match_selector(identity)).count() == 1
             assert root.locator(SLIDE + '[hidden]').evaluate_all('nodes => nodes.every(node => node.inert)')
 
         def geometry():
@@ -721,5 +723,5 @@ def test_featured_badge_reflects_same_card_favorite_control_including_static_fea
         button.evaluate("node => node.setAttribute('aria-pressed', 'false')")
         expect(badge).to_be_hidden()
         assert button.get_attribute('data-value') == identity
-        assert card.locator('a[href="/match/' + identity + '"]').count() == 1
+        assert card.locator(match_selector(identity)).count() == 1
         _assert_clean(page, trace)

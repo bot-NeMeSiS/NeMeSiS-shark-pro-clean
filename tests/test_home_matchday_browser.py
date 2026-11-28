@@ -1,4 +1,6 @@
 """Synthetic Home in Chromium: visible agenda, real styles and GET navigation."""
+from match_link_assertions import match_selector, is_match_url
+
 from datetime import datetime
 import mimetypes
 from pathlib import Path
@@ -93,7 +95,7 @@ def test_matchday_is_visible_diverse_and_navigable(browser,app_module,width,lang
                     page.locator('[data-home-featured-next]').click()
                     assert card.is_visible()
                 else:
-                    fallback=page.locator('[data-home-featured] noscript a[href="/match/'+identity+'"]')
+                    fallback=page.locator('[data-home-featured] noscript '+match_selector(identity))
                     assert fallback.count()==1 and fallback.is_visible()
         assert day['upcoming']['total']==6
         assert page.locator('[data-sports-priority="upcoming"] a[href^="/calendario?lane=week&date="]').count()>=1
@@ -103,14 +105,14 @@ def test_matchday_is_visible_diverse_and_navigable(browser,app_module,width,lang
         if language=='es' and javascript:
             page.screenshot(path=str(tmp_path/f'home-{width}.png'),full_page=True)
             page.screenshot(path=str(tmp_path/f'home-{width}-viewport.png'))
-        link=page.locator('[data-v934-match-id="qa-laliga"] a[href="/match/qa-laliga"]').last
+        link=page.locator('[data-v934-match-id="qa-laliga"] '+match_selector('qa-laliga')).last
         if not link.is_visible():
             if javascript:page.locator('[data-home-featured-next]').click()
-            else:link=page.locator('[data-home-featured] noscript a[href="/match/qa-laliga"]')
+            else:link=page.locator('[data-home-featured] noscript '+match_selector('qa-laliga'))
         # Native focus scrolls the link into view and works with scripts disabled;
         # avoid Playwright's animation/stability scroll polling in no-JS contexts.
         link.focus();page.keyboard.press('Enter')
-        page.wait_for_url('**/match/qa-laliga')
+        page.wait_for_url(lambda url: is_match_url(url, 'qa-laliga', 'https://home.invalid'))
         assert not errors
         assert all(method=='GET' and not path.startswith('/api/') for method,path in calls)
     finally:context.close()

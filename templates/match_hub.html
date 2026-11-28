@@ -61,7 +61,8 @@
                 </div>
                 <div class="match-list">
                   {% for m in league.matches %}
-                    <article class="match-row premium-row">
+                    {% set return_nav = match_return_context(m.id) if match_return_context is defined else {} %}
+                    <article{% if return_nav.get('anchor') %} id="{{ return_nav.anchor }}" data-match-return-anchor="true"{% endif %} class="match-row premium-row">
                       <div class="match-hour">{{ m|match_time_short }}</div>
                       <a class="team mini-team team-link" href="{{ sports_match_team_href(m, 'home') }}">{{ crest(m|team_identity('home'), m.safe_home or m.home_team, 'small') }}<strong>{{ m.safe_home or m.home_team }}</strong></a>
                       <div class="scoreline"><span class="state-badge {{ m.live_depth.badge }}">{{ m.live_depth.label }}</span><span>{{ m.live_depth.score or 'vs' }}</span></div>
@@ -69,7 +70,7 @@
                       <div class="row-actions">
                         {% if m.has_highlights %}<span class="tag">▶ Resumen</span>{% endif %}
                         {% if m.bookmaker %}<span class="tag">Cuotas</span>{% endif %}
-                        <a class="mini-link" href="/match/{{ m.id }}{% if m.has_highlights %}#match-section-video{% endif %}">{{ 'Ver resumen' if m.has_highlights else 'Detalle' }}</a>
+                        <a class="mini-link" href="{{ return_nav.get('href') or '/match/' ~ m.id }}{% if m.has_highlights %}#match-section-video{% endif %}">{{ 'Ver resumen' if m.has_highlights else 'Detalle' }}</a>
                       </div>
                     </article>
                   {% endfor %}
@@ -110,7 +111,8 @@
   {% if items %}
   <div class="grid">
     {% for m in items[:12] %}
-    <a class="card match-card" href="/match/{{ m.id }}">
+    {% set return_nav = match_return_context(m.id) if match_return_context is defined else {} %}
+    <a{% if return_nav.get('anchor') %} id="{{ return_nav.anchor }}" data-match-return-anchor="true"{% endif %} class="card match-card" href="{{ return_nav.get('href') or '/match/' ~ m.id }}">
       <div class="match-top"><div><div class="comp-name">{{ (m.safe_competition or m.competition_name or m.league_name)|competition_es }}</div><div class="small">{{ m|match_time_label }}</div></div><div class="time">{{ m.live_depth.minute }}</div></div>
       <div class="teams">
         <div class="team">{{ crest(m|team_identity('home'), m.safe_home or m.home_team, 'compact') }}<strong>{{ m.safe_home or m.home_team }}</strong></div>

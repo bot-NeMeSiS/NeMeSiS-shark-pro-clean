@@ -1,4 +1,6 @@
 """Home-only presentation preserves sports identity and default shared consumers."""
+from match_link_assertions import is_match_href
+
 from pathlib import Path
 import pytest
 from jinja2 import ChoiceLoader, DictLoader
@@ -28,7 +30,7 @@ def test_home_preview_region_is_bounded_labelled_and_keeps_match_links(app_modul
     assert [n['attrs']['data-v934-match-id'] for n in cards]==[f'QA-{i}' for i in range(min(3,count))]
     for card in cards:
         identity=card['attrs']['data-v934-match-id']
-        assert any(n['attrs'].get('href')=='/match/'+identity and card in n['parents'] for n in dom.nodes)
+        assert any(is_match_href(n['attrs'].get('href'), identity) and card in n['parents'] for n in dom.nodes)
         number=identity.rsplit('-',1)[-1]
         crests=[n['attrs']['title'] for n in dom.nodes if card in n['parents'] and 'v933-team-logo' in n['attrs'].get('class','')]
         assert crests==[f'Home {number}',f'Away {number}']

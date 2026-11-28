@@ -54,8 +54,9 @@
     <div class="ns16-match-row is-four">
     {% for item in retained %}
       {% set state = item.realtime_state %}
-      <article class="v933-panel" data-directo-observation-id="{{ item.id }}">
-        <h3><a href="/match/{{ item.id }}">{{ item.home_team }} · {{ item.away_team }}</a></h3>
+      {% set return_nav = match_return_context(item.id) if match_return_context is defined else {} %}
+      <article{% if return_nav.get('anchor') %} id="{{ return_nav.anchor }}" data-match-return-anchor="true"{% endif %} class="v933-panel" data-directo-observation-id="{{ item.id }}">
+        <h3><a href="{{ return_nav.get('href') or '/match/' ~ item.id }}">{{ item.home_team }} · {{ item.away_team }}</a></h3>
         <p>{{ item.competition_name }}</p>
         <p>{{ ui('Última observación') }} · <time datetime="{{ state.provider_observed_at }}">{{ item.observed_label }}</time></p>
         {% if state.score_home is not none and state.score_away is not none %}

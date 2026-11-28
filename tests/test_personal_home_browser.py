@@ -1,4 +1,6 @@
 """Local rendered templates; no production accounts or provider calls."""
+from match_link_assertions import match_selector, is_match_url
+
 import mimetypes
 import re
 from pathlib import Path
@@ -100,19 +102,19 @@ def test_personal_home_get_navigation_and_layout(browser,app_module,width):
         assert agenda.locator('[data-v934-match-id]:visible').count()==3
         assert panel.locator('[data-v934-match-id]:visible').count()==3
         for identity in expected_ids:
-            link=panel.locator('[data-v934-match-id="'+identity+'"] a[href="/match/'+identity+'"]').last
+            link=panel.locator('[data-v934-match-id="'+identity+'"] '+match_selector(identity)).last
             if not link.is_visible():
-                link=featured.locator('noscript a[href="/match/'+identity+'"]')
+                link=featured.locator('noscript '+match_selector(identity))
             assert link.count()==1 and link.is_visible()
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth+1')
         if width in (390,1440):
             output=ROOT/'data/local_dev/personal-home-qa'
             output.mkdir(parents=True,exist_ok=True)
             page.screenshot(path=str(output/f'home-{width}.png'))
-        link=panel.locator('[data-v934-match-id="personal-qa-0"] a[href="/match/personal-qa-0"]').last
+        link=panel.locator('[data-v934-match-id="personal-qa-0"] '+match_selector('personal-qa-0')).last
         if not link.is_visible():
-            link=featured.locator('noscript a[href="/match/personal-qa-0"]')
+            link=featured.locator('noscript '+match_selector('personal-qa-0'))
         link.click()
-        page.wait_for_url('https://personal.invalid/match/personal-qa-0')
+        page.wait_for_url(lambda url: is_match_url(url, 'personal-qa-0', 'https://personal.invalid'))
         assert all(method=='GET' for method in calls)
     finally: context.close()
