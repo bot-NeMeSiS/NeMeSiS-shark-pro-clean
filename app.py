@@ -18015,11 +18015,18 @@ def get_matches(date=None, lane="today"):
 def get_upcoming_matches(start_date=None, days=7, limit=300):
     start_date = start_date or today_iso()
     end_date = (datetime.fromisoformat(start_date).date() + timedelta(days=int(days))).isoformat()
-    query = """SELECT * FROM matches
+    from engines.fixture_admission_order import scheduled_admission_order
+    from engines.v935_launch_trust_engine import madrid_now
+    status_hint = "LOWER(TRIM(REPLACE(REPLACE(status,'_',' '),'-',' '))) IN ('ns','not started','scheduled','programado','fixture','upcoming','proximo','próximo')"
+    admission, admission_params = scheduled_admission_order(
+        {'kickoff_iso', 'match_date', 'kickoff_time', 'match_time'},
+        madrid_now(), status_hint, upcoming_only=True,
+    )
+    query = f"""SELECT * FROM matches
                WHERE match_date>=? AND match_date<=?
-               ORDER BY match_date, kickoff_time, priority DESC, competition_name
+               ORDER BY {admission}, match_date, kickoff_time, priority DESC, competition_name
                LIMIT ?"""
-    raw_data = list(preserve_match_observations([item for item in rows(query, (start_date, end_date, int(limit))) if not is_fake_match(item)]))
+    raw_data = list(preserve_match_observations([item for item in rows(query, (start_date, end_date, *admission_params, int(limit))) if not is_fake_match(item)]))
     _prefetch_home_timelines(raw_data)
     data = []
     for item in raw_data:
@@ -19171,6 +19178,8 @@ def _v931_read_table_rows(table, limit=600):
                 admission_order = ""
                 recent_live_order = ""
                 recent_live_params = []
+                scheduled_clock_order = ""
+                scheduled_clock_params = []
                 selection_policy = "current_upcoming_then_history"
                 if "status" in columns:
                     # Admission hints only, never LIVE authorization. On dense
@@ -19190,6 +19199,12 @@ def _v931_read_table_rows(table, limit=600):
                         return ",".join("'" + value.replace("'", "''") + "'" for value in sorted(values))
                     live_candidate = f"{status_value} IN ({status_literals(live_candidates)})"
                     scheduled_candidate = f"{status_value} IN ({status_literals(scheduled_candidates)})"
+                    from engines.fixture_admission_order import scheduled_admission_order
+                    from engines.v935_launch_trust_engine import madrid_now
+                    scheduled_clock_hint, scheduled_clock_params = scheduled_admission_order(
+                        columns, madrid_now(), scheduled_candidate,
+                    )
+                    scheduled_clock_order = f" {scheduled_clock_hint},"
                     # A match may still be LIVE after Madrid midnight. Keep
                     # recent own-clock hints ahead of the date-ranked window;
                     # native identity/lifecycle/freshness remain final gates.
@@ -19222,13 +19237,15 @@ def _v931_read_table_rows(table, limit=600):
                     )
                 order_sql = (
                     f" ORDER BY{recent_live_order} CASE WHEN {date_value} >= ? THEN 0 ELSE 1 END ASC,"
+                    f"{scheduled_clock_order}"
                     f" CASE WHEN {date_value} >= ? THEN {date_value} END ASC,"
                     f"{admission_order}"
                     f" CASE WHEN {date_value} >= ? THEN {kickoff_value} END ASC,"
                     f" CASE WHEN {date_value} < ? THEN {date_value} END DESC,"
                     f" {history_value} DESC"
                 )
-                query_params = recent_live_params + [today] * (6 if admission_order else 4) + [int(limit)]
+                query_params = (recent_live_params + [today] + scheduled_clock_params
+                                + [today] * (5 if admission_order else 3) + [int(limit)])
         if table == "matches":
             from engines.bounded_fixture_read import read_match_rows
             records = read_match_rows(conn, order_sql, query_params)
