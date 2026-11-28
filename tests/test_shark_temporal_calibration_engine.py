@@ -204,3 +204,16 @@ def test_cli_fixture_evaluation_is_read_only_and_not_a_model_release(tmp_path, m
     assert tool.main() == 2
     assert json.loads(capsys.readouterr().out)['state'] == 'FORECAST_FIXTURE_NOT_FOUND'
     assert hashlib.sha256(path.read_bytes()).hexdigest() == before
+
+
+
+@pytest.mark.parametrize('probabilities,expected', [
+    ((0.2, 0.3, 0.5), (0.0, 0.0, 1.0)),
+    ((0.5, 0.5, 0.0), (0.5, 0.5, 0.0)),
+    ((1/3, 1/3, 1/3), (1/3, 1/3, 1/3)),
+])
+def test_admitted_tiny_temperature_cannot_produce_nan(probabilities, expected):
+    import math
+    result = scale_probabilities(probabilities, 5e-324)
+    assert all(math.isfinite(p) for p in result)
+    assert result == pytest.approx(expected)

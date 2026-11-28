@@ -23,9 +23,9 @@ def scale_probabilities(probabilities, temperature):
             or any(type(p) not in (int, float) or not math.isfinite(p) or not 0 <= p <= 1
                    for p in probabilities) or abs(sum(probabilities) - 1) > 1e-9):
         raise ValueError('INVALID_PROBABILITIES')
-    logits = [math.log(max(1e-12, p)) / temperature for p in probabilities]
+    logits = [math.log(max(1e-12, p)) for p in probabilities]
     peak = max(logits)
-    weights = [math.exp(value - peak) for value in logits]
+    weights = [math.exp((value - peak) / temperature) for value in logits]
     total = sum(weights)
     return tuple(value / total for value in weights)
 
