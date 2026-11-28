@@ -540,7 +540,7 @@ def normalize_timeline_event_entity(
             event_type = "unknown"
     else:
         event_type = EVENT_TYPE_ALIASES.get(combined) or EVENT_TYPE_ALIASES.get(normalized_raw, "unknown")
-    minute = _number(data.get("minute") or data.get("elapsed") or data.get("time"))
+    minute = _number(next((data.get(key) for key in ("minute", "elapsed", "time") if data.get(key) not in (None, "")), None))
     added = _number(data.get("added_time") or data.get("extra")) or 0
     team_name = _text(data.get("team") or data.get("team_name"), 140)
     team_side = "home" if team_name and team_name == _text(home_team, 140) else "away" if team_name and team_name == _text(away_team, 140) else ""
@@ -634,7 +634,7 @@ def normalize_timeline_events(
         seen_ids.add(event["canonical_event_id"])
         seen_facts.add(fact_key)
         normalized.append(event)
-    return sorted(normalized, key=lambda item: ((item.get("minute") or 99999), item.get("added_time") or 0, item["canonical_event_id"]))
+    return sorted(normalized, key=lambda item: ((item.get("minute") if item.get("minute") is not None else 99999), item.get("added_time") or 0, item["canonical_event_id"]))
 
 
 def normalize_evidence_entity(

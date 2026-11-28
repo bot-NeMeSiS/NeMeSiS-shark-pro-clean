@@ -4,6 +4,7 @@ from engines.v935_launch_trust_engine import match_status_truth
 
 
 REAL_TIME_STATES = {
+    "stale": {"label": "Actualizaci\u00f3n pendiente", "badge": "stale", "refresh_seconds": 90, "weight": 10},
     "upcoming": {"label": "Proximo", "badge": "upcoming", "refresh_seconds": 90, "weight": 45},
     "live": {"label": "Live", "badge": "live", "refresh_seconds": 20, "weight": 100},
     "halftime": {"label": "Descanso", "badge": "half", "refresh_seconds": 35, "weight": 88},
@@ -19,6 +20,8 @@ def real_time_state(match):
         key = "halftime"
     elif lifecycle == "LIVE" and not truth.get("status_conflict"):
         key = "live"
+    elif lifecycle == "STALE":
+        key = "stale"
     elif lifecycle in {"FINISHED", "ARCHIVED"}:
         key = "finished"
     elif lifecycle in {"POSTPONED", "SUSPENDED", "CANCELLED", "ABANDONED", "RESULT_PENDING", "INCOMPLETE"}:

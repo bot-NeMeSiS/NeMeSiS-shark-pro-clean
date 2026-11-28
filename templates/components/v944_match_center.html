@@ -381,6 +381,9 @@
 {% set event_summary = context.get('event_summary') or {} %}
 {{ panel_start('Timeline', component, 'Cronología', 'Hechos confirmados del partido.', 'timeline') }}
   {% if event_summary.get('available') %}
+  {% if event_summary.get('saved_fixture_snapshot') %}
+  <p class="v944-panel-footnote">{{ ui('Eventos guardados de este partido; no indican actividad en directo.') }}</p>
+  {% endif %}
   <ol class="v944-timeline" data-event-source="{{ event_summary.get('source') or '' }}" data-timeline-event-contract="{{ event_summary.get('contract') or '' }}">
     {% for event in event_summary.get('items') or [] %}
     {% set event_label = event.get('label') or '' %}
