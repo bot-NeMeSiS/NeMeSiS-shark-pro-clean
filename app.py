@@ -8868,12 +8868,29 @@ def _prediction_membership_sql(alias, user_membership):
 
 def normalize_pick_row(pick):
     pick = dict(pick or {})
+    from engines.editorial_quote_publication import presentation as editorial_presentation, SOURCE as editorial_source
+    editorial = pick.get("source") == editorial_source
+    if editorial:
+        evidence = editorial_presentation(pick)
+        pick.update(evidence)
+        # Keep staff custody identifiers out of normalized client payloads.
+        try:
+            raw_editorial = json.loads(pick.get("raw_json") or "{}")
+        except (ValueError, TypeError, RecursionError):
+            raw_editorial = {}
+        if isinstance(raw_editorial, dict):
+            raw_editorial.pop("reviewer_id", None)
+            pick["raw_json"] = json.dumps(raw_editorial, ensure_ascii=False)
+        if not evidence:
+            pick.update(status="draft", odds_updated_at="unverified")
+        pick.update(confidence=None, stake_units=None, stake_euros_example=None, risk_level=None)
     raw_market = pick.get("market") or pick.get("pick_type")
     pick["market_is_fallback"] = not bool(str(raw_market or "").strip())
     pick["odds"] = as_float(pick.get("odds"), 0.0)
-    pick["confidence"] = max(1, min(100, as_int(pick.get("confidence"), 50)))
-    pick["stake_units"] = as_float(pick.get("stake_units"), 1.0)
-    pick["stake_euros_example"] = as_float(pick.get("stake_euros_example"), round(pick["stake_units"] * 10, 2))
+    if not editorial:
+        pick["confidence"] = max(1, min(100, as_int(pick.get("confidence"), 50)))
+        pick["stake_units"] = as_float(pick.get("stake_units"), 1.0)
+        pick["stake_euros_example"] = as_float(pick.get("stake_euros_example"), round(pick["stake_units"] * 10, 2))
     pick["status"] = normalize_pick_status(pick.get("status"))
     pick["risk_level"] = normalize_risk(pick.get("risk_level"))
     pick["membership_required"] = normalize_role(pick.get("membership_required") or "PRO")
@@ -8889,6 +8906,8 @@ def normalize_pick_row(pick):
     pick["home_badge_text"] = pick["home_identity"].get("flag_emoji") or pick["home_identity"].get("initials")
     pick["away_badge_text"] = pick["away_identity"].get("flag_emoji") or pick["away_identity"].get("initials")
     pick = enrich_pick_quality(pick)
+    if editorial:
+        pick.update(quality_score=None, quality_label="Revisión editorial", risk_level=None)
     pick = enrich_pick_analysis(pick)
     return pick
 
@@ -8982,6 +9001,14 @@ def create_or_update_pick(payload, pick_id=None, publish=False):
     status = normalize_pick_status(payload.get("status") or ("published" if publish else "draft"))
     published_at = now_iso() if status == "published" else payload.get("published_at")
     conn = db()
+    # The quote-review publisher owns its immutable original content.
+    conn.execute("BEGIN IMMEDIATE")
+    existing = conn.execute("SELECT source FROM picks WHERE id=?", (pick_id,)).fetchone()
+    if (str(pick_id).startswith("editorial-") or payload.get("source") == "editorial_quote_review"
+            or (existing and existing["source"] == "editorial_quote_review")):
+        conn.rollback()
+        conn.close()
+        return None
     conn.execute(
         """INSERT OR REPLACE INTO picks
            (id,match_id,match_date,competition_key,competition_name,home_team,away_team,pick_type,market,selection,odds,bookmaker,confidence,stake_units,stake_euros_example,risk_level,status,result_status,source,legal_note,reasoning,warning_reason,membership_required,raw_json,created_at,updated_at,published_at)
@@ -9088,6 +9115,12 @@ def ensure_auto_pick_from_recommendation(rec):
 def update_pick_status(pick_id, status):
     status = normalize_pick_status(status)
     conn = db()
+    conn.execute("BEGIN IMMEDIATE")
+    current = conn.execute("SELECT source FROM picks WHERE id=?", (pick_id,)).fetchone()
+    if current and current["source"] == "editorial_quote_review" and status != "archived":
+        conn.rollback()
+        conn.close()
+        return None
     conn.execute("UPDATE picks SET status=?, published_at=COALESCE(published_at, ?), updated_at=? WHERE id=?", (status, now_iso() if status == "published" else None, now_iso(), pick_id))
     conn.commit()
     conn.close()
@@ -9107,7 +9140,8 @@ def pick_stats():
         if rs == "pending":
             totals["pending_result"] += 1
     totals["avg_odds"] = round(sum(p.get("odds", 0) for p in all_rows) / len(all_rows), 2)
-    totals["avg_confidence"] = round(sum(p.get("confidence", 0) for p in all_rows) / len(all_rows), 1)
+    known_confidence = [p["confidence"] for p in all_rows if p.get("confidence") is not None]
+    totals["avg_confidence"] = round(sum(known_confidence) / len(known_confidence), 1) if known_confidence else None
     resolved = [p for p in all_rows if p.get("result_status") in {"won", "lost"}]
     if resolved:
         totals["winrate"] = round(100 * len([p for p in resolved if p.get("result_status") == "won"]) / len(resolved), 1)
@@ -25914,7 +25948,17 @@ def admin_picks_page():
     result = None
     if request.method == "POST":
         action = request.form.get("action") or "create"
-        if action in {"create", "publish"}:
+        if action == "publish_reviewed_quote":
+            from engines.editorial_quote_publication import publish_choice
+            from engines.combi_advisor_engine import CombiError
+            try:
+                result = publish_choice(DB_PATH, current_user_id(), request.form.get("choice_id"),
+                    request.form.get("review_revision"), request.form.get("editorial_reason"))
+                message = "Pronóstico editorial publicado con su cuota original." if result["created"] else "Esta revisión ya estaba publicada; no se ha duplicado."
+            except CombiError as error:
+                result = {"ok": False, "code": error.code}
+                message = str(error)
+        elif action in {"create", "publish"}:
             payload = dict(request.form)
             required = {
                 "match_id": str(payload.get("match_id") or "").strip(),
@@ -25927,14 +25971,23 @@ def admin_picks_page():
                 message = "Publicación bloqueada: se requiere partido, mercado, selección y cuota real válida."
             else:
                 result = create_or_update_pick(payload, publish=action == "publish")
-                message = "Pick publicado." if action == "publish" else "Pick guardado como borrador."
+                message = ("Pick publicado." if action == "publish" else "Pick guardado como borrador.") if result else "Esta publicación conserva su contenido original; revisa una nueva cuota para crear otra."
         elif action in {"archive", "published", "draft"}:
             result = update_pick_status(request.form.get("pick_id"), "archived" if action == "archive" else action)
-            message = "Estado del pick actualizado."
+            message = "Estado del pick actualizado." if result else "Esta publicación conserva su revisión original; puedes archivarla, pero no reabrirla ni modificarla."
     data, _summary = v932_safe_dashboard_data(request.path, scope="admin")
     data["admin_picks"] = v932_safe_context(request.path, "admin", "admin_picks", lambda: get_picks(limit=120, include_admin=True), [])
     data["pick_stats"] = v932_safe_context(request.path, "admin", "admin_pick_stats", pick_stats, {})
     data["matches_for_pick"] = v932_safe_context(request.path, "admin", "matches_for_pick", lambda: get_upcoming_matches(today_iso(), days=21, limit=220), [])
+    data["editorial_match_id"] = str(request.values.get("editorial_match_id") or "")[:180]
+    data["editorial_choices"] = []
+    if data["editorial_match_id"]:
+        from engines.editorial_quote_publication import read_choices
+        from engines.combi_advisor_engine import CombiError
+        try:
+            data["editorial_choices"] = read_choices(DB_PATH, current_user_id(), data["editorial_match_id"])
+        except CombiError as error:
+            message = str(error)
     return render_template("admin_picks.html", data=data, message=message, result=result)
 
 
@@ -33223,7 +33276,7 @@ def api_picks_create():
         return admin_json_forbidden()
     payload = request.get_json(silent=True) or dict(request.form or {})
     pick = create_or_update_pick(payload, publish=False)
-    return jsonify({"ok": True, "version": APP_VERSION, "pick": pick})
+    return jsonify({"ok": bool(pick), "version": APP_VERSION, "pick": pick}), (200 if pick else 409)
 
 
 @app.route("/api/picks/update", methods=["POST"])
@@ -33232,7 +33285,7 @@ def api_picks_update():
         return admin_json_forbidden()
     payload = request.get_json(silent=True) or dict(request.form or {})
     pick = create_or_update_pick(payload, pick_id=payload.get("id") or payload.get("pick_id"), publish=normalize_pick_status(payload.get("status")) == "published")
-    return jsonify({"ok": True, "version": APP_VERSION, "pick": pick})
+    return jsonify({"ok": bool(pick), "version": APP_VERSION, "pick": pick}), (200 if pick else 409)
 
 
 @app.route("/api/picks/publish", methods=["POST"])

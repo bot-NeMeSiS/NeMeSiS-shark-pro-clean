@@ -1,0 +1,27 @@
+<section class="v928-admin-panel" aria-labelledby="editorial-quote-title" data-editorial-quote-review>
+  <header><div><h2 id="editorial-quote-title">Publicar desde una cuota guardada</h2><p>Método: revisión editorial 1X2 con fundamento documentado, casa, precio y hora original del proveedor.</p></div></header>
+  <div class="v928-admin-panel-body">
+    <form class="v928-admin-form" method="get" action="/admin/picks">
+      <label><span>Partido que quieres revisar</span><select name="editorial_match_id" required><option value="">Selecciona un partido</option>{% for match in matches[:100] %}{% set ctx = match|match_madrid_context %}<option value="{{ match.get('id') }}"{% if data.get('editorial_match_id') == match.get('id') %} selected{% endif %}>{{ ctx.safe_home }} vs {{ ctx.safe_away }} · {{ ctx.client_time_label or '' }}</option>{% endfor %}</select></label>
+      <button class="v928-button" type="submit">Revisar cuotas guardadas</button>
+    </form>
+    {% if data.get('editorial_match_id') and not data.get('editorial_choices') %}<p role="status">No hay selecciones 1X2 con casa, hora original y cuota vigente verificables para este partido. No se publica una cuota inventada ni se consulta al proveedor desde aquí.</p>{% endif %}
+    {% for choice in data.get('editorial_choices') or [] %}
+    <article class="v928-admin-panel" data-editorial-choice>
+      <h3>{{ choice.home }} vs {{ choice.away }} · {{ choice.selection_label }}</h3>
+      <p>1X2 · Cuota {{ choice.odds }} · {{ choice.bookmaker }} · {{ choice.odds_source }}</p>
+      <p>Hora original de la cuota (Madrid): <time datetime="{{ choice.observed_at }}">{{ choice.observed_at|madrid_datetime_label }}</time></p>
+      <form class="v928-admin-form" method="post" action="/admin/picks">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="action" value="publish_reviewed_quote">
+        <input type="hidden" name="editorial_match_id" value="{{ data.get('editorial_match_id') }}">
+        <input type="hidden" name="choice_id" value="{{ choice.id }}">
+        <input type="hidden" name="review_revision" value="{{ choice.review_revision }}">
+        <label><span>Fundamento editorial y limitaciones de esta selección</span><textarea name="editorial_reason" required maxlength="2000" rows="3"></textarea></label>
+        <p>Publicación PRO, sólo +18. No incluye probabilidad calibrada ni unidades recomendadas. La distribución conserva los permisos, filtros y preferencias de Telegram existentes.</p>
+        <button class="v928-button is-primary" type="submit">Publicar revisión: {{ choice.selection_label }}</button>
+      </form>
+    </article>
+    {% endfor %}
+  </div>
+</section>

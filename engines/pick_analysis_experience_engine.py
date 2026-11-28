@@ -63,6 +63,18 @@ def pick_analysis_payload(pick: dict[str, Any]) -> dict[str, Any]:
     competition = _text(pick.get("competition_name") or pick.get("league_name"), "Competición")
     selection = _text(pick.get("selection_display") or pick.get("selection"), "Selección pendiente")
     market = _text(pick.get("market") or pick.get("pick_type"), "Mercado principal")
+    if pick.get("prediction_method") == "Revisión editorial":
+        reason = _clean_sentence(pick.get("reasoning"))
+        return {
+            "favoured_team": detect_selection_team(pick),
+            "analysis_headline": "Pronóstico revisado editorialmente",
+            "analysis_summary": reason,
+            "analysis_reasons": [reason] if reason else [],
+            "analysis_risks": ["La cuota puede cambiar. No hay probabilidad calibrada ni stake publicados."],
+            "analysis_conclusion": "Revisa el fundamento, la hora original de la cuota y los cambios del partido antes de decidir.",
+            "analysis_badge": "Revisión editorial",
+            "analysis_context": f"{competition} · {home} vs {away} · {market}",
+        }
     confidence = _int(pick.get("confidence"), 0)
     quality = _int(pick.get("quality_score") or pick.get("shark_score") or confidence, confidence)
     odds = _float(pick.get("odds"), 0.0)
