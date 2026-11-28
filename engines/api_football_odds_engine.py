@@ -155,12 +155,14 @@ def _fixture_clock(row):
 
 def _fixture_id(row):
     external = str(row.get("external_id") or "").strip()
-    if FIXTURE_ID.fullmatch(external):
-        return external
     internal = str(row.get("id") or "").strip()
-    if internal.startswith("af-") and FIXTURE_ID.fullmatch(internal[3:]):
-        return internal[3:]
-    return ""
+    encoded = internal[3:] if internal.startswith("af-") and FIXTURE_ID.fullmatch(internal[3:]) else ""
+    if FIXTURE_ID.fullmatch(external):
+        # Both provider identities must agree before reserving a request or
+        # choosing a target row for the returned prices. Legacy local IDs do
+        # not encode an API-Football fixture and remain supported.
+        return external if not encoded or external == encoded else ""
+    return encoded
 
 
 def _candidates(conn, now, days_ahead):
