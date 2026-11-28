@@ -1,4 +1,6 @@
 """One SSR featured block reuses canonical Home admission, not a new data feed."""
+from match_link_assertions import match_hrefs
+
 from copy import deepcopy
 from datetime import datetime, timedelta
 from html.parser import HTMLParser
@@ -119,7 +121,7 @@ def test_real_home_prioritizes_active_phase_over_favorite_results(app_module, te
     assert len(cards.ids) == len(set(cards.ids)) == 6
     assert all('data-v934-match-id="favorite-result"' not in article
                for _, article in _featured_fragments(markup))
-    assert all('href="/match/active-' + str(i) + '"' in markup for i in range(5))
+    assert all(match_hrefs(markup, 'active-' + str(i)) for i in range(5))
     assert data['home_matchday']['results']['total'] == 1
     assert data == before
 
@@ -208,8 +210,8 @@ def test_featured_favorite_and_highlight_belong_only_to_their_own_fixture(app_mo
         button = re.search(r'<button [^>]*data-kind="match"[^>]*>', article)[0]
         assert f'data-value="{identity}"' in button
         assert f'aria-pressed="{"true" if expected else "false"}"' in button
-        assert f'href="/match/{identity}"' in article
-        assert (f'href="/match/{identity}#match-section-video"' in article) is expected
+        assert match_hrefs(article, identity)
+        assert bool(match_hrefs(article, identity, fragment='match-section-video')) is expected
     assert data == before
 
 
@@ -237,7 +239,7 @@ def test_featured_reuses_confirmed_zero_score_and_never_fills_missing_time_or_mi
         assert score == '0 - 0'
     assert '<small data-v934-minute hidden></small>' in article
     assert match['home_team'] in article and match['away_team'] in article
-    assert f'href="/match/{match["id"]}"' in article
+    assert match_hrefs(article, match['id'])
     assert 'data-match-temporal-context=' in article
     assert data == before
 

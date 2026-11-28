@@ -4,6 +4,8 @@ The dashboard read boundary is injected with a read-only SIMULATED_QA store.
 The actual route, cache, Sports Truth, sorting, counts, permissions and Jinja
 rendering are not replaced. No provider, production or user data is used.
 """
+from match_link_assertions import match_selector, is_match_url
+
 from copy import deepcopy
 from datetime import datetime, timedelta
 import json
@@ -501,13 +503,13 @@ def test_browser_reads_the_actual_flask_live_response(live_store, tmp_path, widt
                     assert cards.locator('[data-canonical-live="true"]').count() == 1
                     assert cards.locator('[data-v934-score]').inner_text() == '1 - 0'
                     assert cards.locator('[data-v934-minute]').inner_text() == 'Min 67'
-                    assert cards.locator('a[href="/match/directo-http-qa"]').count() == 1
+                    assert cards.locator(match_selector('directo-http-qa')).count() == 1
                 elif mode == 'stale':
                     assert page.locator('[data-canonical-live="true"]').count() == 0
                     retained = page.locator('[data-directo-retained-observations]')
                     assert retained.is_visible()
                     assert retained.locator('[data-directo-observation-id]').count() == 1
-                    assert retained.locator('a[href="/match/directo-http-qa"]').is_visible()
+                    assert retained.locator(match_selector('directo-http-qa')).is_visible()
                     assert retained.locator('time').get_attribute('datetime') == '2000-01-01T00:00:00+01:00'
                     assert retained.locator('[data-v934-minute]').count() == 0
                     assert not page.locator('.ns16-live-empty').count()
@@ -708,7 +710,7 @@ def test_real_socket_live_match_return_expiry_and_final(live_store, app_module, 
             expect(card.locator('[data-v934-score]')).to_have_text('1 - 0')
             report['states'].append('CONFIRMED_LIVE_1_0_MIN_67')
             page.evaluate('window.savedLiveCard=document.querySelector("[data-realtime-consumer]")')
-            link=card.locator('a[href="/match/directo-http-qa"]')
+            link=card.locator(match_selector('directo-http-qa'))
             link.focus()
             for observed_status,minute,label in [('LIVE',0,'En directo'),('LIVE','45+3','En directo'),('HT',45,'Descanso'),('ET',105,'Prórroga'),('P',120,'Penaltis'),('LIVE',67,'En directo')]:
                 row.update(put(status=observed_status,minute=minute,last_synced_at=datetime.now(ZoneInfo('Europe/Madrid')).isoformat()))
@@ -720,8 +722,8 @@ def test_real_socket_live_match_return_expiry_and_final(live_store, app_module, 
                 assert page.url==base+'/live?f=live'
             report['observed_periods']='ZERO_ADDED_TIME_HT_ET_P_IN_PLACE_NO_IDENTITY_OR_FOCUS_CHANGE'
             page.screenshot(path=str(out / f'live-{locale}-{width}.png'), full_page=True)
-            card.locator('a[href="/match/directo-http-qa"]').click()
-            page.wait_for_url('**/match/directo-http-qa')
+            card.locator(match_selector('directo-http-qa')).click()
+            page.wait_for_url(lambda url: is_match_url(url, 'directo-http-qa', base))
             expect(page.locator('[data-match-component="ScoreWidget"] strong')).to_have_text('1-0')
             assert page.locator('[data-canonical-live="true"]').count() == 1
             if locale != 'es':
@@ -753,8 +755,8 @@ def test_real_socket_live_match_return_expiry_and_final(live_store, app_module, 
             page.goto(base + '/live?f=finished', wait_until='networkidle')
             expect(card).to_have_count(1)
             expect(card.locator('[data-v934-status]')).to_contain_text(translate('Finalizado',locale))
-            card.locator('a[href="/match/directo-http-qa"]').click()
-            page.wait_for_url('**/match/directo-http-qa')
+            card.locator(match_selector('directo-http-qa')).click()
+            page.wait_for_url(lambda url: is_match_url(url, 'directo-http-qa', base))
             expect(page.locator('[data-match-component="ScoreWidget"] strong')).to_have_text('2-0')
             assert page.locator('[data-canonical-live="true"]').count() == 0
             missing = page.locator('[data-missing-context]')

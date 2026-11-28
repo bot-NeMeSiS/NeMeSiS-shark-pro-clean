@@ -50,7 +50,7 @@
           {% set result_lower = result|string|lower %}
           <article class="ns16-track-result"{% if pick.get('match_id') %} data-match-id="{{ pick.get('match_id') }}"{% endif %}>
             <div class="ns16-track-result-main">
-              <strong>{% if pick.get('match_id') %}<a href="/match/{{ pick.get('match_id') }}">{% endif %}{{ pick.get('match_label') or pick.get('client_match_label') or ((pick.get('home_team') or 'Partido') ~ (' vs ' ~ pick.get('away_team') if pick.get('away_team') else '')) }}{% if pick.get('match_id') %}</a>{% endif %}</strong>
+              <strong>{% if pick.get('match_id') %}{% set return_nav = match_return_context(pick.get('match_id')) if match_return_context is defined else {} %}<a{% if return_nav.get('anchor') %} id="{{ return_nav.anchor }}" data-match-return-anchor="true"{% endif %} href="{{ return_nav.get('href') or '/match/' ~ pick.get('match_id') }}">{% endif %}{{ pick.get('match_label') or pick.get('client_match_label') or ((pick.get('home_team') or 'Partido') ~ (' vs ' ~ pick.get('away_team') if pick.get('away_team') else '')) }}{% if pick.get('match_id') %}</a>{% endif %}</strong>
               <small><time{% if pick.get('event_datetime_iso') %} datetime="{{ pick.get('event_datetime_iso') }}"{% endif %} data-match-temporal-context="MATCH-TEMPORAL-CONTEXT-V1">{{ ui_match_datetime(pick.get('event_datetime_iso'), true) if pick.get('event_datetime_iso') else ui_owned(pick.get('event_datetime_label') or 'Fecha no disponible') }}</time> · {{ pick.get('selection_display') or pick.get('selection') or ui('Sin selección registrada') }}</small>
               <small>{{ ui("Cuota") }} {{ pick.get('odds') if pick.get('odds') is not none else ui('Sin dato') }}</small>
             </div>

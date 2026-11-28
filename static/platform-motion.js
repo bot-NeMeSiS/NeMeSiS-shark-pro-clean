@@ -272,6 +272,12 @@
       // not turn a requested Pause into Play, or a requested Play into Pause.
       if (!toggle.contains(event.target)) pause();
     }
+    root.addEventListener('nemesis:match-return', function (event) {
+      var target = slides.findIndex(function (slide) { return slide.contains(event.target); });
+      if (target < 0) return;
+      pause();
+      show(target, true);
+    });
     previous.addEventListener('click', function () { pause(); show(index - 1, true); });
     next.addEventListener('click', function () { pause(); show(index + 1, true); });
     toggle.addEventListener('click', function () {

@@ -13112,6 +13112,18 @@ def enrich_pick_client_context(pick, match=None):
     pick["client_summary_line"] = f"{pick.get('client_match_label')} · {pick.get('client_temporal_label')} · {pick.get('client_competition')}"
     return pick
 
+@app.template_global("match_return_context")
+def match_return_context(match_id, position=True):
+    from engines.match_return_navigation import match_link
+    if not has_request_context():
+        return match_link(match_id, "")
+    counts = g.setdefault("match_return_counts", {})
+    identity = str(match_id or "")
+    if position:
+        counts[identity] = counts.get(identity, 0) + 1
+    return match_link(match_id, request.full_path.rstrip("?"), counts.get(identity, 1), position=position)
+
+
 @app.template_global("sports_entity_href")
 def jinja_sports_entity_href(entity_type, identifier="", label=""):
     return sports_entity_href(entity_type, identifier, label)
@@ -24501,6 +24513,7 @@ def calendar_match_export(match_id):
 @app.route("/match/<match_id>")
 @app.route("/partido/<match_id>")
 def match_detail_page(match_id):
+    from engines.match_return_navigation import return_destination
     # The foundation render is local-store only and has no GET side effects.
     detail_force_refresh = request.args.get("refresh") in {"1", "true", "yes"}
     detail = match_detail(match_id, include_depth=False)
@@ -24585,6 +24598,7 @@ def match_detail_page(match_id):
         data=data,
         detail=detail,
         match_context=match_context,
+        match_return=return_destination(request.args.get("return_to")),
     )
 
 
