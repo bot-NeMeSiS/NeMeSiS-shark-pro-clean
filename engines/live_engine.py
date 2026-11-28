@@ -10,6 +10,7 @@ from engines.v935_launch_trust_engine import match_status_truth
 
 
 LIVE_STATES = {
+    "STALE": {"label": "ACTUALIZACI\u00d3N PENDIENTE", "badge": "stale", "priority": 20},
     "LIVE": {"label": "LIVE", "badge": "live", "priority": 100},
     "HT": {"label": "DESCANSO", "badge": "half", "priority": 92},
     "FT": {"label": "FINAL", "badge": "done", "priority": 35},
@@ -54,6 +55,8 @@ def normalize_live_state(match):
         key = "HT"
     elif lifecycle == "LIVE" and not truth.get("status_conflict"):
         key = "LIVE"
+    elif lifecycle == "STALE":
+        key = "STALE"
     elif lifecycle in {"FINISHED", "ARCHIVED"}:
         key = "FT"
     elif lifecycle in {"POSTPONED", "SUSPENDED", "CANCELLED", "ABANDONED", "RESULT_PENDING", "INCOMPLETE"}:
@@ -157,10 +160,12 @@ def shark_live_alerts(match, momentum=None):
 
 def build_live_depth(match):
     state = normalize_live_state(match)
-    raw_minute = str(match.get("minute") or match.get("elapsed") or match.get("live_minute") or "").strip().strip("'\u2019")
+    raw_minute = str(next((match.get(key) for key in ("minute", "elapsed", "live_minute") if match.get(key) not in (None, "")), "")).strip().strip("'\u2019")
     minute_value = ""
     if state["key"] in {"LIVE", "HT"}:
-        minute_value = f"{raw_minute}'" if re.fullmatch(r"(?:[1-9]\d?|1[0-2]\d)(?:\+\d{1,2})?", raw_minute) else state["label"].title()
+        minute_value = f"{raw_minute}'" if re.fullmatch(r"(?:0|[1-9]\d?|1[0-2]\d|130)(?:\+\d{1,2})?", raw_minute) else state["label"].title()
+    elif state["key"] == "STALE":
+        minute_value = ""
     elif state["key"] == "FT":
         minute_value = "FT"
     elif state["key"] == "UPCOMING":
@@ -201,6 +206,9 @@ def fallback_timeline(match):
     elif depth["state"] == "FT":
         title = "Partido finalizado"
         detail = f"Resultado {depth['score']}"
+    elif depth["state"] == "STALE":
+        title = "\u00daltima observaci\u00f3n guardada"
+        detail = "Actualizaci\u00f3n pendiente; no es un estado en directo verificado"
     elif depth["state"] == "SUSPENDED":
         title = "Partido suspendido"
         detail = "Estado pendiente de actualizacion oficial"

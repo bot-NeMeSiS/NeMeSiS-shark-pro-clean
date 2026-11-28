@@ -32588,7 +32588,7 @@ def api_live():
     matches.extend(live_matches_from_live_table(limit=180))
     matches.extend(get_matches(date, "today"))
     enriched = sort_matches_by_sports_relevance([annotate_match(m) for m in dedupe_matches_list(matches)], "live")
-    return jsonify({"ok": True, "version": APP_VERSION, "date": date, "refresh": refresh, "api_football_live_tracker": api_live_tracker, "api_football_live_quality": api_live_quality, "matches": split_live(enriched), "state_engine": ["LIVE", "HT", "FT", "UPCOMING", "SUSPENDED"]})
+    return jsonify({"ok": True, "version": APP_VERSION, "date": date, "refresh": refresh, "api_football_live_tracker": api_live_tracker, "api_football_live_quality": api_live_quality, "matches": split_live(enriched), "state_engine": ["LIVE", "HT", "FT", "UPCOMING", "SUSPENDED", "STALE"]})
 
 
 @app.route("/api/live-tracker")
@@ -32751,11 +32751,10 @@ def api_match_statistics(match_id):
     context = build_match_context(
         detail, live_context=live_tracker_for_match(DB_PATH, match_id) or {},
     )
+    from engines.saved_match_field import statistics_api_projection
     return jsonify({
         "ok": True, "version": APP_VERSION, "match": match,
-        "statistics": detail.get("statistics"),
-        "statistics_context": context["statistics"],
-        "momentum": detail.get("momentum"), "state": detail.get("state"),
+        **statistics_api_projection(context),
     })
 
 

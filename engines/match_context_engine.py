@@ -1927,6 +1927,14 @@ def build_match_context(
         if _text(event.get("event_type") or event.get("type")).casefold() != "state"
     ]
 
+    saved_event_evidence = None
+    if not raw_timeline:
+        from engines.saved_match_field import saved_fixture_events
+        saved = saved_fixture_events(match)
+        saved_event_evidence = {key: value for key, value in saved.items() if key != "items"}
+        raw_timeline = saved["items"]
+        raw_timeline_total += saved.get("raw_count") or 0
+
     related_picks = _items(detail_data.get("related_picks"))
     domain_model = build_unified_domain_snapshot(
         match,
@@ -1960,6 +1968,8 @@ def build_match_context(
         "observed_at": _timeline_observation(canonical_timeline),
     }
 
+    if saved_event_evidence is not None:
+        event_summary["saved_fixture_snapshot"] = saved_event_evidence
     lifecycle = _lifecycle_from_domain(canonical_match, raw_match=match, live=live)
     score = _score_from_domain(canonical_match, display)
     shell_identity = {
@@ -2250,8 +2260,9 @@ def build_match_context(
         "timeline": _transparency_block(
             source=event_summary.get("source"),
             evidence_state="VERIFIED" if event_summary.get("available") else "INSUFFICIENT_DATA",
-            freshness=freshness,
-            limitations=[] if event_summary.get("available") else ["Sin eventos confirmados."],
+            freshness={"state": "observed_snapshot" if event_summary.get("observed_at") else "unknown"},
+            limitations=([] if event_summary.get("observed_at") else ["Hora de observaci\u00f3n no disponible."])
+            if event_summary.get("available") else ["Sin eventos confirmados."],
         ),
         "intelligence": _transparency_block(
             source=canonical_match.get("source"),
