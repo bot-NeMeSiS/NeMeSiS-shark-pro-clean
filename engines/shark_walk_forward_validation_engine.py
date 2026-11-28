@@ -8,23 +8,35 @@ or publish a SHARK forecast.
 
 from __future__ import annotations
 
+import json
 import math
 import re
 import sqlite3
 import unicodedata
 from collections import defaultdict
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from zoneinfo import ZoneInfo
 from pathlib import Path
 from typing import Any
 
-from engines.shark_prediction_engine import _finished_matches
+from engines.shark_prediction_engine import _score_pair
 from engines.shark_temporal_calibration_engine import evaluate_temporal_calibration, scale_probabilities
 
 
-CONTRACT = "SHARK_WALK_FORWARD_DIAGNOSTIC_V1"
+CONTRACT = "SHARK_WALK_FORWARD_DIAGNOSTIC_V2"
+RESULT_LABEL_CONTRACT = "SHARK_REGULATION_1X2_RESULTS_V1"
+RESULT_SCOPE = "REGULATION_90_PLUS_STOPPAGE"
+REGULATION_STATUSES = frozenset({"ft", "full time", "fulltime"})
+TERMINAL_STATUSES = tuple(sorted(REGULATION_STATUSES | {
+    "aet", "pen", "final", "finalizado", "terminado", "archived", "finished",
+    "match finished", "completed", "complete", "after extra time", "after penalties",
+    "finished after extra time", "finished after penalties", "match finished after extra time",
+    "match finished after penalties", "finalizado tras prorroga", "finalizado tras penaltis",
+    "terminado tras prorroga", "terminado tras penaltis", "finalizado tras prórroga", "terminado tras prórroga",
+}))
 TERMINAL_ONLY_POLICY = (
-    "Only explicitly finished matches with valid integer scores are considered. "
+    "Only verified regulation-time outcomes (90 minutes plus stoppage) train or score the 1X2 reference. "
+    "Extra-time/shootout totals and unknown periods are excluded before deduplication, Elo or calibration. "
     "All fixtures on a date are evaluated before that date's results update ratings."
 )
 NOT_FOR_CUSTOMER = (
@@ -84,6 +96,152 @@ def _match_day(row: dict[str, Any]) -> date | None:
         return date.fromisoformat(raw[:10])
     except (TypeError, ValueError):
         return None
+
+
+def _terminal_candidates(conn, limit):
+    """Bounded evaluator-only admission; the shared historical reader is unchanged.
+
+    Do not replace ambiguous primary observations with a warehouse copy. Fallback
+    is used only when the primary table has no recognized terminal candidates.
+    """
+    last_table = None
+    for table in ("matches", "warehouse_match_facts"):
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+            continue
+        last_table = table
+        columns = {r[1] for r in conn.execute(f'PRAGMA table_info({table})')}
+        order = [name for name in ("match_date", "kickoff_time" if table == "matches" else "kickoff_iso") if name in columns]
+        ordering = ','.join(f"COALESCE({name},'') DESC" for name in order) or 'rowid DESC'
+        if table == "warehouse_match_facts" and {"match_date", "snapshot_at", "kickoff_iso"} <= columns:
+            ordering = "COALESCE(match_date,snapshot_at,'') DESC,COALESCE(kickoff_iso,'') DESC"
+        placeholders = ','.join('?' for _ in TERMINAL_STATUSES)
+        records = [dict(r) for r in conn.execute(
+            f"SELECT * FROM {table} WHERE COALESCE(home_team,'')<>'' AND COALESCE(away_team,'')<>'' "
+            f"AND lower(trim(COALESCE(status,''))) IN ({placeholders}) ORDER BY {ordering} LIMIT ?",
+            (*TERMINAL_STATUSES, limit))]
+        if records:
+            return records, table
+    return [], last_table
+
+
+def _unique_result_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Duplicate result field")
+        result[key] = value
+    return result
+
+
+def _result_payload(row):
+    raw = row.get("raw_json")
+    if raw in (None, ""):
+        return {}
+    if not isinstance(raw, str) or len(raw) > 256 * 1024:
+        return None
+    try:
+        value = json.loads(raw, object_pairs_hook=_unique_result_object)
+        return value if isinstance(value, dict) else None
+    except (ValueError, TypeError, RecursionError):
+        return None
+
+
+def _positive_id(value):
+    if isinstance(value, bool):
+        return ""
+    text = str(value or "").strip()
+    return text if re.fullmatch(r"[1-9][0-9]{0,17}", text) else ""
+
+
+def _aware_kickoff(value):
+    try:
+        parsed = datetime.fromisoformat(str(value or "").replace("Z", "+00:00"))
+        return parsed.astimezone(timezone.utc) if parsed.tzinfo else None
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _api_regulation_pair(row, raw):
+    """Admit fulltime only from this row's original API-Football fixture.
+
+    Unlike a generic `score` dictionary, this exact provider period has a known
+    meaning. IDs, ordered teams, competition and kickoff bind it to the subject.
+    No cross-provider alias, price, inferred probability or caller flag grants it.
+    """
+    from engines.competition_read_model import provider_family
+    if provider_family(row.get("source")) != "api-football":
+        return None
+    fixture, league, teams = raw.get("fixture"), raw.get("league"), raw.get("teams")
+    if not all(isinstance(value, dict) for value in (fixture, league, teams)):
+        return None
+    native = _positive_id(row.get("external_id"))
+    local = re.fullmatch(r"af-([1-9][0-9]*)", str(row.get("id") or row.get("match_id") or ""))
+    if not native or _positive_id(fixture.get("id")) != native or (local and local[1] != native):
+        return None
+    league_id = _positive_id(row.get("competition_id") or row.get("league_id"))
+    if not league_id or _positive_id(league.get("id")) != league_id:
+        return None
+    if (not _aware_kickoff(row.get("kickoff_iso"))
+            or _aware_kickoff(fixture.get("date")) != _aware_kickoff(row.get("kickoff_iso"))):
+        return None
+    from engines.spanish_localization_engine import spanish_team_name
+    from engines.team_identity_engine import provider_team_identity_key
+    ids = []
+    for side in ("home", "away"):
+        team = teams.get(side)
+        own_id = _positive_id(row.get(side + "_team_id"))
+        if not isinstance(team, dict) or not own_id or _positive_id(team.get("id")) != own_id:
+            return None
+        names = [provider_team_identity_key(spanish_team_name(value))
+                 for value in (team.get("name"), row.get(side + "_team"))]
+        if not names[0] or names[0] != names[1]:
+            return None
+        ids.append(own_id)
+    if ids[0] == ids[1]:
+        return None
+    status = fixture.get("status")
+    status = status.get("short") if isinstance(status, dict) else None
+    if status not in {"FT", "AET", "PEN"}:
+        return None
+    scores = raw.get("score")
+    period = scores.get("fulltime") if isinstance(scores, dict) else None
+    pair = _score_pair({"home_score": period.get("home"), "away_score": period.get("away")}) if isinstance(period, dict) else (None, None)
+    if pair[0] is None or pair[1] is None:
+        return None
+    if status == "FT":
+        total = raw.get("goals")
+        total_pair = _score_pair({"home_score": total.get("home"), "away_score": total.get("away")}) if isinstance(total, dict) else (None, None)
+        if total_pair[0] is not None and total_pair != pair:
+            return None
+    return pair
+
+
+def _regulation_pair(row):
+    sport = _normalized_key(row.get("sport_key") or row.get("sport"))
+    if sport and not (sport.startswith("soccer") or sport in {"football", "futbol"}):
+        return None
+    raw = _result_payload(row)
+    if raw is None:
+        return None
+    if "fixture" in raw or "score" in raw and isinstance(raw.get("score"), dict):
+        return _api_regulation_pair(row, raw)
+    # FT is an explicit period. Generic finished/archived labels are not: the
+    # same long label can describe regulation, extra time or a shootout.
+    if _normalized_key(row.get("status")) not in REGULATION_STATUSES:
+        return None
+    raw_status = _normalized_key(raw.get("strStatus"))
+    if raw_status and raw_status not in REGULATION_STATUSES:
+        return None
+    pair = _score_pair(row)
+    return pair if pair[0] is not None and pair[1] is not None else None
+
+
+def _label_metadata(raw_count, source_table, candidates, excluded):
+    return {"result_label_contract": RESULT_LABEL_CONTRACT, "result_scope": RESULT_SCOPE,
+            "terminal_candidates_read": raw_count, "source_table": source_table,
+            "result_label_candidates": candidates,
+            "regulation_result_unverified_rows": excluded,
+            "exclusion_reasons": {"REGULATION_RESULT_UNVERIFIED": excluded} if excluded else {}}
 
 
 def _canonical_fixtures(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int, int]:
@@ -229,22 +387,33 @@ def evaluate_shark_walk_forward(
             # All training/adjustment/holdout rows predate the forecast's day AND
             # the current day. Same-day or future results cannot train this fit.
             cutoff = min(target_day, current_day)
-        source_rows = _finished_matches(conn, _bounded_int(max_matches, 10000, 1, 100000))
+        source_rows, source_table = _terminal_candidates(conn, _bounded_int(max_matches, 10000, 1, 100000))
     except (sqlite3.Error, OSError, ValueError, TypeError):
         return _empty("DATABASE_UNAVAILABLE")
     finally:
         conn.close()
+    if source_table is None:
+        return _empty("HISTORY_SOURCE_NOT_FOUND")
+    raw_count = len(source_rows)
     excluded_at_cutoff = 0
     if cutoff is not None:
         usable = [row for row in source_rows if _match_day(row) is not None and _match_day(row) < cutoff]
         excluded_at_cutoff = len(source_rows) - len(usable)
         source_rows = usable
 
+    candidate_count = len(source_rows)
+    admitted = []
+    for original in source_rows:
+        pair = _regulation_pair(original)
+        if pair is not None:
+            admitted.append({**original, "_home_score": pair[0], "_away_score": pair[1]})
+    metadata = _label_metadata(raw_count, source_table, candidate_count, candidate_count - len(admitted))
+    source_rows = admitted
     if not source_rows:
-        return _empty("NO_FINISHED_MATCHES")
+        return {**_empty("NO_REGULATION_RESULTS" if candidate_count else "NO_FINISHED_MATCHES"), **metadata}
     fixtures, duplicates, excluded = _canonical_fixtures(source_rows)
     if not fixtures:
-        result = _empty("NO_VALID_DATED_MATCHES")
+        result = {**_empty("NO_VALID_DATED_MATCHES"), **metadata}
         result["matches_read"] = len(source_rows)
         result["duplicate_rows_collapsed"] = duplicates
         result["incomplete_or_conflicting_rows_excluded"] = excluded
@@ -348,6 +517,7 @@ def evaluate_shark_walk_forward(
         "eligible_model_evaluations": eligible_fixtures,
         "competition_baseline_evaluations": len(baseline_rows),
         "comparison_basis": "SAME_ELIGIBLE_FIXTURES",
+        **metadata,
         "minimum_history_matches_per_team": min_history,
         "minimum_review_sample": review_sample,
         "method": "Elo reference with prior-day-only updates; smoothed draw prior; baseline scored only on the same eligible fixtures.",
@@ -362,6 +532,13 @@ def evaluate_shark_walk_forward(
 
 def _empty(state: str) -> dict[str, Any]:
     return {
+        "result_label_contract": RESULT_LABEL_CONTRACT,
+        "result_scope": RESULT_SCOPE,
+        "terminal_candidates_read": None,
+        "source_table": None,
+        "result_label_candidates": None,
+        "regulation_result_unverified_rows": None,
+        "exclusion_reasons": None,
         "contract": CONTRACT,
         "state": state,
         "diagnostic_only": True,
