@@ -19,6 +19,7 @@ import unicodedata
 import urllib.parse
 import urllib.request
 import urllib.error
+from collections import OrderedDict
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from email.message import EmailMessage
@@ -696,7 +697,9 @@ _SEEDED_DB_PATH = None
 _SEEDING_DB_PATH = None
 APP_INITIALIZED = False
 APP_INIT_ERROR = ""
-TEAM_IDENTITY_CACHE = {}
+TEAM_IDENTITY_CACHE_MAX_ENTRIES = 4096
+TEAM_IDENTITY_CACHE = OrderedDict()
+_TEAM_IDENTITY_CACHE_LOCK = threading.RLock()
 
 FAKE_TEAM_NAMES = {
     "premier home",
@@ -8443,8 +8446,12 @@ def cache_team_identity(name, identity, *, connection=None):
 def resolve_team(name, refresh=False):
     key = canonical_team_key(name)
     cache_key = f"{key}:{int(bool(refresh))}"
-    if not refresh and cache_key in TEAM_IDENTITY_CACHE:
-        return dict(TEAM_IDENTITY_CACHE[cache_key])
+    if not refresh:
+        with _TEAM_IDENTITY_CACHE_LOCK:
+            cached = TEAM_IDENTITY_CACHE.get(cache_key)
+            if cached is not None:
+                TEAM_IDENTITY_CACHE.move_to_end(cache_key)
+                return dict(cached)
     team = one("SELECT * FROM teams WHERE key=?", (key,))
     if refresh:
         found = None
@@ -8462,7 +8469,13 @@ def resolve_team(name, refresh=False):
         team = {"key": key, "name": spanish_team_name(name) or name or "Equipo", "logo_url": "", "country": "", "region": "", "source": "fallback propio", "legal_note": "Iniciales/emoji generados por la app."}
     team = professionalize_identity(team, team.get("name") or name, team.get("logo_url"), team.get("country"), team.get("source") or "teams")
     team["key"] = key
-    TEAM_IDENTITY_CACHE[cache_key] = dict(team)
+    # Keep local identities hot without retaining every team ever requested.
+    # Lookup/provider work remains outside this short index lock.
+    with _TEAM_IDENTITY_CACHE_LOCK:
+        TEAM_IDENTITY_CACHE[cache_key] = dict(team)
+        TEAM_IDENTITY_CACHE.move_to_end(cache_key)
+        while len(TEAM_IDENTITY_CACHE) > TEAM_IDENTITY_CACHE_MAX_ENTRIES:
+            TEAM_IDENTITY_CACHE.popitem(last=False)
     return team
 
 
