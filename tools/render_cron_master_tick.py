@@ -679,6 +679,20 @@ def provider_tick(base_url: str, secret: str, prefix: str, endpoint: str) -> dic
             }
             api_status = payload.get("api_football_status")
             result["api_football_status"] = api_status if api_status in api_football_statuses else "UNKNOWN"
+            local_scope = payload.get("api_football_budget_scope")
+            if result["api_football_status"] != "DAILY_BUDGET" or local_scope not in {
+                "LOCAL_FEATURE_GUARD", "LOCAL_APPLICATION_GUARD"
+            }:
+                local_scope = ""
+            result["api_football_budget_scope"] = local_scope
+            for key in ("budget_limit", "budget_used", "budget_remaining"):
+                value = payload.get("api_football_" + key)
+                result["api_football_" + key] = (
+                    value if local_scope and type(value) is int and value >= 0 else None
+                )
+            result["api_football_provider_quota_consulted"] = (
+                False if local_scope and payload.get("api_football_provider_quota_consulted") is False else None
+            )
             result["api_football_external_calls"] = safe_count(payload.get("api_football_external_calls"))
             api_http = payload.get("api_football_provider_http")
             result["api_football_provider_http"] = (
