@@ -3195,6 +3195,21 @@ def _cron_compact_payload(endpoint, result, called_at, finished_at, force=False)
         if provider_results:
             api_http_statuses = api_football.get("provider_http_statuses")
             api_failure_evidence = _provider_stage_evidence(api_football)
+            # Keep local guard facts distinct from the provider's quota.
+            local_scope = api_football.get("budget_scope")
+            if api_football.get("status") != "DAILY_BUDGET" or local_scope not in {
+                "LOCAL_FEATURE_GUARD", "LOCAL_APPLICATION_GUARD"
+            }:
+                local_scope = ""
+            compact["api_football_budget_scope"] = local_scope
+            for key in ("budget_limit", "budget_used", "budget_remaining"):
+                value = api_football.get(key)
+                compact["api_football_" + key] = (
+                    value if local_scope and type(value) is int and value >= 0 else None
+                )
+            compact["api_football_provider_quota_consulted"] = (
+                False if local_scope and api_football.get("provider_quota_consulted") is False else None
+            )
             compact.update({
                 "api_football_status": api_football.get("status") if api_football.get("status") in {
                     "OK", "AVAILABLE", "NO_DATA", "NO_DUE_ODDS", "SKIPPED_NO_API_FOOTBALL_FIXTURE", "TIME_BUDGET",

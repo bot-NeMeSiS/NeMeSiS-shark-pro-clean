@@ -13,11 +13,13 @@ import re
 import sqlite3
 import unicodedata
 from collections import defaultdict
-from datetime import date
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
 from pathlib import Path
 from typing import Any
 
 from engines.shark_prediction_engine import _finished_matches
+from engines.shark_temporal_calibration_engine import evaluate_temporal_calibration, scale_probabilities
 
 
 CONTRACT = "SHARK_WALK_FORWARD_DIAGNOSTIC_V1"
@@ -184,6 +186,8 @@ def evaluate_shark_walk_forward(
     max_matches: int = 10000,
     elo_k_factor: float = 20.0,
     home_advantage: float = 55.0,
+    forecast_match_id: str | None = None,
+    as_of_day: date | None = None,
 ) -> dict[str, Any]:
     """Evaluate an Elo reference on past fixtures without modifying SQLite.
 
@@ -201,10 +205,40 @@ def evaluate_shark_walk_forward(
     except (OSError, sqlite3.Error, ValueError):
         return _empty("DATABASE_UNAVAILABLE")
 
+    target = None
+    cutoff = None
     try:
+        conn.execute("BEGIN")
+        if forecast_match_id is not None:
+            if (type(forecast_match_id) is not str or not forecast_match_id.strip()
+                    or len(forecast_match_id) > 256
+                    or (as_of_day is not None and type(as_of_day) is not date)):
+                return _empty("FORECAST_REQUEST_NOT_ADMITTED")
+            targets = conn.execute("SELECT * FROM matches WHERE id=? LIMIT 2", (forecast_match_id,)).fetchall()
+            if len(targets) != 1:
+                return _empty("FORECAST_FIXTURE_NOT_FOUND")
+            target = dict(targets[0])
+            target_day = _match_day(target)
+            current_day = as_of_day or datetime.now(ZoneInfo("Europe/Madrid")).date()
+            if target_day is None or target_day < current_day:
+                return _empty("FORECAST_OUTSIDE_PREDICTION_WINDOW")
+            if str(target.get("status") or "").strip().upper() not in {
+                "NS", "SCHEDULED", "TIMED", "UPCOMING", "NOT STARTED", "NOT_STARTED"
+            }:
+                return _empty("FORECAST_TARGET_NOT_PREMATCH")
+            # All training/adjustment/holdout rows predate the forecast's day AND
+            # the current day. Same-day or future results cannot train this fit.
+            cutoff = min(target_day, current_day)
         source_rows = _finished_matches(conn, _bounded_int(max_matches, 10000, 1, 100000))
+    except (sqlite3.Error, OSError, ValueError, TypeError):
+        return _empty("DATABASE_UNAVAILABLE")
     finally:
         conn.close()
+    excluded_at_cutoff = 0
+    if cutoff is not None:
+        usable = [row for row in source_rows if _match_day(row) is not None and _match_day(row) < cutoff]
+        excluded_at_cutoff = len(source_rows) - len(usable)
+        source_rows = usable
 
     if not source_rows:
         return _empty("NO_FINISHED_MATCHES")
@@ -225,6 +259,7 @@ def evaluate_shark_walk_forward(
     competition_outcomes: dict[str, list[int]] = defaultdict(lambda: [0, 0, 0])
     model_rows: list[tuple[tuple[float, float, float], int]] = []
     baseline_rows: list[tuple[tuple[float, float, float], int]] = []
+    temporal_predictions = []
     eligible_fixtures = 0
     days = defaultdict(list)
     for fixture in fixtures:
@@ -254,6 +289,7 @@ def evaluate_shark_walk_forward(
                     _probabilities(home_elo, away_elo, home_edge, previous[1], previous_count),
                     actual,
                 ))
+                temporal_predictions.append((day, str(fixture.get("id") or fixture.get("external_id") or ""), model_rows[-1][0], baseline, actual))
                 eligible_fixtures += 1
             expected_home = _elo_home_probability(home_elo, away_elo, home_edge)
             actual_home = 1.0 if home_score > away_score else 0.5 if home_score == away_score else 0.0
@@ -271,6 +307,33 @@ def evaluate_shark_walk_forward(
 
     model_metrics = _metrics(model_rows)
     baseline_metrics = _metrics(baseline_rows)
+    calibration = evaluate_temporal_calibration(temporal_predictions)
+    forecast = None
+    if target is not None:
+        forecast = {"match_id": forecast_match_id, "state": "INSUFFICIENT_TARGET_HISTORY",
+                    "research_candidate_available": False, "validated_for_customer": False,
+                    "can_publish": False, "probability_pct": None, "stake": None, "ev": None,
+                    "training_before_day": cutoff.isoformat(),
+                    "excluded_same_day_or_future_rows": excluded_at_cutoff,
+                    "publication_blocker": "CUSTOMER_MODEL_RELEASE_NOT_VALIDATED"}
+        competition = _competition_key(target)
+        home = _team_key(target, "home")
+        away = _team_key(target, "away")
+        if (competition and home and away and home != away
+                and team_counts[(competition, home)] >= min_history
+                and team_counts[(competition, away)] >= min_history):
+            forecast["state"] = calibration["state"]
+            if calibration["state"] == "TEMPORAL_CANDIDATE_EVALUATED":
+                counts = competition_outcomes[competition]
+                raw = _probabilities(elo[(competition, home)], elo[(competition, away)],
+                                     home_edge, counts[1], sum(counts))
+                calibrated = scale_probabilities(raw, calibration["temperature"])
+                forecast.update(state="RESEARCH_FORECAST_CANDIDATE",
+                                research_candidate_available=True,
+                                probability_pct={key: value * 100.0
+                                                 for key, value in zip(("home", "draw", "away"), calibrated)},
+                                calibration_prediction_set_sha256=calibration["prediction_set_sha256"],
+                                improves_holdout_baseline=calibration["improves_holdout_baseline"])
     state = "REVIEWABLE_DIAGNOSTIC" if eligible_fixtures >= review_sample else "INSUFFICIENT_EVALUATION_SAMPLE"
     return {
         "contract": CONTRACT,
@@ -289,6 +352,8 @@ def evaluate_shark_walk_forward(
         "minimum_review_sample": review_sample,
         "method": "Elo reference with prior-day-only updates; smoothed draw prior; baseline scored only on the same eligible fixtures.",
         "temporal_policy": TERMINAL_ONLY_POLICY,
+        "temporal_calibration": calibration,
+        "forecast_candidate": forecast,
         "model_reference": model_metrics,
         "competition_frequency_baseline": baseline_metrics,
         "limitations": [NOT_FOR_CUSTOMER, "No pick, confidence label, or profitability claim is generated."],
@@ -309,6 +374,7 @@ def _empty(state: str) -> dict[str, Any]:
         "eligible_model_evaluations": 0,
         "competition_baseline_evaluations": 0,
         "comparison_basis": "SAME_ELIGIBLE_FIXTURES",
+        "temporal_calibration": evaluate_temporal_calibration([]),
         "model_reference": None,
         "competition_frequency_baseline": None,
         "limitations": [NOT_FOR_CUSTOMER],
