@@ -2,6 +2,8 @@
 
 No Flask/session emulation here: route integration lives in the HTTP tests.
 """
+from match_link_assertions import is_match_href
+from urllib.parse import parse_qs, urlsplit
 from copy import deepcopy
 from datetime import datetime, timedelta
 from html.parser import HTMLParser
@@ -92,7 +94,12 @@ def test_observed_minutes_reach_the_actual_card(minute, extra, label):
     assert parsed.articles[0]['data-canonical-live'] == 'true'
     assert parsed.articles[0]['data-canonical-status'] == 'LIVE'
     assert label in ''.join(parsed.text)
-    assert parsed.links.count('/match/live-consumer-qa') == 1
+    native = [href for href in parsed.links if is_match_href(href, 'live-consumer-qa')]
+    assert len(native) == 1
+    if urlsplit(native[0]).query:
+        query = parse_qs(urlsplit(native[0]).query)
+        assert set(query) == {'return_to'}
+        assert urlsplit(query['return_to'][0]).path == '/'
     assert len(parsed.wrappers) == 1
     assert parsed.wrappers[0]['data-realtime-observed-at'] == record()['last_synced_at']
     assert 'data-realtime-freshness-label' in rendered
@@ -132,7 +139,7 @@ def test_legacy_macro_remains_available_for_non_projected_lanes():
     row = record(); html = str(render_card(row)); parsed = Cards(html)
     assert len(parsed.articles) == 1
     assert parsed.wrappers == []
-    assert '/match/live-consumer-qa' in parsed.links
+    assert sum(is_match_href(href, 'live-consumer-qa') for href in parsed.links) == 1
 
 
 def test_fresh_then_expired_then_finished_snapshot_does_not_invent_live():
