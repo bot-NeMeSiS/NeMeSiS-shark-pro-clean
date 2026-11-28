@@ -106,7 +106,57 @@ def test_upcoming_admin_reader_retains_future_after_dense_elapsed_and_finished_c
     monkeypatch.setattr(app_module,'apply_team_identities_to_match',lambda row:row)
     result=app_module.get_upcoming_matches('2026-11-28',days=21,limit=220)
     assert [r['id'] for r in result]==['future-own']
-    assert len(reads)==1
-    assert reads[0][1][-1]==220
+    assert len(reads)==2
+    assert sum('FROM matches' in sql for sql,_ in reads)==1
+    assert sum('PRAGMA table_info(matches)' in sql for sql,_ in reads)==1
+    assert reads[-1][1][-1]==220
+    assert all(app_module.canonical_match_status(r)['is_upcoming'] for r in result)
+    conn.close()
+
+
+@pytest.mark.parametrize('optional', [(),('status',),('kickoff_iso',),('match_time',),
+    ('status','kickoff_iso'),('status','match_time'),('kickoff_iso','match_time'),('status','kickoff_iso','match_time')])
+def test_upcoming_reader_keeps_legacy_optional_schema(app_module,tmp_path,monkeypatch,optional):
+    fixed=datetime(2026,11,28,20,0,tzinfo=v935_launch_trust_engine.MADRID_TZ)
+    monkeypatch.setattr(v935_launch_trust_engine,'madrid_now',lambda now=None:fixed)
+    monkeypatch.setattr(app_module,'today_iso',lambda offset=0:'2026-11-28')
+    path=tmp_path/'own-legacy.sqlite3'
+    conn=sqlite3.connect(path);conn.row_factory=sqlite3.Row
+    names=['id','match_date','kickoff_time','priority','competition_name','home_team','away_team','source',*optional]
+    conn.execute('CREATE TABLE matches ('+','.join('"'+name+'" TEXT' for name in names)+')')
+    values={'id':'own-legacy','match_date':'2026-11-28','kickoff_time':'20:15','priority':50,'competition_name':'Own Competition','home_team':'Own Home','away_team':'Own Away','source':'API_FOOTBALL','status':'NS','kickoff_iso':'2026-11-28T20:15:00+01:00','match_time':'20:15'}
+    conn.execute('INSERT INTO matches VALUES ('+','.join('?' for _ in names)+')',[values[name] for name in names]);conn.commit()
+    before=path.read_bytes();conn.execute('PRAGMA query_only=ON')
+    reads=[]
+    def reader(sql,params=()):
+        reads.append((sql,params))
+        return [dict(row) for row in conn.execute(sql,params)]
+    monkeypatch.setattr(app_module,'rows',reader)
+    monkeypatch.setattr(app_module,'_prefetch_home_timelines',lambda *_:None)
+    monkeypatch.setattr(app_module,'resolve_team',lambda *_:{})
+    monkeypatch.setattr(app_module,'apply_team_identities_to_match',lambda row:row)
+    result=app_module.get_upcoming_matches('2026-11-28',days=21,limit=220)
+    assert [r['id'] for r in result]==['own-legacy']
+    assert len(reads)==2 and reads[-1][1][-1]==220
+    conn.close();assert path.read_bytes()==before
+
+
+@pytest.mark.parametrize('status',[None,'PR\u00d3XIMO','proximo encuentro','NS'])
+def test_clock_admission_does_not_demote_canonical_future_status(app_module,tmp_path,monkeypatch,status):
+    fixed=datetime(2026,11,28,20,0,tzinfo=v935_launch_trust_engine.MADRID_TZ)
+    monkeypatch.setattr(v935_launch_trust_engine,'madrid_now',lambda now=None:fixed)
+    monkeypatch.setattr(app_module,'today_iso',lambda offset=0:'2026-11-28')
+    path=tmp_path/'own-status.sqlite3';conn=sqlite3.connect(path);conn.row_factory=sqlite3.Row
+    conn.execute('CREATE TABLE matches (id TEXT,match_date TEXT,kickoff_time TEXT,status TEXT,priority INTEGER,competition_name TEXT,home_team TEXT,away_team TEXT,source TEXT)')
+    conn.execute("INSERT INTO matches VALUES ('own-early','2026-11-28','20:15',?,50,'Own Competition','Own Home','Own Away','API_FOOTBALL')",(status,))
+    conn.executemany('INSERT INTO matches VALUES (?,?,?,?,?,?,?,?,?)',
+      [('later-'+str(i),'2026-11-28','22:45','NS',50,'Own Competition','Own Home'+str(i),'Own Away'+str(i),'API_FOOTBALL') for i in range(230)])
+    conn.commit();conn.execute('PRAGMA query_only=ON')
+    monkeypatch.setattr(app_module,'rows',lambda sql,params=():[dict(r) for r in conn.execute(sql,params)])
+    monkeypatch.setattr(app_module,'_prefetch_home_timelines',lambda *_:None)
+    monkeypatch.setattr(app_module,'resolve_team',lambda *_:{})
+    monkeypatch.setattr(app_module,'apply_team_identities_to_match',lambda row:row)
+    result=app_module.get_upcoming_matches('2026-11-28',days=21,limit=220)
+    assert len(result)==220 and result[0]['id']=='own-early'
     assert all(app_module.canonical_match_status(r)['is_upcoming'] for r in result)
     conn.close()

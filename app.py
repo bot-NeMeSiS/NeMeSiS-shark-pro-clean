@@ -18017,10 +18017,13 @@ def get_upcoming_matches(start_date=None, days=7, limit=300):
     end_date = (datetime.fromisoformat(start_date).date() + timedelta(days=int(days))).isoformat()
     from engines.fixture_admission_order import scheduled_admission_order
     from engines.v935_launch_trust_engine import madrid_now
-    status_hint = "LOWER(TRIM(REPLACE(REPLACE(status,'_',' '),'-',' '))) IN ('ns','not started','scheduled','programado','fixture','upcoming','proximo','próximo')"
+    columns = _home_request_result(("fixture_admission_columns", "matches"), lambda: [
+        str(row.get("name") or "") for row in rows("PRAGMA table_info(matches)")
+    ])
+    # Clock admission is not status authority: missing/translated legacy states
+    # still reach the unchanged canonical filter, without assuming optional columns.
     admission, admission_params = scheduled_admission_order(
-        {'kickoff_iso', 'match_date', 'kickoff_time', 'match_time'},
-        madrid_now(), status_hint, upcoming_only=True,
+        columns, madrid_now(), "1", upcoming_only=True,
     )
     query = f"""SELECT * FROM matches
                WHERE match_date>=? AND match_date<=?
