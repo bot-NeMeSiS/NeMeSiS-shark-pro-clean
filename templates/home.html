@@ -50,23 +50,18 @@
 {% if hero_lane == 'live' %}
   {% set hero_title = 'En directo ahora' %}
   {% set hero_summary = 'Marcador, estado y minuto actualizados cuando están disponibles.' %}
-  {% set hero_board_title = 'Partido en directo' %}
 {% elif hero_lane == 'today' %}
   {% set hero_title = 'Lo importante de hoy' %}
   {% set hero_summary = 'Los partidos de tu jornada y los análisis SHARK disponibles.' %}
-  {% set hero_board_title = 'Destacado hoy' %}
 {% elif hero_lane == 'upcoming' %}
   {% set hero_title = 'Próximos partidos' %}
   {% set hero_summary = 'La agenda priorizada y lista para abrir la ficha de cada partido.' %}
-  {% set hero_board_title = 'Próximo partido' %}
 {% elif hero_lane == 'results' %}
   {% set hero_title = 'Últimos resultados' %}
   {% set hero_summary = 'Marcadores finales confirmados, sin convertirlos en directo.' %}
-  {% set hero_board_title = 'Resultado reciente' %}
 {% else %}
   {% set hero_title = 'Tu jornada deportiva' %}
   {% set hero_summary = 'Consulta la agenda completa por ligas y fechas.' if accepted_total else 'Partidos, directo y resultados aparecerán cuando exista información real.' %}
-  {% set hero_board_title = 'Estado de la jornada' %}
 {% endif %}
 
 <div class="v933-page v933-home v937-home sports-priority-home" data-v1000-home data-v933-template="home" data-v933-reference="canonical-public-home" data-v937-product-sprint="home-decision-center" data-top100-improvement="2,3,19" data-growth-stage="LANDING" data-growth-target="public-home" {{ sports_contract_attributes(sports_metrics) }}>
@@ -102,13 +97,14 @@
       </nav>
     </div>
 
-    <aside class="v933-today-board sports-priority-main-card" aria-label="Prioridad deportiva de hoy">
+    {% set featured_title = 'Grandes partidos de hoy' if day is mapping and day.featured_items else 'Partidos destacados' %}
+    <aside class="v933-today-board sports-priority-main-card" aria-label="{{ ui('Prioridad deportiva') }}">
       <header>
-        <h2 data-home-featured-title>{{ ui('Grandes partidos de hoy') }}</h2>
+        <h2 data-home-featured-title>{{ ui(featured_title) }}</h2>
         {{ status_chip('QA local' if simulated_evidence else ('Datos disponibles' if summary.get('has_real_data') else 'Agenda pendiente'), 'info' if simulated_evidence else ('success' if summary.get('has_real_data') else 'warning')) }}
       </header>
       {% if hero_match %}
-        {{ home_featured([hero_match] + (day.featured_items[1:] if day is mapping and day.featured_items is defined else []), 'Grandes partidos de hoy', day.featured_groups if day is mapping and day.featured_groups is defined else []) }}
+        {{ home_featured([hero_match] + (day.featured_items[1:] if day is mapping and day.featured_items is defined else []), featured_title, day.featured_groups if day is mapping and day.featured_groups is defined else []) }}
       {% else %}
         <div class="v933-safe-copy">{{ ui(safe_message) }}</div>
         {{ action_button('Ver próximos partidos', '/calendario?lane=week', true, 'blue', false, 'calendar') }}

@@ -88,7 +88,7 @@ def test_snapshot_owns_cards_and_counter_even_when_cached_summary_disagrees(temp
     assert f'data-sports-live-confirmed="{expected}"' in html
     assert 'cached-expired' not in html
     if template=='home.html':
-        assert 'Grandes partidos de hoy' in html
+        assert ('Grandes partidos de hoy' if state in ('LIVE', 'UPCOMING') else 'Partidos destacados') in html
         assert bool(re.search(r'<h1[^>]*>En directo ahora', html)) is (state=='LIVE')
         assert ('No hay partidos destacados en directo' in html) is (state!='LIVE')
         assert f'{expected} en directo' in html
@@ -155,7 +155,7 @@ def test_flask_templates_keep_home_consistent(app_module,template,state):
     assert 'cached-expired' not in html
     assert f'data-sports-live-confirmed="{1 if state=="LIVE" else 0}"' in html
     if template=='home.html':
-        assert 'Grandes partidos de hoy' in html
+        assert ('Grandes partidos de hoy' if state in ('LIVE', 'UPCOMING') else 'Partidos destacados') in html
         assert bool(re.search(r'<h1[^>]*>En directo ahora', html)) is (state=='LIVE')
     if template=='client_app_center.html' and state=='EMPTY':
         assert 'Todavía no hay pronósticos publicados' in html
@@ -227,7 +227,7 @@ def test_browser_coherent_home_with_real_templates_and_css(consistency_browser,w
         assert page.locator('[data-sports-live-confirmed]').get_attribute('data-sports-live-confirmed')==('1' if state=='LIVE' else '0')
         title=page.locator('[data-home-featured-title]')
         assert title.is_visible()
-        assert title.inner_text()=='Grandes partidos de hoy'
+        assert title.inner_text()==('Grandes partidos de hoy' if state != 'EMPTY' else 'Partidos destacados')
         assert ('En directo ahora' in page.locator('h1').inner_text()) is (state=='LIVE')
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth+2')
         assert not errors and not calls
