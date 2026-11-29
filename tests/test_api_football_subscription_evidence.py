@@ -147,7 +147,8 @@ def test_explicit_zero_numeric_capacity_is_known_and_not_expandable(evidence_acc
     assert snap["daily_balance_zero_observed"] and not snap["can_expand"]
 
 
-def test_actual_readers_expose_distinct_evidence_without_writing(evidence_account,monkeypatch):
+@pytest.mark.parametrize("zero_capacity",[False,True])
+def test_actual_readers_expose_distinct_evidence_without_writing(evidence_account,monkeypatch,zero_capacity):
     import hashlib
     from engines import api_usage_guard_engine as usage
     from engines import api_football_odds_engine as odds
@@ -158,11 +159,16 @@ def test_actual_readers_expose_distinct_evidence_without_writing(evidence_accoun
     env={"API_FOOTBALL_KEY":"owned-test-credential","API_FOOTBALL_ODDS_DAILY_CALL_BUDGET":"auto"}
     monkeypatch.setattr(usage,"madrid_now",lambda:datetime.fromtimestamp(clock[0],usage.TZ))
     monkeypatch.setattr(odds,"_now",lambda:datetime.fromtimestamp(clock[0],timezone.utc))
+    if zero_capacity:
+        p=a.reserve("live");a.start(p)
+        a.finish(p,{**quota_headers(clock[0]),"x-ratelimit-requests-limit":"0",
+                    "x-ratelimit-requests-remaining":"0"},200)
     before=hashlib.sha256(a.path.read_bytes()).hexdigest()
     reports=[usage.api_usage_snapshot(str(a.path),env),odds.odds_runtime_status(str(a.path),env)]
     assert hashlib.sha256(a.path.read_bytes()).hexdigest()==before
     for report in reports:
-        assert report["account_policy_mode"]=="VERIFIED_NATURAL_CAPACITY"
+        assert report["account_policy_mode"]==("NATURAL_DAILY_BALANCE_ZERO" if zero_capacity else "VERIFIED_NATURAL_CAPACITY")
         assert report["account_numeric_capacity_observation"]["state"]=="CURRENT_NUMERIC_HEADERS"
+        assert report["account_numeric_capacity_observation"]["daily_limit"]==(0 if zero_capacity else 7500)
         assert report["account_subscription_observation"]["state"]=="UNKNOWN"
         assert report["account_subscription_observation"]["documentary_verified"] is False

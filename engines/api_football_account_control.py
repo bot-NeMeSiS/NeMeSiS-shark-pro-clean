@@ -548,7 +548,8 @@ def adaptive_allocation(conn, env, now, *, legacy_feature=60, legacy_shared=600)
             return fallback
         cap, minute, mode = Account._limits(state,day,timestamp)
         if day["exhausted_at"] is not None:
-            return {**fallback,"feature":0,"shared":0,"mode":"NATURAL_DAILY_BALANCE_ZERO"}
+            return {**fallback,"feature":0,"shared":0,"mode":"NATURAL_DAILY_BALANCE_ZERO",
+                    **_evidence_observations(state,day,timestamp)}
         if state["last_at"] > timestamp:
             return fallback
         def bounded(name, default, high):
