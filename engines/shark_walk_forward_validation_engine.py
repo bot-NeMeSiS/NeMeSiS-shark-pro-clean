@@ -346,6 +346,7 @@ def evaluate_shark_walk_forward(
     home_advantage: float = 55.0,
     forecast_match_id: str | None = None,
     as_of_day: date | None = None,
+    receipt_cutoff: str | None = None,
 ) -> dict[str, Any]:
     """Evaluate an Elo reference on past fixtures without modifying SQLite.
 
@@ -353,6 +354,19 @@ def evaluate_shark_walk_forward(
     are applied after every prediction for that day has been calculated. The
     returned metrics are for diagnostics only, regardless of sample size.
     """
+    if receipt_cutoff is not None:
+        if as_of_day is not None:
+            from engines.shark_receipt_diagnostic_engine import _base
+            return {**_base(), "reason": "INCOMPATIBLE_DAY_AND_RECEIPT_CUTOFF"}
+        from engines.shark_receipt_diagnostic_engine import evaluate_receipt_cutoff
+        return evaluate_receipt_cutoff(
+            db_path, cutoff=receipt_cutoff, forecast_match_id=forecast_match_id,
+            max_observations=max_matches,
+            min_history=_bounded_int(min_history_matches_per_team, 5, 1, 1000),
+            k_factor=_bounded_float(elo_k_factor, 20.0, 0.0, 100.0),
+            home_edge=_bounded_float(home_advantage, 55.0, -300.0, 300.0),
+        )
+
     try:
         path = Path(db_path).resolve()
         if not path.is_file():
