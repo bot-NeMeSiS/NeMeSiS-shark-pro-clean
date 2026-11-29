@@ -115,6 +115,7 @@ jobs:
             --ignore=tests/test_shark_read_path_efficiency.py
             --ignore=tests/test_shark_featured_pick_boundary.py
             --ignore=tests/test_client_advice_snapshot_boundary.py
+            --ignore=tests/test_picks_navigation_truth.py
             --ignore=tests/test_v1000_match_header_browser.py
             --ignore=tests/test_v1000_auth_layout_browser.py
             --ignore=tests/test_v1000_actual_admin_navigation.py
@@ -175,6 +176,7 @@ jobs:
             tests/test_status_absent_dispatch.py \
             tests/test_pick_assessment_once.py \
             tests/test_picks_render_only_context.py \
+            tests/test_picks_navigation_truth.py \
             tests/test_match_field_availability.py \
             tests/test_browser_network_diagnostics.py \
             tests/test_companyos_scheduler_lock.py \
