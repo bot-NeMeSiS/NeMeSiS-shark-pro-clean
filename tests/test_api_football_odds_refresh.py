@@ -414,4 +414,4 @@ def test_verified_account_allocation_unblocks_existing_odds_runner(store):
     status=odds.odds_runtime_status(store,env=env)
     assert status["local_daily_budget"]==500
     assert status["local_daily_remaining_estimate"]==401
-    assert status["account_policy_mode"]=="VERIFIED_NATURAL_CONTRACT"
+    assert status["account_policy_mode"]=="VERIFIED_NATURAL_CAPACITY"

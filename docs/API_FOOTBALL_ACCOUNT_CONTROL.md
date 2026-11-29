@@ -34,3 +34,16 @@ Bootstrap allocation estimates are conservative local bounds, not unique provide
 They stay separate from dynamic prior-UTC physical reservations. Proven cancellations
 before transport release only the identified reservation once, including after a newer
 UTC receipt; attempted or uncertain requests are never refunded. No old ledger is reset.
+
+Numeric capacity and subscription evidence have separate scopes and clocks.
+VERIFIED_NATURAL_CAPACITY means current complete numeric headers, not a verified
+subscription name, expiry document or invoice. Missing subscription evidence stays
+UNKNOWN and does not suppress otherwise established numeric capacity. Snapshot and
+allocation readers expose both observations without adding a provider request.
+A bound inactive status is ordered only by plan_observed: a later numeric header
+cannot discard it. Older or equal-time positive status replays cannot reactivate;
+an equal-time negative is restrictive. A later valid positive status can supersede
+it, subject to existing expiry and numeric guards. Existing fallback, UTC/rate caps,
+refund rules, deadlines and explicit98 ceiling are unchanged. No AUTO change here.
+
+The payload contract field names the local control protocol version, not the provider subscription.
