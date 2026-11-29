@@ -3482,30 +3482,64 @@ def is_fake_match(match):
     return is_fake_team_name(match.get("home_team")) or is_fake_team_name(match.get("away_team"))
 
 
+def _log_startup_cleanup_read_receipt(*, execute_elapsed, fetch_elapsed, rows_read,
+                                    fetch_calls, complete, failure_phase, sqlite_errorcode):
+    # Numeric read phases only: no SQL, paths, fixture values or exception text.
+    if not has_request_context() or request.path != "/api/automation/sports/sync":
+        return
+    try:
+        print(json.dumps({
+            "event": "startup_cleanup_read_receipt",
+            "contract": "STARTUP_CLEANUP_READ_PHASES_V1",
+            "execute_ms": max(0, round(execute_elapsed * 1000)),
+            "fetch_ms": max(0, round(fetch_elapsed * 1000)),
+            "rows_read": rows_read,
+            "fetch_calls": fetch_calls,
+            "complete": complete,
+            "failure_phase": failure_phase if failure_phase in {"execute", "fetch", "predicate"} else None,
+            "sqlite_errorcode": sqlite_errorcode if type(sqlite_errorcode) is int and 0 <= sqlite_errorcode <= 65535 else None,
+        }), flush=True)
+    except Exception:
+        # Observability must not change the caller's transaction or error result.
+        pass
+
+
 def cleanup_fake_matches(cur):
     # Stream only the existing four-column projection. Keep all candidate IDs
     # until the entire read succeeds, so a read failure cannot partially delete.
     normalize = lru_cache(maxsize=4096)(normalized_label)
     delete_ids = []
-    read_elapsed = predicate_elapsed = 0.0
+    execute_elapsed = fetch_elapsed = predicate_elapsed = 0.0
+    rows_read = fetch_calls = 0
+    complete = False
+    phase = "execute"
+    sqlite_errorcode = None
     try:
         read_started = time.monotonic()
         try:
             cur.execute("SELECT id, home_team, away_team, source FROM matches")
-        except sqlite3.OperationalError:
+        except sqlite3.OperationalError as exc:
+            sqlite_errorcode = getattr(exc, "sqlite_errorcode", None)
             return 0
         finally:
-            read_elapsed += time.monotonic() - read_started
+            execute_elapsed += time.monotonic() - read_started
         while True:
+            phase = "fetch"
+            fetch_calls += 1
             read_started = time.monotonic()
             try:
                 batch = cur.fetchmany(256)
-            except sqlite3.OperationalError:
+            except sqlite3.OperationalError as exc:
+                sqlite_errorcode = getattr(exc, "sqlite_errorcode", None)
                 return 0
             finally:
-                read_elapsed += time.monotonic() - read_started
+                fetch_elapsed += time.monotonic() - read_started
             if not batch:
+                complete = True
+                phase = None
                 break
+            rows_read += len(batch)
+            phase = "predicate"
             predicate_started = time.monotonic()
             try:
                 for row in batch:
@@ -3519,10 +3553,15 @@ def cleanup_fake_matches(cur):
                 predicate_elapsed += time.monotonic() - predicate_started
             del batch
     finally:
-        # Report actual accumulated read and predicate intervals separately;
-        # iteration must not move predicate time into the disk-read measurement.
-        _log_sports_stage_elapsed("startup_cleanup_read", read_elapsed)
+        # Preserve the aggregate's meaning while separating initial step/read
+        # from fetch time. A slow execute is not proof of lock or I/O causality.
+        _log_sports_stage_elapsed("startup_cleanup_read", execute_elapsed + fetch_elapsed)
         _log_sports_stage_elapsed("startup_cleanup_predicate", predicate_elapsed)
+        _log_startup_cleanup_read_receipt(
+            execute_elapsed=execute_elapsed, fetch_elapsed=fetch_elapsed,
+            rows_read=rows_read, fetch_calls=fetch_calls, complete=complete,
+            failure_phase=phase, sqlite_errorcode=sqlite_errorcode,
+        )
     if delete_ids:
         conn = cur.connection
         variable_limit = conn.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER)
