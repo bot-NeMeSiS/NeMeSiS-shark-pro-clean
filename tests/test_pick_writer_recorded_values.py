@@ -50,7 +50,7 @@ def test_explicit_invalid_input_does_not_gain_a_numeric_value(writer,field,value
 def test_omitted_fields_of_existing_draft_keep_the_stored_originals(writer):
     a,create=writer
     create({'confidence':78,'stake_units':2.5,'stake_euros_example':0,'risk_level':'ALTO'})
-    shown,saved=create({'selection':'2'})
+    shown,saved=create({'reasoning':'Updated own note'})
     assert tuple(saved[k] for k in ('confidence','stake_units','stake_euros_example','risk_level'))==(78,2.5,0,'ALTO')
 
 def test_explicit_clear_is_not_a_request_to_restore_defaults(writer):
@@ -66,7 +66,7 @@ def test_omitting_values_does_not_reinterpret_historical_raw_fields(writer):
     conn=a.db()
     conn.execute("UPDATE picks SET confidence=-7,risk_level='UNKNOWN' WHERE id='own-writer-pick'")
     conn.commit();conn.close()
-    shown,saved=create({'selection':'2'})
+    shown,saved=create({'reasoning':'Updated own note'})
     assert saved['confidence']==-7 and saved['risk_level']=='UNKNOWN'
     assert shown['confidence'] is None and shown['risk_level'] is None
 
@@ -164,3 +164,117 @@ def test_admin_converter_authority_and_evidence_guards_still_block(candidate_wri
     status=response[1] if isinstance(response,tuple) else response.status_code
     assert status==(409 if allowed else 403)
     assert calls==[]
+
+
+@pytest.mark.parametrize('component',['match_id','market','selection','home_team','away_team'])
+def test_changed_subject_never_inherits_omitted_advice(writer,shark_probe,component):
+    a,create=writer
+    create({'confidence':78,'stake_units':2.5,'stake_euros_example':10,'risk_level':'ALTO'})
+    changed={'match_id':shark_probe['published_match'],'market':'Double Chance','selection':'2','home_team':'Different own team','away_team':'Different own away'}
+    shown,saved=create({component:changed[component]})
+    assert tuple(saved[k] for k in ('confidence','stake_units','stake_euros_example','risk_level'))==(None,None,None,None)
+
+def test_changed_subject_keeps_only_explicit_zero_and_decimal(writer):
+    a,create=writer
+    create({'confidence':78,'stake_units':2.5,'stake_euros_example':10,'risk_level':'ALTO'})
+    shown,saved=create({'selection':'2','confidence':0,'stake_units':2.75})
+    assert tuple(saved[k] for k in ('confidence','stake_units','stake_euros_example','risk_level'))==(0,2.75,None,None)
+
+def test_canonical_market_and_outcome_alias_keep_same_subject_advice(writer):
+    a,create=writer
+    create({'confidence':78,'stake_units':0,'risk_level':'ALTO'})
+    shown,saved=create({'market':' h2h ','selection':'Local'})
+    assert (saved['confidence'],saved['stake_units'],saved['risk_level'])==(78,0,'ALTO')
+
+def test_missing_current_fixture_cannot_attest_same_subject(writer,shark_probe):
+    a,create=writer
+    create({'confidence':78,'stake_units':2.5})
+    with sqlite3.connect(shark_probe['path']) as c:c.execute('DELETE FROM matches WHERE id=?',(shark_probe['draft_match'],))
+    shown,saved=create()
+    assert saved['confidence'] is None and saved['stake_units'] is None
+
+def test_published_identity_change_does_not_rewrite_saved_record(writer,shark_probe):
+    a,create=writer
+    create({'confidence':78,'status':'published'})
+    with sqlite3.connect(shark_probe['path']) as c:before=c.execute("SELECT * FROM picks WHERE id='own-writer-pick'").fetchone()
+    result=a.create_or_update_pick({'id':'own-writer-pick','match_id':shark_probe['draft_match'],'market':'1X2','selection':'2'},pick_id='own-writer-pick')
+    assert result is None
+    with sqlite3.connect(shark_probe['path']) as c:assert c.execute("SELECT * FROM picks WHERE id='own-writer-pick'").fetchone()==before
+
+def test_failed_identity_edit_rolls_back_and_closes_writer_connection(writer,shark_probe,monkeypatch):
+    a,create=writer
+    create({'confidence':78,'stake_units':2.5})
+    with sqlite3.connect(shark_probe['path']) as c:
+        c.execute("CREATE TRIGGER own_fail BEFORE INSERT ON picks BEGIN SELECT RAISE(ABORT,'owned_rejection'); END")
+    native=a.db;connections=[]
+    def owned_connection():
+        conn=native();connections.append(conn);return conn
+    monkeypatch.setattr(a,'db',owned_connection)
+    with pytest.raises(sqlite3.IntegrityError,match='owned_rejection'):
+        a.create_or_update_pick({'match_id':shark_probe['draft_match'],'market':'1X2','selection':'2'},pick_id='own-writer-pick')
+    for conn in connections:
+        with pytest.raises(sqlite3.ProgrammingError):conn.execute('SELECT 1')
+    with sqlite3.connect(shark_probe['path']) as c:
+        assert c.execute("SELECT selection,confidence,stake_units FROM picks WHERE id='own-writer-pick'").fetchone()==('1',78,2.5)
+
+
+@pytest.mark.parametrize('value',['Selection pending','1\x00', 'A'*241])
+def test_unresolved_or_truncated_selection_is_not_a_reusable_subject(writer,value):
+    a,create=writer
+    create({'selection':value,'confidence':78,'stake_units':2.5})
+    shown,saved=create({'selection':value})
+    assert saved['confidence'] is None and saved['stake_units'] is None
+
+def test_same_non1x2_line_keeps_values_but_a_different_line_does_not(writer):
+    a,create=writer
+    create({'market':'Total goals 2.5','selection':'Over','confidence':72.5,'stake_units':0})
+    shown,saved=create({'market':'Total goals 2.5','selection':'Over'})
+    assert (saved['confidence'],saved['stake_units'])==(72.5,0)
+    shown,saved=create({'market':'Total goals 3.5','selection':'Over'})
+    assert saved['confidence'] is None and saved['stake_units'] is None
+
+def test_fixture_binding_is_read_inside_the_write_transaction(writer,shark_probe,monkeypatch):
+    a,create=writer;create({'confidence':78})
+    native=a.db;trace=[]
+    def connected():
+        c=native();c.set_trace_callback(trace.append);return c
+    monkeypatch.setattr(a,'db',connected)
+    create({'reasoning':'Same subject, own revised note'})
+    begin=next(i for i,q in enumerate(trace) if q=='BEGIN IMMEDIATE')
+    match=next(i for i,q in enumerate(trace) if q.startswith('SELECT * FROM matches WHERE id='))
+    write=next(i for i,q in enumerate(trace) if q.startswith('INSERT OR REPLACE INTO picks'))
+    assert begin<match<write
+
+
+def test_current_fixture_team_change_does_not_reuse_prior_subject(writer,shark_probe):
+    a,create=writer;create({'confidence':78,'stake_units':0})
+    with sqlite3.connect(shark_probe['path']) as c:c.execute('UPDATE matches SET home_team=? WHERE id=?',('Own renamed fixture',shark_probe['draft_match']))
+    shown,saved=create()
+    assert saved['confidence'] is None and saved['stake_units'] is None
+
+@pytest.mark.parametrize('plan',['FREE','PRO','ELITE','ADMIN'])
+def test_real_update_http_keeps_roles_csrf_and_published_identity_protection(writer,shark_probe,plan):
+    a,create=writer;create({'confidence':78,'status':'published'})
+    if plan=='ADMIN':
+        with sqlite3.connect(shark_probe['path']) as c:c.execute("UPDATE users SET role='ADMIN',membership='ADMIN' WHERE id=?",(shark_probe['users']['FREE'][0],))
+    client,csrf=shark_probe['login']('FREE' if plan=='ADMIN' else plan)
+    data={'id':'own-writer-pick','match_id':shark_probe['draft_match'],'market':'1X2','selection':'2','role':'ADMIN','membership':'ADMIN'}
+    with sqlite3.connect(shark_probe['path']) as c:before=c.execute("SELECT * FROM picks WHERE id='own-writer-pick'").fetchone()
+    response=client.post('/api/picks/update',json=data,base_url='http://127.0.0.1',headers={'X-CSRF-Token':csrf})
+    assert response.status_code==(409 if plan=='ADMIN' else 403)
+    if plan=='ADMIN':
+        no_csrf=client.post('/api/picks/update',json=data,base_url='http://127.0.0.1')
+        assert no_csrf.status_code==403
+    with sqlite3.connect(shark_probe['path']) as c:assert c.execute("SELECT * FROM picks WHERE id='own-writer-pick'").fetchone()==before
+
+def test_changed_draft_audit_also_records_unknown_instead_of_prior_advice(shark_probe,monkeypatch):
+    a=shark_probe['a'];monkeypatch.setenv('DATA_MEMORY_ENABLED','true')
+    common={'match_id':shark_probe['draft_match'],'market':'1X2','source':'SIMULATED_QA','odds':1.9}
+    a.create_or_update_pick({**common,'selection':'1','confidence':78,'stake_units':2.5},pick_id='own-changed-audit')
+    saved=a.create_or_update_pick({**common,'selection':'2'},pick_id='own-changed-audit')
+    assert saved['confidence'] is None and saved['stake_units'] is None
+    with sqlite3.connect(shark_probe['path']) as c:
+        import json
+        rows=c.execute("SELECT confidence,stake,meta_json FROM pick_decisions WHERE pick_id='own-changed-audit'").fetchall()
+        changed=[row for row in rows if json.loads(json.loads(row[2]).get('raw_json') or '{}').get('selection')=='2']
+        assert len(changed)==1 and changed[0][:2]==(None,None)

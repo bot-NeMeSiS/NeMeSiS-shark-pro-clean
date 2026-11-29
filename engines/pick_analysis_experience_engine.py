@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 import math
+import unicodedata
 from typing import Any
 
 
@@ -41,8 +42,49 @@ def recorded_analysis_values(pick: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def recorded_pick_write_values(payload: dict[str, Any], existing: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Project explicit input; omitted fields retain an existing raw record."""
+def _subject_label(value):
+    # Do not merge truncated labels, hidden controls or non-text identities.
+    if not isinstance(value, str) or not value or len(value) > 240:
+        return ''
+    if any(not c.isprintable() and not c.isspace() for c in value):
+        return ''
+    return ' '.join(unicodedata.normalize('NFKC', value).casefold().split())
+
+
+def _recorded_pick_subject(pick, match):
+    mid = pick.get('match_id')
+    if not isinstance(mid, str) or not mid or mid != match.get('id'):
+        return None
+    home, away = (_subject_label(match.get(k)) for k in ('home_team', 'away_team'))
+    if not home or not away or home == away:
+        return None
+    if (_subject_label(pick.get('home_team')), _subject_label(pick.get('away_team'))) != (home, away):
+        return None
+    market = _subject_label(pick.get('market') or pick.get('pick_type'))
+    selection = _subject_label(pick.get('selection'))
+    if not market or market == 'principal' or not selection:
+        return None
+    # Reuse the supported 1X2 contract, including exact team names and aliases.
+    # Other markets retain their complete label/selection: never infer a line.
+    from engines.combi_advisor_engine import outcome
+    canonical_outcome = outcome({'market': market, 'selection': selection}, match)
+    if canonical_outcome:
+        market, selection = '1x2', canonical_outcome
+    elif market in {'1x2', 'h2h', 'match winner', 'match result', 'resultado final', 'ganador del partido'}:
+        return None
+    return mid, home, away, market, selection
+
+
+def same_recorded_pick_subject(incoming, existing, match):
+    """A current fixture must attest the same full subject, not just a label."""
+    if not existing or not match:
+        return False
+    before = _recorded_pick_subject(existing, match)
+    return before is not None and before == _recorded_pick_subject(incoming, match)
+
+
+def recorded_pick_write_values(payload: dict[str, Any], existing: dict[str, Any] | None = None, *, match: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Explicit input wins; inherit omitted advice only for an attested subject."""
     aliases = {"confidence": "confianza", "stake_units": "stake",
                "stake_euros_example": "stake_euros", "risk_level": "riesgo"}
     selected = {}
@@ -52,7 +94,7 @@ def recorded_pick_write_values(payload: dict[str, Any], existing: dict[str, Any]
         elif alias in payload:
             selected[field] = payload[alias]
     parsed = recorded_analysis_values(selected)
-    existing = existing or {}
+    existing = existing if same_recorded_pick_subject(payload, existing, match) else {}
     return {field: parsed[field] if field in selected else existing.get(field)
             for field in aliases}
 
