@@ -7,8 +7,8 @@ import sqlite3
 import pytest
 
 
-def row(key,day,status='LIVE',clock=None):
-    return {'id':key,'match_date':day,'kickoff_iso':day+'T23:30:00+01:00',
+def row(key,day,status='LIVE',clock=None,*,kickoff=None):
+    return {'id':key,'match_date':day,'kickoff_iso':kickoff or day+'T23:30:00+01:00',
             'updated_at':datetime.now(timezone.utc).isoformat(),
             'last_synced_at':clock,'status':status}
 
@@ -25,10 +25,25 @@ def database(tmp_path,records,extra=(),canonical_clock=True):
     return path
 
 
+@pytest.fixture(params=[(12,0),(23,45)],ids=['midday','late-evening'])
+def future_today_kickoff(app_module,monkeypatch,request):
+    """These controls require an unelapsed scheduled row, even after23:30.
+
+    Keep the scheduling cutoff explicit; provider freshness still uses its own
+    receipt clock. The late-evening case does not change a production clock.
+    """
+    from engines import v935_launch_trust_engine as trust
+    original=trust.madrid_now
+    hour,minute=request.param
+    cutoff=datetime.now(app_module.TZ).replace(hour=hour,minute=minute,second=0,microsecond=0)
+    monkeypatch.setattr(trust,'madrid_now',lambda value=None:cutoff if value is None else original(value))
+    return (cutoff+timedelta(minutes=5)).isoformat()
+
+
 @pytest.mark.parametrize('offset',[-1,-2,-30])
-def test_recent_past_day_candidate_survives_dense_current_and_future_dates(app_module,tmp_path,monkeypatch,offset):
+def test_recent_past_day_candidate_survives_dense_current_and_future_dates(app_module,tmp_path,monkeypatch,offset,future_today_kickoff):
     today=app_module.today_iso();fresh=datetime.now(timezone.utc).isoformat()
-    current=[row('today-'+str(i),today,'NS',fresh) for i in range(1004)]
+    current=[row('today-'+str(i),today,'NS',fresh,kickoff=future_today_kickoff) for i in range(1004)]
     records=current+[row('overnight',app_module.today_iso(offset),'HT',fresh),
                      row('fresh-today',today,'1H',fresh),
                      row('tomorrow',app_module.today_iso(1),'LIVE',fresh)]
@@ -47,9 +62,9 @@ def test_recent_past_day_candidate_survives_dense_current_and_future_dates(app_m
     (-2,'LIVE',10800),(1,'LIVE',0),(-1,'LIVE',10800),(-1,'LIVE',None),
     (-1,'LIVE',-900),(-1,'FT',0),(-1,'PEN',0),(-1,'NS',0),
 ])
-def test_non_current_hints_cannot_displace_today(app_module,tmp_path,monkeypatch,offset,status,age):
+def test_non_current_hints_cannot_displace_today(app_module,tmp_path,monkeypatch,offset,status,age,future_today_kickoff):
     clock=None if age is None else (datetime.now(timezone.utc)-timedelta(seconds=age)).isoformat()
-    records=[row('today',app_module.today_iso(),'NS',clock),
+    records=[row('today',app_module.today_iso(),'NS',clock,kickoff=future_today_kickoff),
              row('hint',app_module.today_iso(offset),status,clock)]
     path=database(tmp_path,records);monkeypatch.setattr(app_module,'DB_PATH',str(path))
     selected,meta=app_module._v931_read_table_rows('matches',1)
