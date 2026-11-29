@@ -54,7 +54,7 @@ def test_template_does_not_call_get_on_last_run_string():
     root = Path(__file__).resolve().parents[1]
     template = (root / "templates" / "admin_automation_center.html").read_text(encoding="utf-8")
     assert "(job.get('last_run') or {}).get" not in template
-    assert "job.get('last_run') or 'Sin ejecución'" in template
+    assert "job.get('last_run') or 'Sin observación registrada'" in template
 
 
 def test_command_center_routes_do_not_load_the_unbounded_dashboard(app_module, monkeypatch):

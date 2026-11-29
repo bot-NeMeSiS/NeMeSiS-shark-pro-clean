@@ -42,7 +42,7 @@ def _job(name, label, endpoint, command, enabled, configured, last=None, cadence
         "configured": bool(configured),
         "status": status,
         "last_run": last.get("time") or last.get("created_at") or last.get("madrid_time") or "",
-        "last_result": (last.get("result") or {}).get("status") if isinstance(last.get("result"), dict) else last.get("status") or "",
+        "last_result": ((last.get("result") or {}).get("status") if isinstance(last.get("result"), dict) else None) or last.get("status") or "",
         "safe_note": "Protegido por clave de automatización" if endpoint and "secret" in endpoint else "Solo Admin",
     }
 
@@ -67,6 +67,9 @@ def build_automation_center_summary(db_path: str, app_version: str = "", env: di
         state.get("last_cron_telegram_call"),
         "cada 5 min",
     )
+    master["observation_scope"] = "TELEGRAM"
+    master["global_execution_verified"] = False
+    master["global_execution_label"] = "No acreditada aquí"
     master["description"] = "Único propietario recurrente: datos deportivos, cuotas, evaluación de pronósticos, Telegram, evolución segura y backup diario."
     master["included_flows"] = ["sports_sync", "odds", "pick_grading", "highlights", "postmatch", "telegram", "continuous_evolution", "data_backup"]
     master["backup_window"] = "04:30–06:30 Europe/Madrid; el web service deduplica por día y bloquea solapes."
