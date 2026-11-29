@@ -142,6 +142,8 @@ def api_usage_snapshot(db_path: str, env: Mapping[str, str] | None = None) -> di
             allocation=adaptive_allocation(conn,env,now,legacy_shared=budgets["api_football"])
             budgets["api_football"]=allocation["shared"]
             result["account_policy_mode"]=allocation["mode"]
+            result["account_numeric_capacity_observation"]=allocation["numeric_capacity_observation"]
+            result["account_subscription_observation"]=allocation["subscription_observation"]
             used = {}
             for provider in budgets:
                 used[provider] = _recorded_estimate(conn, provider, today)

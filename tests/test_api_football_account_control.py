@@ -582,12 +582,13 @@ def test_total_physical_day_ceiling_holds_when_endpoint_counter_is_zero(account)
         a.reserve("warehouse")
     assert a.snapshot()["platform_admitted"]==100
 
-def test_old_status_subscription_cannot_poison_newer_capacity(account):
+def test_subscription_negative_is_ordered_by_status_not_numeric_capacity(account):
     a,t=account
     old=receipt(a,t[0])
     t[0]+=2;current=receipt(a,t[0])
     a.plan(old,{"active":False,"end":"2026-11-29T12:00:01Z"},observed_at=t[0]-2)
-    assert a.snapshot()["daily_cap"]==7500 and a.snapshot()["can_expand"]
+    # A newer numeric limit is not subscription reactivation evidence.
+    assert a.snapshot()["daily_cap"]==100 and not a.snapshot()["can_expand"]
     a.plan(current,{"active":False,"end":"2026-11-29T12:00:01Z"},observed_at=t[0])
     assert a.snapshot()["daily_cap"]==100 and not a.snapshot()["can_expand"]
 

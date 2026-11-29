@@ -377,13 +377,13 @@ def _claim(conn, candidates, cfg, env, now):
         if type(stored_estimate) is not int or stored_estimate < 0:
             raise ValueError("invalid_odds_daily_estimate")
         feature_used = stored_estimate
-    from engines.api_football_account_control import adaptive_allocation
+    from engines.api_football_account_control import adaptive_allocation, VERIFIED_CAPACITY
     allocation = adaptive_allocation(conn,env,now,legacy_feature=cfg["daily_budget"])
     cfg = {**cfg,"daily_budget":allocation["feature"]}
     feature_remaining = max(0, cfg["daily_budget"] - feature_used)
     madrid_day = now.astimezone(MADRID).date().isoformat()
     shared_budget = usage_guard._budget("API_FOOTBALL_DAILY_CALL_BUDGET", usage_guard.DEFAULT_API_FOOTBALL_DAILY_CALL_BUDGET, env)
-    shared_budget = min(shared_budget,allocation["shared"]) if allocation["mode"] != "VERIFIED_NATURAL_CONTRACT" else allocation["shared"]
+    shared_budget = min(shared_budget,allocation["shared"]) if allocation["mode"] != VERIFIED_CAPACITY else allocation["shared"]
     shared_used = usage_guard._recorded_estimate(conn, PROVIDER, madrid_day)
     shared_remaining = max(0, shared_budget - shared_used)
     count = min(cfg["limit"], len(due), feature_remaining, shared_remaining)
@@ -694,7 +694,9 @@ def odds_runtime_status(db_path, env=None):
             from engines.api_football_account_control import adaptive_allocation
             allocation=adaptive_allocation(conn,env,_now(),legacy_feature=cfg["daily_budget"])
             cfg={**cfg,"daily_budget":allocation["feature"]}
-            result.update(local_daily_budget=cfg["daily_budget"],account_policy_mode=allocation["mode"])
+            result.update(local_daily_budget=cfg["daily_budget"],account_policy_mode=allocation["mode"],
+                          account_numeric_capacity_observation=allocation["numeric_capacity_observation"],
+                          account_subscription_observation=allocation["subscription_observation"])
             if _table_exists(conn, STATE_TABLE):
                 row = conn.execute(f"SELECT * FROM {STATE_TABLE} WHERE fixture_id!='*' ORDER BY last_attempt_at DESC LIMIT 1").fetchone()
                 if row:

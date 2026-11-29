@@ -22,6 +22,7 @@ from engines.cron_request_budget import CronTimeBudget, request_timeout, exhaust
 CONTRACT = "API_FOOTBALL_ACCOUNT_CONTROL_V1"
 RING = 512  # >300 admissions in the entire rolling60s window, including cancellations.
 DAY_MAX, MINUTE_MAX, SECOND_MAX = 7500, 300, 5
+VERIFIED_CAPACITY = "VERIFIED_NATURAL_CAPACITY"
 CALLERS = frozenset({"live", "exploitation", "api_sports", "warehouse", "postmatch"})
 
 
@@ -72,6 +73,43 @@ def _iso(value):
 
 def _day(now):
     return datetime.fromtimestamp(now, timezone.utc).date().isoformat()
+
+
+def _observation_stamp(value):
+    if value is None:
+        return None
+    try:
+        return datetime.fromtimestamp(value,timezone.utc).isoformat()
+    except (ValueError,TypeError,OverflowError,OSError):
+        return None
+
+
+def _evidence_observations(state, row, now):
+    """Numeric response headers do not verify a subscription name or document."""
+    header_at=row.get("header_at")
+    numeric_current=(type(header_at) in (int,float) and math.isfinite(header_at)
+                     and row.get("last_complete")==1 and now-900 <= header_at <= now+1
+                     and _day(header_at)==_day(now)
+                     and row.get("daily_limit") is not None and row.get("minute_limit") is not None)
+    observed=state.get("plan_observed")
+    active=state.get("plan_active")
+    until=state.get("plan_until")
+    subscription_state="UNKNOWN"
+    if observed is not None:
+        if active==0:
+            subscription_state="INACTIVE_OBSERVED"
+        elif active==1:
+            subscription_state=("EXPIRY_PASSED" if until is not None and until <= now else
+                                "ACTIVE_EXPIRY_UNKNOWN" if until is None else "ACTIVE_OBSERVED")
+    return {
+        "numeric_capacity_observation":{
+            "state":"CURRENT_NUMERIC_HEADERS" if numeric_current else "UNKNOWN_OR_NONCURRENT",
+            "observed_at_utc":_observation_stamp(header_at),
+            "daily_limit":row.get("daily_limit"),"minute_limit":row.get("minute_limit")},
+        "subscription_observation":{
+            "state":subscription_state,"observed_at_utc":_observation_stamp(observed),
+            "expires_at_utc":_observation_stamp(until),
+            "plan_name":None,"documentary_verified":False}}
 
 
 def credential_id(key):
@@ -197,7 +235,7 @@ class Account:
         last_day = row["daily_limit"]
         last_minute = row["minute_limit"]
         if cached_same_day and not expired:
-            return min(DAY_MAX, last_day), min(MINUTE_MAX, last_minute), "VERIFIED_NATURAL_CONTRACT" if current else "UNKNOWN_LEGACY_CAPTURE"
+            return min(DAY_MAX, last_day), min(MINUTE_MAX, last_minute), VERIFIED_CAPACITY if current else "UNKNOWN_LEGACY_CAPTURE"
         # No expansion while learning. Provider usage remains UNKNOWN, not0.
         return (min(100 if expired else 600, last_day if last_day is not None else 600),
                 min(10 if expired else MINUTE_MAX, last_minute if last_minute is not None else MINUTE_MAX),
@@ -376,12 +414,11 @@ class Account:
                 return
             if not row["at"]-1 <= observed_at <= now+1:
                 return
-            capacity=c.execute("SELECT header_at,ceiling_guard_at FROM af_account_days WHERE credential_id=? AND day_utc=?",
-                               (self.identity,_day(observed_at))).fetchone()
-            if capacity is not None and observed_at < max(capacity[0] or 0,capacity[1] or 0):
-                return
-            if state_row := c.execute("SELECT plan_observed FROM af_account_state WHERE credential_id=?", (self.identity,)).fetchone():
-                if state_row[0] is not None and observed_at <= state_row[0]:
+            if state_row := c.execute("SELECT plan_observed,plan_active FROM af_account_state WHERE credential_id=?", (self.identity,)).fetchone():
+                # Only subscription observations can supersede a subscription.
+                # An ambiguous equal-time positive cannot clear a negative.
+                if state_row[0] is not None and (observed_at < state_row[0] or
+                        observed_at == state_row[0] and (active or state_row[1] == 0)):
                     return
             c.execute("UPDATE af_account_state SET plan_active=?,plan_until=?,plan_observed=? WHERE credential_id=?",
                       (int(active),end,observed_at,self.identity))
@@ -398,11 +435,12 @@ class Account:
                     "mode":mode,"day_utc":day["day_utc"],
                     "daily_cap":daily,"minute_cap":minute,"second_cap":SECOND_MAX,
                     "provider_used_upper":day["upper_used"],"platform_admitted":day["admitted"],
-                    "legacy_estimate_carried":day["legacy_carry"]+prior_pending,"can_expand":mode=="VERIFIED_NATURAL_CONTRACT" and day["exhausted_at"] is None,
+                    "legacy_estimate_carried":day["legacy_carry"]+prior_pending,"can_expand":mode==VERIFIED_CAPACITY and day["exhausted_at"] is None,
                     "daily_balance_zero_observed":day["exhausted_at"] is not None,
                     "unknown_capture_limit":min(600,daily),
                     "unknown_capture_used":max(0,day["admitted"]-day["refunded"]-day["capture_anchor"])+(day["legacy_carry"]+prior_pending if day["upper_used"] is None else 0),
-                    "account_external_consumers_complete":False}
+                    "account_external_consumers_complete":False,
+                    **_evidence_observations(state,day,now)}
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -494,7 +532,8 @@ def adaptive_allocation(conn, env, now, *, legacy_feature=60, legacy_shared=600)
         "API_FOOTBALL_KEY","API_FOOTBALL_API_KEY","API_SPORTS_KEY","APISPORTS_KEY")
         if str(env.get(k) or "").strip()), "")
     fallback = {"feature":legacy_feature,"shared":legacy_shared,
-                "mode":"UNKNOWN_LEGACY_ALLOCATION","provider_usage":None}
+                "mode":"UNKNOWN_LEGACY_ALLOCATION","provider_usage":None,
+                **_evidence_observations({}, {}, timestamp)}
     if not key:
         return fallback
     identity = credential_id(key)
@@ -509,7 +548,8 @@ def adaptive_allocation(conn, env, now, *, legacy_feature=60, legacy_shared=600)
             return fallback
         cap, minute, mode = Account._limits(state,day,timestamp)
         if day["exhausted_at"] is not None:
-            return {**fallback,"feature":0,"shared":0,"mode":"NATURAL_DAILY_BALANCE_ZERO"}
+            return {**fallback,"feature":0,"shared":0,"mode":"NATURAL_DAILY_BALANCE_ZERO",
+                    **_evidence_observations(state,day,timestamp)}
         if state["last_at"] > timestamp:
             return fallback
         def bounded(name, default, high):
@@ -521,7 +561,7 @@ def adaptive_allocation(conn, env, now, *, legacy_feature=60, legacy_shared=600)
                         if env.get("API_FOOTBALL_STATISTICS_TRANSPORT","batch")=="individual" else 1)
         feature_demand=min(500,odds_per_tick*288)
         shared_demand=feature_demand+stats_per_tick*288
-        verified=mode=="VERIFIED_NATURAL_CONTRACT"
+        verified=mode==VERIFIED_CAPACITY
         feature=min(cap,feature_demand) if verified else min(cap,legacy_feature)
         shared=min(cap,shared_demand) if verified else min(cap,legacy_shared)
         # Manual caps are not silently erased by a plan upgrade.
@@ -533,6 +573,7 @@ def adaptive_allocation(conn, env, now, *, legacy_feature=60, legacy_shared=600)
                 else: shared=min(shared,value)
         return {"feature":feature,"shared":shared,"mode":mode,
                 "provider_usage":day["upper_used"],"minute_cap":minute,
-                "account_cap":cap,"demand_ceiling":shared_demand}
+                "account_cap":cap,"demand_ceiling":shared_demand,
+                **_evidence_observations(state,day,timestamp)}
     except (sqlite3.Error,ValueError,TypeError,KeyError):
         return fallback
