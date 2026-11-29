@@ -27916,6 +27916,10 @@ def client_pick_readiness(summary, *, active_count=0, locked_count=0, watchlist_
 
 @app.route("/picks")
 def picks_page():
+    # Legacy closed-list links must reach the actual history, not active picks.
+    legacy_filter = (request.args.get("filtro") or request.args.get("filter") or "").strip().casefold()
+    if legacy_filter == "closed":
+        return redirect("/historico")
     data, summary = v932_safe_dashboard_data(request.path, compact=True, _picks_view=True)
     user = current_session_user() or {"membership": "FREE", "role": "FREE"}
     membership = normalize_role(user.get("membership") or user.get("role") or "FREE")
