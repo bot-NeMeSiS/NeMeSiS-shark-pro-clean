@@ -1,6 +1,8 @@
 """Real LOCAL SAFE Picks equivalence after removing an unconsumed trust scan.
 
-The control is the published route from 62eeb305, with its original template.
+The control is the published route from 62eeb305 and a checksum-bound original
+template fixture. Current UI changes are not reconstructed into that snapshot.
+We also exercise the real current view and compare all consumed business data.
 Both paths retain the actual login, SQLite reads, current membership gates,
 fixture preparation, fresh metrics, odds checks and template rendering.
 """
@@ -36,30 +38,32 @@ BASELINE_TEMPLATE_SHA256 = "8d51b4c0a1c427a7c6cd0585c952bb0e360b4ee53efd000d9d78
 
 
 @contextmanager
-def published_page(app, monkeypatch):
-    """Execute the pinned original route and full original template in memory."""
-    assert hashlib.sha256(BASELINE_SOURCE.encode()).hexdigest() == BASELINE_SOURCE_SHA256
-    namespace = {}
-    exec(compile(BASELINE_SOURCE, "<published-62eeb305-picks>", "exec"), app.__dict__, namespace)
-    current = (Path(__file__).resolve().parents[1] / "templates/picks.html").read_bytes()
-    alias = b"{% set customer_trust = data.get('v935_customer_trust') or {} %}\n"
-    anchor = b"\n{% set sports_metrics = data.get('sports_metrics') or {} %}"
-    if hashlib.sha256(current).hexdigest() == BASELINE_TEMPLATE_SHA256:
-        published = current
-    else:
-        assert current.count(anchor) == 1
-        published = current.replace(anchor, alias + anchor[1:], 1)
+def historical_presentation(app, monkeypatch):
+    """Use checksum-bound canonical-LF bytes for both route controls, independent of UI edits."""
+    fixture = Path(__file__).resolve().parent / "fixtures/picks_published_62eeb305.html"
+    published = fixture.read_bytes().replace(b"\r\n", b"\n")
     assert hashlib.sha256(published).hexdigest() == BASELINE_TEMPLATE_SHA256
     environment = app.app.jinja_env
     loader = ChoiceLoader([DictLoader({"picks.html": published.decode("utf-8")}), environment.loader])
     try:
         with monkeypatch.context() as control:
-            control.setitem(app.app.view_functions, "picks_page", namespace["picks_page"])
             control.setattr(environment, "loader", loader)
             environment.cache.clear()
             yield
     finally:
         environment.cache.clear()
+
+
+@contextmanager
+def published_page(app, monkeypatch):
+    """Execute the pinned route and original view without changing either hash."""
+    assert hashlib.sha256(BASELINE_SOURCE.encode()).hexdigest() == BASELINE_SOURCE_SHA256
+    namespace = {}
+    exec(compile(BASELINE_SOURCE, "<published-62eeb305-picks>", "exec"), app.__dict__, namespace)
+    with monkeypatch.context() as control:
+        control.setitem(app.app.view_functions, "picks_page", namespace["picks_page"])
+        with historical_presentation(app, monkeypatch):
+            yield
 
 
 def owned_business_state(probe):
@@ -102,12 +106,17 @@ def compare(probe, monkeypatch, principal, **kwargs):
     assert client.get("/picks", base_url="http://127.0.0.1").status_code == 200
     before = owned_business_state(probe)
     candidate, data, current_calls, window = measured_page(app, client, calls, **kwargs)
-    with published_page(app, monkeypatch):
-        baseline, prior, baseline_calls, old_window = measured_page(app, client, calls, **kwargs)
+    # Keep the actual current view above for data/privacy assertions. Compare
+    # historical HTML using the SAME pinned view for both route implementations;
+    # the navigation change has its own real-current-view acceptance tests.
+    with historical_presentation(app, monkeypatch):
+        historical_candidate, historical_data, historical_calls, historical_window = measured_page(app, client, calls, **kwargs)
+        with published_page(app, monkeypatch):
+            baseline, prior, baseline_calls, old_window = measured_page(app, client, calls, **kwargs)
     elapsed = math.ceil((old_window[1] - window[0]).total_seconds()) + 1
 
-    assert current_calls == 0 and baseline_calls == 1
-    assert candidate.get_data() == baseline.get_data()
+    assert current_calls == historical_calls == 0 and baseline_calls == 1
+    assert historical_candidate.get_data() == baseline.get_data()
     assert set(prior) == set(data) | {"v935_customer_trust"}
     # These are the complete values used by the actual Picks template, plus
     # the authorized records, principal and locked count that feed them.
@@ -130,7 +139,8 @@ def compare(probe, monkeypatch, principal, **kwargs):
     print("PICKS_UNUSED_TRUST_EQUIVALENCE " + json.dumps({
         "baseline_commit": BASELINE_COMMIT, "principal": principal,
         "trust_calls_candidate": current_calls, "trust_calls_baseline": baseline_calls,
-        "HTML_byte_equal": True, "consumed_contexts_equal": True,
+        "HTML_byte_equal": True, "HTML_comparison_scope": "PINNED_62EEB305_VIEW_FOR_BOTH_ROUTES",
+        "actual_current_view_evaluated": True, "consumed_contexts_equal": True,
         "business_tables_unchanged": True,
     }))
     return data
@@ -179,7 +189,9 @@ if _owned_supervisor:
         assert data["picks"] == [] and data["pick_watchlist"] == []
         issues_path = probe["path"].parent / "data/runtime/sentinel_client_route_issues.json"
         issues = json.loads(issues_path.read_text(encoding="utf-8"))["issues"]
-        assert any(row["route"] == "/picks" and row["count"] == 2 for row in issues)
+        # Three guarded reads: actual current view, current route/pinned view,
+        # and historical route/pinned view. Each must still record the failure.
+        assert any(row["route"] == "/picks" and row["count"] == 3 for row in issues)
 
 else:
     def test_unused_picks_trust_contracts_in_original_guarded_process(tmp_path):
