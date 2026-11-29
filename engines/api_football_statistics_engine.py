@@ -299,6 +299,9 @@ def _claim(conn, candidates, cfg, env, now, renewal=None):
         usage_guard.DEFAULT_API_FOOTBALL_DAILY_CALL_BUDGET,
         env,
     )
+    from engines.api_football_account_control import adaptive_allocation
+    allocation = adaptive_allocation(conn,env,now,legacy_shared=budget)
+    budget = allocation["shared"]
     used = usage_guard._recorded_estimate(conn, PROVIDER, today)
     remaining = max(0, budget - used)
     requested_calls = 1 if cfg["transport"] == "batch" else len(selected)
@@ -546,6 +549,8 @@ def refresh_api_football_statistics_if_due(db_path, *, limit=None, env=None, ren
                         continue
                     result["external_calls"] += 1
                 except CronTimeBudget as exc:
+                    if getattr(exc,"reason_code","").startswith("LOCAL_ACCOUNT_"):
+                        result["reason_code"] = exc.reason_code
                     result["external_calls"] += exc.external_calls
                     with conn:
                         for item in group:

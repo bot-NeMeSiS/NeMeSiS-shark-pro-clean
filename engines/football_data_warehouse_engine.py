@@ -13,6 +13,7 @@ import os
 import sqlite3
 import urllib.parse
 import urllib.request
+from engines.api_football_account_control import guarded_urlopen, AccountDeferred
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
@@ -308,9 +309,12 @@ def _api_football_get(path: str, params: Optional[Mapping[str, Any]] = None, tim
     req = urllib.request.Request(url, headers={"x-apisports-key": key, "User-Agent": "NeMeSiS-SHARK-PRO/1.0"})
     try:
         from engines.cron_request_budget import request_timeout
-        with urllib.request.urlopen(req, timeout=request_timeout(timeout)) as resp:
+        with guarded_urlopen(req, timeout=request_timeout(timeout), caller="warehouse") as resp:
             payload = json.loads(resp.read().decode("utf-8", "replace"))
         return {"ok": not bool(payload.get("errors")), "payload": payload, "response": payload.get("response") or [], "errors": payload.get("errors") or []}
+    except AccountDeferred as exc:
+        return {"ok": False, "response": [], "external_calls": 0, "skipped": True,
+                "reason_code": exc.reason_code}
     except Exception as exc:
         return {"ok": False, "error": str(exc)[:300], "response": []}
 
@@ -586,6 +590,8 @@ def _sync_api_football_fixtures(conn: sqlite3.Connection, days_back: int, days_a
     for day in days:
         if processed >= limit:
             break
+        # Received/local sections are durable before reserving separate account metadata.
+        conn.commit()
         payload = _api_football_get("fixtures", {"date": day.isoformat(), "timezone": os.getenv("APP_TIMEZONE", "Europe/Madrid")})
         if not payload.get("ok"):
             errors.append(str(payload.get("error") or payload.get("errors") or "error_api_football")[:220])

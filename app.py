@@ -1678,7 +1678,8 @@ def _safe_sports_sync_call(label, callback, *args, **kwargs):
         from engines.cron_request_budget import CronTimeBudget
         if isinstance(exc, CronTimeBudget):
             return {"ok": True, "status": "TIME_BUDGET", "skipped": True,
-                    "external_calls": as_int(exc.external_calls, 0)}
+                    "external_calls": as_int(exc.external_calls, 0),
+                    "reason_code": getattr(exc, "reason_code", None)}
         return {
             "ok": False,
             "status": "ERROR",

@@ -17,6 +17,7 @@ import re
 import sqlite3
 import urllib.parse
 import urllib.request
+from engines.api_football_account_control import guarded_urlopen, AccountDeferred
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Optional
@@ -119,7 +120,7 @@ def _api_get(path: str, params: Optional[Mapping[str, Any]] = None, timeout: int
         allowed_timeout = request_timeout(timeout)
         deadline_limited = allowed_timeout < min(float(timeout), 4.0)
         attempted = True
-        with urllib.request.urlopen(req, timeout=allowed_timeout) as resp:
+        with guarded_urlopen(req, timeout=allowed_timeout, caller="live") as resp:
             http_status = int(getattr(resp, "status", 200) or 200)
             payload = json.loads(resp.read().decode("utf-8", "replace"))
         errors = payload.get("errors") or []
@@ -1958,6 +1959,9 @@ def sync_api_football_match_window(
         """, (_state_key_for_window(), _now_iso(), state["status"], fixtures_count, events_count, stats_count, calls, "; ".join(errors[:4])[:500], _json(state)))
         conn.commit()
         return state
+    except AccountDeferred as exc:
+        exc.external_calls += max(0,int(locals().get("calls",0)))
+        raise
     except Exception as exc:
         return {"ok": False, "configured": api_key_configured(), "enabled": tracker_enabled(), "status": "ERROR", "error": str(exc)[:220]}
     finally:

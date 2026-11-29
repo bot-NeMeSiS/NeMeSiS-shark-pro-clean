@@ -6,7 +6,7 @@ from engines.cron_request_budget import CronRequestBudget
 
 
 @pytest.mark.parametrize('kind', ['deadline_timeout', 'provider_timeout', 'slow_dns_then_provider_timeout', 'http403'])
-def test_live_cutoff_preserves_attempt_count_and_real_provider_errors(app_module, monkeypatch, kind):
+def test_live_cutoff_preserves_attempt_count_and_real_provider_errors(app_module, monkeypatch, kind, owned_api_transport):
     clock = [0.0]
     calls = []
     monkeypatch.setattr(tracker, '_api_key', lambda: 'synthetic-test-key')
@@ -17,7 +17,7 @@ def test_live_cutoff_preserves_attempt_count_and_real_provider_errors(app_module
         if kind == 'http403':
             raise urllib.error.HTTPError('https://example.invalid', 403, 'Forbidden', {}, None)
         raise TimeoutError('timed out')
-    monkeypatch.setattr(tracker.urllib.request, 'urlopen', network)
+    monkeypatch.setattr(owned_api_transport, "_open_once", network)
     with CronRequestBudget(seconds=0.5 if kind in {'deadline_timeout', 'http403'} else 16, clock=lambda: clock[0]):
         result = app_module._safe_sports_sync_call('live', tracker._api_get, 'fixtures')
     assert len(calls) == 1
@@ -35,10 +35,10 @@ def test_live_cutoff_preserves_attempt_count_and_real_provider_errors(app_module
     assert bool(classified['technical_errors']) == (kind != 'deadline_timeout')
 
 
-def test_expired_budget_starts_no_api_call(app_module, monkeypatch):
+def test_expired_budget_starts_no_api_call(app_module, monkeypatch, owned_api_transport):
     clock = [0.0]
     monkeypatch.setattr(tracker, '_api_key', lambda: 'synthetic-test-key')
-    monkeypatch.setattr(tracker.urllib.request, 'urlopen', lambda *a, **k: pytest.fail('No network after deadline'))
+    monkeypatch.setattr(owned_api_transport, "_open_once", lambda *a, **k: pytest.fail('No network after deadline'))
     with CronRequestBudget(seconds=0.5, clock=lambda: clock[0]):
         clock[0] = 1.0
         # Direct adapter invocation verifies that the adapter preserves the
@@ -48,7 +48,7 @@ def test_expired_budget_starts_no_api_call(app_module, monkeypatch):
             tracker._api_get('fixtures')
 
 
-def test_cutoff_does_not_refresh_persisted_live_observation(app_module, tmp_path, monkeypatch):
+def test_cutoff_does_not_refresh_persisted_live_observation(app_module, tmp_path, monkeypatch, owned_api_transport):
     path = tmp_path / 'live.sqlite'
     monkeypatch.setattr(app_module, 'DB_PATH', str(path))
     app_module.init_db()
@@ -65,7 +65,7 @@ def test_cutoff_does_not_refresh_persisted_live_observation(app_module, tmp_path
     def timeout(*a, **k):
         clock[0] = 1.0
         raise TimeoutError('timed out')
-    monkeypatch.setattr(tracker.urllib.request, 'urlopen', timeout)
+    monkeypatch.setattr(owned_api_transport, "_open_once", timeout)
     with CronRequestBudget(seconds=0.5, clock=lambda: clock[0]):
         result = app_module._safe_sports_sync_call('live', tracker.sync_api_football_live_tracker, str(path), deep_limit=0)
     assert result['status'] == 'TIME_BUDGET' and result['external_calls'] == 1

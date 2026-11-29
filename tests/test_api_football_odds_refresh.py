@@ -42,7 +42,7 @@ def store(tmp_path, monkeypatch):
         conn.execute("""INSERT INTO matches(id,external_id,source,match_date,kickoff_iso,status,
             home_team,away_team,league_name) VALUES(?,?,?,?,?,?,?,?,?)""",
             ("af-501", "501", "API-Football", kickoff.date().isoformat(),
-             kickoff.isoformat(), "NS", "Granada", "Málaga", "LaLiga QA"))
+             kickoff.isoformat(), "NS", "Granada", "MÃƒÆ’Ã‚Â¡laga", "LaLiga QA"))
     monkeypatch.setattr(odds, "_now", lambda: NOW)
     return path
 
@@ -199,7 +199,7 @@ def test_api_football_quote_freshness_matches_slow_provider_cadence(monkeypatch)
     assert expired_api_quote["status"] == "STALE"
 
 
-def test_api_get_captures_only_safe_http_status(monkeypatch):
+def test_api_get_captures_only_safe_http_status(monkeypatch, owned_api_transport):
     import urllib.error
     import io
 
@@ -210,7 +210,7 @@ def test_api_get_captures_only_safe_http_status(monkeypatch):
         def read(self, *_args): return b'{"response":[],"errors":[],"paging":{}}'
 
     monkeypatch.setenv("API_FOOTBALL_KEY", "synthetic-never-log-this")
-    monkeypatch.setattr(live_tracker.urllib.request, "urlopen", lambda *_a, **_k: Response())
+    monkeypatch.setattr(owned_api_transport, "_open_once", lambda *_a, **_k: Response())
     success = live_tracker._api_get("odds", {"fixture": "501"})
     assert success["http_status"] == 200
     assert "synthetic-never-log-this" not in json.dumps(success)
@@ -218,7 +218,7 @@ def test_api_get_captures_only_safe_http_status(monkeypatch):
     def forbidden(*_args, **_kwargs):
         raise urllib.error.HTTPError("https://example.invalid/odds", 403, "forbidden", {}, io.BytesIO(b"{}"))
 
-    monkeypatch.setattr(live_tracker.urllib.request, "urlopen", forbidden)
+    monkeypatch.setattr(owned_api_transport, "_open_once", forbidden)
     failure = live_tracker._api_get("odds", {"fixture": "501"})
     assert failure["http_status"] == 403
     assert "synthetic-never-log-this" not in json.dumps(failure)
@@ -394,3 +394,24 @@ def test_invalid_saved_clock_is_not_replaced_by_current_clock(store, app_module,
     assert observed['api_football_provider_observed_at']==''
     assert observed['api_football_observation_scope']=='REUSED'
     assert not observed['provider_observation_current'] and len(calls)==1
+
+def test_verified_account_allocation_unblocks_existing_odds_runner(store):
+    from engines.api_football_account_control import Account
+    from email.utils import formatdate
+    account=Account(store,"synthetic-key",clock=lambda:NOW.timestamp())
+    permit=account.reserve("live");account.start(permit)
+    account.finish(permit,{"Date":formatdate(NOW.timestamp(),usegmt=True),
+        "x-ratelimit-requests-limit":"7500","x-ratelimit-requests-remaining":"7000",
+        "X-RateLimit-Limit":"300","X-RateLimit-Remaining":"299"},200)
+    with sqlite3.connect(store) as c:
+        odds._ensure_schema(c)
+        c.execute("INSERT INTO api_football_odds_daily_usage(day_utc,estimated_calls,actual_calls,updated_at) VALUES(?,?,?,?)",
+                  (NOW.date().isoformat(),98,98,NOW.isoformat()))
+    env={**ENV,"API_FOOTBALL_DAILY_CALL_BUDGET":"auto","API_FOOTBALL_ODDS_DAILY_CALL_BUDGET":"auto"}
+    result=odds.refresh_api_football_odds_if_due(store,env=env,transport=lambda *a,**k:payload())
+    assert result["external_calls"]==1 and result["snapshots_inserted"]==1
+    assert query(store,"SELECT estimated_calls FROM api_football_odds_daily_usage")==[(99,)]
+    status=odds.odds_runtime_status(store,env=env)
+    assert status["local_daily_budget"]==500
+    assert status["local_daily_remaining_estimate"]==401
+    assert status["account_policy_mode"]=="VERIFIED_NATURAL_CONTRACT"
