@@ -41,6 +41,22 @@ def recorded_analysis_values(pick: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def recorded_pick_write_values(payload: dict[str, Any], existing: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Project explicit input; omitted fields retain an existing raw record."""
+    aliases = {"confidence": "confianza", "stake_units": "stake",
+               "stake_euros_example": "stake_euros", "risk_level": "riesgo"}
+    selected = {}
+    for field, alias in aliases.items():
+        if field in payload:
+            selected[field] = payload[field]
+        elif alias in payload:
+            selected[field] = payload[alias]
+    parsed = recorded_analysis_values(selected)
+    existing = existing or {}
+    return {field: parsed[field] if field in selected else existing.get(field)
+            for field in aliases}
+
+
 def _clean_sentence(value: Any) -> str:
     text = _text(value)
     if not text:

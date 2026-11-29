@@ -15,6 +15,8 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from typing import Any, Mapping
 
+from engines.pick_analysis_experience_engine import recorded_pick_write_values
+
 TZ = ZoneInfo("Europe/Madrid")
 MAX_JSON_CHARS = int(os.getenv("DATA_MEMORY_MAX_JSON_CHARS", "6000"))
 
@@ -349,6 +351,7 @@ def remember_match_snapshot(db_path: str, match: Mapping[str, Any], source: str 
 
 
 def remember_pick_decision(db_path: str, pick: Mapping[str, Any], decision: str = "premium", reason: str = "") -> dict[str, Any]:
+    recorded_values = recorded_pick_write_values(dict(pick))
     now = _now()
     pick_id = str(pick.get("id") or _hash(pick))[:80]
     did = hashlib.md5(f"pickdec-{pick_id}-{decision}-{now}".encode()).hexdigest()[:18]
@@ -372,10 +375,10 @@ def remember_pick_decision(db_path: str, pick: Mapping[str, Any], decision: str 
             str(pick.get("safe_selection") or pick.get("selection") or "")[:160],
             str(pick.get("safe_market") or pick.get("market") or pick.get("pick_type") or "")[:160],
             odds,
-            int(pick.get("shark_score") or pick.get("quality_score") or pick.get("confidence") or 0),
-            int(pick.get("confidence") or 0),
+            int(pick.get("shark_score") or pick.get("quality_score") or recorded_values["confidence"] or 0),
+            recorded_values["confidence"],
             str(pick.get("risk") or pick.get("risk_level") or "")[:60],
-            float(pick.get("stake") or pick.get("stake_units") or 0),
+            recorded_values["stake_units"],
             str(reason or pick.get("reasoning") or pick.get("motivo") or "")[:800],
             str(pick.get("caution") or pick.get("precaution") or pick.get("precaucion") or "")[:800],
             1 if pick.get("sent_to_telegram") else 0,

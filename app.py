@@ -403,7 +403,7 @@ from engines.picks_quality_engine import (
     split_enriched_picks_by_quality,
     split_picks_by_quality,
 )
-from engines.pick_analysis_experience_engine import enrich_pick_analysis, recorded_analysis_values
+from engines.pick_analysis_experience_engine import enrich_pick_analysis, recorded_analysis_values, recorded_pick_write_values
 from engines.betting_markets_engine import (
     build_betting_markets_snapshot,
     build_combi_strategy_context,
@@ -9002,12 +9002,13 @@ def create_or_update_pick(payload, pick_id=None, publish=False):
     conn = db()
     # The quote-review publisher owns its immutable original content.
     conn.execute("BEGIN IMMEDIATE")
-    existing = conn.execute("SELECT source FROM picks WHERE id=?", (pick_id,)).fetchone()
+    existing = conn.execute("SELECT source,confidence,stake_units,stake_euros_example,risk_level FROM picks WHERE id=?", (pick_id,)).fetchone()
     if (str(pick_id).startswith("editorial-") or payload.get("source") == "editorial_quote_review"
             or (existing and existing["source"] == "editorial_quote_review")):
         conn.rollback()
         conn.close()
         return None
+    recorded_values = recorded_pick_write_values(payload, dict(existing) if existing else None)
     conn.execute(
         """INSERT OR REPLACE INTO picks
            (id,match_id,match_date,competition_key,competition_name,home_team,away_team,pick_type,market,selection,odds,bookmaker,confidence,stake_units,stake_euros_example,risk_level,status,result_status,source,legal_note,reasoning,warning_reason,membership_required,raw_json,created_at,updated_at,published_at)
@@ -9025,16 +9026,16 @@ def create_or_update_pick(payload, pick_id=None, publish=False):
             payload.get("selection") or "",
             as_float(payload.get("odds") or payload.get("cuota"), 0.0),
             payload.get("bookmaker") or "",
-            max(1, min(100, as_int(payload.get("confidence") or payload.get("confianza"), 60))),
-            as_float(payload.get("stake_units") or payload.get("stake"), 1.0),
-            as_float(payload.get("stake_euros_example") or payload.get("stake_euros"), 10.0),
-            normalize_risk(payload.get("risk_level") or payload.get("riesgo")),
+            recorded_values["confidence"],
+            recorded_values["stake_units"],
+            recorded_values["stake_euros_example"],
+            recorded_values["risk_level"],
             status,
             str(payload.get("result_status") or "pending").lower(),
             payload.get("source") or "admin",
             payload.get("legal_note") or "Pick creado/revisado manualmente por administrador.",
             payload.get("reasoning") or payload.get("motivo") or "",
-            payload.get("warning_reason") or payload.get("precaucion") or "El stake debe adaptarse a la banca del usuario.",
+            payload.get("warning_reason") or payload.get("precaucion") or "",
             normalize_role(payload.get("membership_required") or payload.get("membership") or "PRO"),
             json.dumps(payload, ensure_ascii=False)[:5000],
             payload.get("created_at") or now_iso(),
@@ -9085,6 +9086,10 @@ def ensure_auto_pick_from_recommendation(rec):
         telegram_log("[AUTO_PICKS]", "skipped", "Pick automatico duplicado evitado.", {"match_id": match_id, "pick_id": existing.get("id")})
         return {"ok": True, "created": False, "reason": "duplicate", "pick": normalize_pick_row(existing)}
     pick_id = hashlib.md5(f"auto-pick:{match_id}:{market}:{selection}".encode("utf-8")).hexdigest()[:18]
+    recorded_input = dict(rec)
+    if "risk_level" not in recorded_input and "risk" in rec:
+        recorded_input["risk_level"] = rec["risk"]
+    recorded_values = recorded_pick_write_values(recorded_input)
     payload = {
         "id": pick_id,
         "match_id": match_id,
@@ -9096,15 +9101,16 @@ def ensure_auto_pick_from_recommendation(rec):
         "pick_type": "SHARK Auto",
         "selection": selection,
         "odds": odds,
-        "confidence": rec.get("score"),
-        "stake_units": 1 if str(rec.get("risk") or "").upper() == "BAJO" else 0.5,
-        "risk_level": rec.get("risk") or "MEDIO",
-        "reasoning": rec.get("reason") or "SHARK detecta valor con los datos disponibles.",
-        "warning_reason": rec.get("warning") or "No decidir si cambia la cuota o falta contexto clave.",
+        "confidence": recorded_values["confidence"],
+        "stake_units": recorded_values["stake_units"],
+        "stake_euros_example": recorded_values["stake_euros_example"],
+        "risk_level": recorded_values["risk_level"],
+        "reasoning": (rec.get("reasoning") if "reasoning" in rec else rec.get("reason")) or "",
+        "warning_reason": (rec.get("warning_reason") if "warning_reason" in rec else rec.get("warning")) or "",
         "membership_required": rec.get("membership_required") or "PRO",
         "status": "published",
         "source": source,
-        "legal_note": "Pick automatico generado desde recomendacion SHARK con datos reales disponibles.",
+        "legal_note": "Registro de recomendación SHARK. Revisa su método y evidencia.",
     }
     pick = create_or_update_pick(payload, pick_id=pick_id, publish=True)
     telegram_log("[AUTO_PICKS]", "created", "Pick automatico guardado.", {"pick_id": pick.get("id"), "match_id": match_id, "score": rec.get("score")})
@@ -35643,6 +35649,10 @@ def api_v565_convert_recommendation():
         return jsonify({"ok": False, "error": "Recomendación no encontrada o partido no válido."}), 404
     if not rec.get("can_publish"):
         return jsonify({"ok": False, "error": "REQUIRES_EDITORIAL_EVIDENCE", "published": False}), 409
+    recorded_input = dict(rec)
+    if "risk_level" not in recorded_input and "risk" in rec:
+        recorded_input["risk_level"] = rec["risk"]
+    recorded_values = recorded_pick_write_values(recorded_input)
     pick_payload = {
         "match_id": rec["match_id"],
         "league_name": rec["league_name"],
@@ -35652,9 +35662,10 @@ def api_v565_convert_recommendation():
         "pick_type": "SHARK Auto",
         "selection": rec["selection"],
         "odds": rec["odds_value"],
-        "confidence": rec["score"],
-        "stake_units": 1 if rec["risk"] == "BAJO" else 0.5,
-        "risk_level": rec["risk"],
+        "confidence": recorded_values["confidence"],
+        "stake_units": recorded_values["stake_units"],
+        "risk_level": recorded_values["risk_level"],
+        "stake_euros_example": recorded_values["stake_euros_example"],
         "reasoning": rec["reason"],
         "warning_reason": rec["warning"],
         "membership_required": rec["membership_required"],
@@ -38010,6 +38021,10 @@ def api_v808_betting_convert_to_pick():
         return jsonify({"ok": False, "version": APP_VERSION, "error": "Recomendación no encontrada o no generada con datos actuales."}), 404
     if not rec.get("can_publish"):
         return jsonify({"ok": False, "error": "REQUIRES_EDITORIAL_EVIDENCE", "published": False}), 409
+    recorded_input = dict(rec)
+    if "risk_level" not in recorded_input and "risk" in rec:
+        recorded_input["risk_level"] = rec["risk"]
+    recorded_values = recorded_pick_write_values(recorded_input)
     payload = {
         "match_id": rec.get("match_id") or "",
         "home_team": rec.get("home_team") or "",
@@ -38018,8 +38033,10 @@ def api_v808_betting_convert_to_pick():
         "selection": rec.get("selection") or rec.get("pick") or "",
         "market": rec.get("market") or "Principal",
         "odds": rec.get("odds") or rec.get("odds_value") or "",
-        "confidence": rec.get("confidence") or rec.get("score") or rec.get("shark_score") or "",
-        "risk_level": rec.get("risk_level") or rec.get("risk") or "MEDIO",
+        "confidence": recorded_values["confidence"],
+        "stake_units": recorded_values["stake_units"],
+        "risk_level": recorded_values["risk_level"],
+        "stake_euros_example": recorded_values["stake_euros_example"],
         "reasoning": rec.get("reasoning") or rec.get("reason") or "",
         "warning_reason": rec.get("warning_reason") or rec.get("warning") or "",
         "membership_required": rec.get("membership_required") or "PRO",
