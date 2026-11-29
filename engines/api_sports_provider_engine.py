@@ -14,6 +14,7 @@ import time
 import urllib.parse
 import urllib.request
 from engines.api_football_account_control import guarded_urlopen, AccountDeferred
+from engines.cron_request_budget import CronTimeBudget
 from datetime import datetime, timezone
 from typing import Any, Mapping
 
@@ -248,6 +249,8 @@ def api_sports_safe_request(
     except AccountDeferred as exc:
         return {"ok": False, "endpoint": clean_endpoint, "external_calls": 0,
                 "skipped": True, "reason_code": exc.reason_code, "usage_guard": guard}
+    except CronTimeBudget:
+        raise
     except Exception as exc:  # pragma: no cover - network dependent
         return {"ok": False, "endpoint": clean_endpoint, "error": str(exc)[:260], "usage_guard": guard}
 

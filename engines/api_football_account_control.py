@@ -17,7 +17,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
-from engines.cron_request_budget import CronTimeBudget, request_timeout
+from engines.cron_request_budget import CronTimeBudget, request_timeout, exhausted, sqlite_busy_timeout
 
 CONTRACT = "API_FOOTBALL_ACCOUNT_CONTROL_V1"
 RING = 512  # >300 admissions in the entire rolling60s window, including cancellations.
@@ -112,9 +112,13 @@ class Account:
             raise AccountDeferred("STORAGE_UNKNOWN")
         conn = None
         try:
-            conn = sqlite3.connect(self.path.as_uri()+"?mode=rw", uri=True, timeout=.1)
+            try:
+                busy_ms=sqlite_busy_timeout(100)
+            except CronTimeBudget:
+                busy_ms=0  # Best-effort settlement cannot extend an exhausted parent.
+            conn = sqlite3.connect(self.path.as_uri()+"?mode=rw", uri=True, timeout=busy_ms/1000)
             conn.row_factory = sqlite3.Row
-            conn.execute("PRAGMA busy_timeout=100")
+            conn.execute("PRAGMA busy_timeout="+str(busy_ms))
             conn.execute("BEGIN IMMEDIATE")
             self._schema(conn)
             yield conn
@@ -137,11 +141,11 @@ class Account:
             credential_id TEXT NOT NULL,day_utc TEXT NOT NULL,admitted INTEGER NOT NULL,
             refunded INTEGER NOT NULL,completed INTEGER NOT NULL,legacy_carry INTEGER NOT NULL,
             upper_used INTEGER,daily_limit INTEGER,minute_limit INTEGER,header_at REAL,
-            last_complete INTEGER NOT NULL,minute_remaining INTEGER,minute_at REAL,minute_anchor INTEGER,
+            last_complete INTEGER NOT NULL,minute_remaining INTEGER,minute_at REAL,minute_anchor INTEGER,exhausted_at REAL,
             PRIMARY KEY(credential_id,day_utc))""")
         c.execute("""CREATE TABLE IF NOT EXISTS af_account_attempts(
             credential_id TEXT NOT NULL,slot INTEGER NOT NULL,token TEXT NOT NULL,
-            seq INTEGER NOT NULL,day_utc TEXT NOT NULL,at REAL NOT NULL,completed_before INTEGER NOT NULL,
+            seq INTEGER NOT NULL,day_utc TEXT NOT NULL,at REAL NOT NULL,completed_before INTEGER NOT NULL,prior_pending INTEGER NOT NULL,
             state TEXT NOT NULL,caller TEXT NOT NULL,http_status INTEGER,
             PRIMARY KEY(credential_id,slot))""")
 
@@ -156,7 +160,7 @@ class Account:
         row = c.execute("SELECT * FROM af_account_days WHERE credential_id=? AND day_utc=?",
                         (self.identity, day)).fetchone()
         if row is None:
-            carry = c.execute("SELECT COUNT(*) FROM af_account_attempts WHERE credential_id=? AND day_utc<>? AND state IN ('RESERVED','ATTEMPTED','UNCERTAIN')", (self.identity,day)).fetchone()[0]
+            carry = c.execute("SELECT COALESCE(SUM(max(0,admitted-refunded-completed)),0) FROM af_account_days WHERE credential_id=? AND day_utc<?", (self.identity,day)).fetchone()[0]
             if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='api_usage_guard'").fetchone():
                 # Local allocation estimates only, NOT provider balance. Include
                 # adjacent Madrid date conservatively; do not reset old ledgers.
@@ -169,7 +173,7 @@ class Account:
                         raise AccountDeferred("LEGACY_COUNTER_UNKNOWN")
                     carry += value
             previous = c.execute("SELECT daily_limit,minute_limit,header_at FROM af_account_days WHERE credential_id=? AND day_utc<? ORDER BY day_utc DESC LIMIT 1", (self.identity,day)).fetchone()
-            c.execute("INSERT INTO af_account_days VALUES(?,?,0,0,0,?,NULL,NULL,NULL,NULL,0,NULL,NULL,NULL)",
+            c.execute("INSERT INTO af_account_days VALUES(?,?,0,0,0,?,NULL,NULL,NULL,NULL,0,NULL,NULL,NULL,NULL)",
                       (self.identity, day, carry))
             if previous is not None:
                 c.execute("UPDATE af_account_days SET daily_limit=?,minute_limit=?,header_at=? WHERE credential_id=? AND day_utc=?", (*previous,self.identity,day))
@@ -201,6 +205,8 @@ class Account:
         with self._write() as c:
             state, day = self._day_row(c, now)
             daily, minute, mode = self._limits(state, day, now)
+            if day["exhausted_at"] is not None:
+                raise AccountDeferred("PROVIDER_DAILY_BALANCE")
             if state["breaker_until"] > now:
                 raise AccountDeferred("RETRY_AFTER")
             rates = c.execute("SELECT SUM(at>?),SUM(at>?) FROM af_account_attempts "
@@ -214,6 +220,7 @@ class Account:
             used = day["upper_used"] if day["upper_used"] is not None else day["legacy_carry"] + day["admitted"] - day["refunded"]
             if used >= daily:
                 raise AccountDeferred("DAILY_CAP")
+            prior_pending = c.execute("SELECT COALESCE(SUM(max(0,admitted-refunded-completed)),0) FROM af_account_days WHERE credential_id=? AND day_utc<?", (self.identity,day["day_utc"])).fetchone()[0]
             seq = state["seq"] + 1
             token = uuid.uuid4().hex
             slot = seq % RING
@@ -221,11 +228,11 @@ class Account:
             c.execute("UPDATE af_account_days SET admitted=admitted+1,"
                       "upper_used=CASE WHEN upper_used IS NULL THEN NULL ELSE upper_used+1 END "
                       "WHERE credential_id=? AND day_utc=?", (self.identity, day["day_utc"]))
-            c.execute("""INSERT INTO af_account_attempts VALUES(?,?,?,?,?,?,?,'RESERVED',?,NULL)
+            c.execute("""INSERT INTO af_account_attempts VALUES(?,?,?,?,?,?,?,?,'RESERVED',?,NULL)
                 ON CONFLICT(credential_id,slot) DO UPDATE SET token=excluded.token,seq=excluded.seq,
                 day_utc=excluded.day_utc,at=excluded.at,completed_before=excluded.completed_before,
-                state=excluded.state,caller=excluded.caller,http_status=NULL""",
-                (self.identity, slot, token, seq, day["day_utc"], now, day["completed"], caller))
+                prior_pending=excluded.prior_pending,state=excluded.state,caller=excluded.caller,http_status=NULL""",
+                (self.identity, slot, token, seq, day["day_utc"], now, day["completed"], prior_pending, caller))
             return {"slot":slot,"token":token,"mode":mode,"daily_cap":daily,"minute_cap":minute,
                     "provider_usage":day["upper_used"],"scope":"CONTROLLED_PLATFORM_CREDENTIAL"}
 
@@ -277,9 +284,20 @@ class Account:
             # the request (one-second HTTP Date precision is accounted for).
             date_ok = date is not None and row["at"]-1 <= date <= now+1 and _day(date) == _day(now)
             dl, dr, ml, mr = (safe[k] for k in ("daily_limit","daily_remaining","minute_limit","minute_remaining"))
+            if date_ok and status is not None and dr == 0:
+                c.execute("UPDATE af_account_days SET exhausted_at=max(COALESCE(exhausted_at,0),?) WHERE credential_id=? AND day_utc=?",
+                          (date,self.identity,day["day_utc"]))
             complete = (date_ok and status in (200,429) and dl is not None
                         and dr is not None and dr <= dl and ml is not None
                         and mr is not None and mr <= ml)
+            if not complete and status is not None:
+                # Partial observations may restrict, never expand. Missing
+                # companion headers must not hide a verified lower ceiling.
+                lower_day = dl is not None and dl < (day["daily_limit"] if day["daily_limit"] is not None else 600)
+                lower_minute = ml is not None and ml < (day["minute_limit"] if day["minute_limit"] is not None else MINUTE_MAX)
+                if lower_day or lower_minute:
+                    c.execute("UPDATE af_account_days SET daily_limit=?,minute_limit=?,last_complete=0 WHERE credential_id=? AND day_utc=?",
+                              (dl if lower_day else day["daily_limit"], ml if lower_minute else day["minute_limit"], self.identity,day["day_utc"]))
             if not complete and (day["header_at"] is None or row["at"] >= day["header_at"]):
                 c.execute("UPDATE af_account_days SET last_complete=0 WHERE credential_id=? AND day_utc=?",
                           (self.identity,day["day_utc"]))
@@ -292,14 +310,21 @@ class Account:
                 c.execute("UPDATE af_account_days SET last_complete=0 WHERE credential_id=? AND day_utc=?",
                           (self.identity,day["day_utc"]))
                 return safe
-            unproven = max(0, day["admitted"]-day["refunded"]-row["completed_before"]-1)
+            unproven = max(0, day["admitted"]-day["refunded"]-row["completed_before"]-1) + row["prior_pending"]
             upper = max(day["upper_used"] or 0, dl-dr+unproven)
             newer = day["header_at"] is None or date > day["header_at"]
             same = day["header_at"] == date
+            if (complete and status == 200 and dr > 0 and day["exhausted_at"] is not None
+                    and date > day["exhausted_at"] and day["daily_limit"] is not None and dl > day["daily_limit"]):
+                # Only a later verified capacity upgrade can supersede a
+                # same-day exhausted balance. Same-capacity replays cannot.
+                c.execute("UPDATE af_account_days SET exhausted_at=NULL WHERE credential_id=? AND day_utc=?",
+                          (self.identity,day["day_utc"]))
             if newer or same:
                 day_limit = dl if newer and status != 429 or day["daily_limit"] is None else min(day["daily_limit"],dl)
                 minute_limit = ml if newer and status != 429 or day["minute_limit"] is None else min(day["minute_limit"],ml)
-                minute_remaining = max(0,mr-unproven) if day["minute_at"] is None or day["minute_at"] <= now-60 else min(max(0,day["minute_remaining"]-(day["admitted"]-day["refunded"]-day["minute_anchor"])),max(0,mr-unproven))
+                minute_upgrade = newer and status == 200 and day["minute_limit"] is not None and ml > day["minute_limit"]
+                minute_remaining = max(0,mr-unproven) if minute_upgrade or day["minute_at"] is None or day["minute_at"] <= now-60 else min(max(0,day["minute_remaining"]-(day["admitted"]-day["refunded"]-day["minute_anchor"])),max(0,mr-unproven))
                 c.execute("UPDATE af_account_days SET upper_used=?,daily_limit=?,minute_limit=?,"
                           "header_at=?,last_complete=1,minute_remaining=?,minute_at=?,minute_anchor=? "
                           "WHERE credential_id=? AND day_utc=?",
@@ -339,7 +364,8 @@ class Account:
                     "mode":mode,"day_utc":day["day_utc"],
                     "daily_cap":daily,"minute_cap":minute,"second_cap":SECOND_MAX,
                     "provider_used_upper":day["upper_used"],"platform_admitted":day["admitted"],
-                    "legacy_estimate_carried":day["legacy_carry"],"can_expand":mode=="VERIFIED_NATURAL_CONTRACT",
+                    "legacy_estimate_carried":day["legacy_carry"],"can_expand":mode=="VERIFIED_NATURAL_CONTRACT" and day["exhausted_at"] is None,
+                    "daily_balance_zero_observed":day["exhausted_at"] is not None,
                     "account_external_consumers_complete":False}
 
 
@@ -350,6 +376,13 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 def _open_once(request, timeout):
     return urllib.request.build_opener(NoRedirect()).open(request, timeout=timeout)
+
+
+def _before_network_timeout(timeout):
+    try:
+        return request_timeout(timeout)
+    except CronTimeBudget:
+        raise AccountDeferred("TIME_BUDGET") from None
 
 
 def guarded_urlopen(request, timeout, *, caller, path=None, env=None):
@@ -364,24 +397,29 @@ def guarded_urlopen(request, timeout, *, caller, path=None, env=None):
     if ledger is None:
         raise AccountDeferred("STORAGE_UNKNOWN")
     account = Account(ledger,key)
-    timeout = request_timeout(timeout)
+    original_timeout=timeout
+    timeout = _before_network_timeout(timeout)
     permit = account.reserve(caller)
     try:
-        timeout = request_timeout(timeout)
+        timeout = _before_network_timeout(timeout)
     except CronTimeBudget:
         account.refund_before_network(permit)
         raise
     account.start(permit)
     try:
+        timeout = _before_network_timeout(timeout)
         response = _open_once(request,timeout=timeout)
     except urllib.error.HTTPError as exc:
         try: safe = account.finish(permit,getattr(exc,"headers",None),exc.code)
         except AccountDeferred: safe = safe_headers(getattr(exc,"headers",None))
         exc.account_quota = safe
         raise
-    except BaseException:
+    except BaseException as exc:
         try: account.finish(permit,None,None)
         except AccountDeferred: pass
+        is_timeout=isinstance(exc,TimeoutError) or isinstance(getattr(exc,"reason",None),TimeoutError)
+        if is_timeout and timeout < min(float(original_timeout),4.) and exhausted():
+            raise CronTimeBudget(external_calls=1) from None
         raise
     try:
         status = getattr(response,"status",None)
@@ -431,6 +469,8 @@ def adaptive_allocation(conn, env, now, *, legacy_feature=60, legacy_shared=600)
         if state is None or day is None:
             return fallback
         cap, minute, mode = Account._limits(state,day,timestamp)
+        if day["exhausted_at"] is not None:
+            return {**fallback,"feature":0,"shared":0,"mode":"NATURAL_DAILY_BALANCE_ZERO"}
         if state["last_at"] > timestamp:
             return fallback
         def bounded(name, default, high):

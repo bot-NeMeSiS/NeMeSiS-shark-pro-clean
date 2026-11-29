@@ -19,6 +19,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from engines.api_football_account_control import guarded_urlopen, AccountDeferred
+from engines.cron_request_budget import CronTimeBudget
 from zoneinfo import ZoneInfo
 
 from engines.postmatch_store import BudgetStopped, StaleLease
@@ -216,6 +217,8 @@ class OfficialSources:
                 response_context = guarded_urlopen(request, timeout, caller="postmatch")
             except AccountDeferred as exc:
                 raise BudgetStopped(exc.reason_code) from None
+            except CronTimeBudget:
+                raise BudgetStopped("TICK_BUDGET") from None
         else:
             response_context = opener.open(request, timeout=timeout)
         with response_context as response:

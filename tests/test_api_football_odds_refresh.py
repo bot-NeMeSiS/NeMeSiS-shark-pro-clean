@@ -42,7 +42,7 @@ def store(tmp_path, monkeypatch):
         conn.execute("""INSERT INTO matches(id,external_id,source,match_date,kickoff_iso,status,
             home_team,away_team,league_name) VALUES(?,?,?,?,?,?,?,?,?)""",
             ("af-501", "501", "API-Football", kickoff.date().isoformat(),
-             kickoff.isoformat(), "NS", "Granada", "MÃƒÆ’Ã‚Â¡laga", "LaLiga QA"))
+             kickoff.isoformat(), "NS", "Granada", "Málaga", "LaLiga QA"))
     monkeypatch.setattr(odds, "_now", lambda: NOW)
     return path
 

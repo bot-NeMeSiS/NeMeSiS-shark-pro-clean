@@ -368,3 +368,106 @@ def test_fixture_payload_cannot_supply_status_subscription():
         account_status_endpoint=False
     guard.observe_status_plan(Response(),{"response":{"subscription":{"active":False}}})
     assert called==[]
+
+@pytest.mark.parametrize("settle_before_current_receipt",[False,True])
+def test_prior_utc_request_remains_reserved_in_new_day_receipt(account,settle_before_current_receipt):
+    a,t=account
+    t[0]=datetime(2026,11,29,23,59,59,tzinfo=timezone.utc).timestamp()
+    old=a.reserve("live");a.start(old)
+    t[0]+=2
+    current=a.reserve("warehouse");a.start(current)
+    h=headers(t[0],limit=100,remaining=1,minute=10,left=9)
+    if settle_before_current_receipt:a.finish(old,h,200)
+    a.finish(current,h,200)
+    assert a.snapshot()["provider_used_upper"]>=100
+    with pytest.raises(guard.AccountDeferred):a.reserve("postmatch")
+
+@pytest.mark.parametrize("fields,expected_day,expected_minute",[
+    ({"x-ratelimit-requests-limit":"100"},100,300),
+    ({"X-RateLimit-Limit":"10"},600,10),
+    ({"x-ratelimit-requests-limit":"100","X-RateLimit-Limit":"10"},100,10),
+])
+def test_partial_contract_can_reduce_but_cannot_expand(account,fields,expected_day,expected_minute):
+    a,t=account
+    receipt(a,t[0])
+    t[0]+=2
+    p=a.reserve("live");a.start(p)
+    a.finish(p,{"Date":formatdate(t[0],usegmt=True),**fields},200)
+    s=a.snapshot()
+    assert (s["daily_cap"],s["minute_cap"])==(expected_day,expected_minute)
+    assert s["can_expand"] is False
+
+def test_explicit_partial_daily_zero_is_persistent_and_clears_only_at_utc_day(account):
+    a,t=account
+    receipt(a,t[0])
+    t[0]+=2
+    p=a.reserve("live");a.start(p)
+    a.finish(p,{"Date":formatdate(t[0],usegmt=True),"x-ratelimit-requests-remaining":"0"},200)
+    other=guard.Account(a.path,"owned-test-credential",clock=lambda:t[0])
+    with pytest.raises(guard.AccountDeferred,match="PROVIDER_DAILY_BALANCE"):other.reserve("warehouse")
+    assert other.snapshot()["daily_balance_zero_observed"]
+    t[0]=datetime(2026,11,30,0,0,1,tzinfo=timezone.utc).timestamp()
+    assert not a.snapshot()["daily_balance_zero_observed"]
+    assert a.snapshot()["provider_used_upper"] is None
+    a.reserve("warehouse")
+
+def test_same_capacity_receipt_cannot_restore_explicit_zero_balance(account):
+    a,t=account
+    receipt(a,t[0])
+    p=a.reserve("live");a.start(p)
+    pending=a.reserve("warehouse");a.start(pending)
+    t[0]+=2
+    a.finish(p,{"Date":formatdate(t[0],usegmt=True),"x-ratelimit-requests-remaining":"0"},200)
+    t[0]+=2
+    a.finish(pending,headers(t[0],remaining=7000),200)
+    with pytest.raises(guard.AccountDeferred,match="PROVIDER_DAILY_BALANCE"):a.reserve("postmatch")
+
+def test_verified_later_capacity_upgrade_can_supersede_previous_exhaustion(account):
+    a,t=account
+    receipt(a,t[0],limit=100,remaining=99,minute=10,left=9)
+    p=a.reserve("live");a.start(p)
+    pending=a.reserve("warehouse");a.start(pending)
+    t[0]+=2
+    a.finish(p,headers(t[0],limit=100,remaining=0,minute=10,left=0),200)
+    t[0]+=2
+    a.finish(pending,headers(t[0],limit=7500,remaining=7400),200)
+    assert not a.snapshot()["daily_balance_zero_observed"]
+    assert a.snapshot()["daily_cap"]==7500
+    a.reserve("postmatch")
+
+def test_madrid_midnight_does_not_reset_direct_account_utc_balance(account):
+    a,t=account
+    t[0]=datetime(2026,11,29,22,59,59,tzinfo=timezone.utc).timestamp()
+    receipt(a,t[0],limit=100,remaining=0,minute=10,left=9)
+    t[0]+=2
+    assert a.snapshot()["day_utc"]=="2026-11-29"
+    with pytest.raises(guard.AccountDeferred,match="PROVIDER_DAILY_BALANCE"):
+        a.reserve("warehouse")
+
+@pytest.mark.parametrize("spent,expected_timeout",[(.2,.3),(.4,None)])
+def test_reservation_time_stays_inside_existing_cron_deadline(account,monkeypatch,spent,expected_timeout):
+    from engines.cron_request_budget import CronRequestBudget,CronTimeBudget
+    a,_=account
+    elapsed=[0.]
+    original=guard.Account.start
+    def start(self,permit):
+        original(self,permit)
+        elapsed[0]+=spent
+    monkeypatch.setattr(guard.Account,"start",start)
+    seen=[]
+    class Response:
+        status=200;headers={}
+    def fake(request,timeout):
+        seen.append(timeout)
+        return Response()
+    monkeypatch.setattr(guard,"_open_once",fake)
+    request=guard.urllib.request.Request("https://v3.football.api-sports.io/fixtures",
+        headers={"x-apisports-key":"owned-test-credential"})
+    with CronRequestBudget(seconds=.5,clock=lambda:elapsed[0]):
+        if expected_timeout is None:
+            with pytest.raises(CronTimeBudget):
+                guard.guarded_urlopen(request,4,caller="live",path=a.path,env={})
+            assert not seen
+        else:
+            guard.guarded_urlopen(request,4,caller="live",path=a.path,env={})
+            assert seen==[pytest.approx(expected_timeout)]

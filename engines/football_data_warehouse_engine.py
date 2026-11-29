@@ -14,6 +14,7 @@ import sqlite3
 import urllib.parse
 import urllib.request
 from engines.api_football_account_control import guarded_urlopen, AccountDeferred
+from engines.cron_request_budget import CronTimeBudget
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
@@ -315,6 +316,8 @@ def _api_football_get(path: str, params: Optional[Mapping[str, Any]] = None, tim
     except AccountDeferred as exc:
         return {"ok": False, "response": [], "external_calls": 0, "skipped": True,
                 "reason_code": exc.reason_code}
+    except CronTimeBudget:
+        raise
     except Exception as exc:
         return {"ok": False, "error": str(exc)[:300], "response": []}
 
