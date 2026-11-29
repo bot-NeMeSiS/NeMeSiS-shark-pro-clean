@@ -603,3 +603,56 @@ def test_subscription_observation_uses_bound_status_clock_only(dated):
         account_quota={"date":formatdate(1795953600,usegmt=True)} if dated else {}
     guard.observe_status_plan(Response(),{"response":{"subscription":{"active":True}}})
     assert calls==([1795953600] if dated else [])
+
+
+def test_bootstrap_legacy_reservations_remain_reserved_after_first_receipt(account):
+    a,t=account
+    with sqlite3.connect(a.path) as c:
+        c.execute("CREATE TABLE api_usage_guard(provider,window_key,status,estimated_calls,actual_calls)")
+        c.execute("INSERT INTO api_usage_guard VALUES('api_football','2026-11-29','ALLOWED',2,0)")
+    p=a.reserve("live");a.start(p)
+    a.finish(p,headers(t[0],limit=100,remaining=99,minute=10,left=9),200)
+    assert a.snapshot()["provider_used_upper"] >= 3
+
+
+def _old_reserved_and_new_day(a,t):
+    t[0]=datetime(2026,11,29,23,59,59,tzinfo=timezone.utc).timestamp()
+    old=a.reserve("live")
+    t[0]+=2
+    return old
+
+def test_cross_utc_pending_not_duplicated_in_legacy_and_physical_floor(account):
+    a,t=account;old=_old_reserved_and_new_day(a,t)
+    b=a.reserve("live");a.start(b)
+    a.finish(b,headers(t[0],limit=100,remaining=99,minute=10,left=9),200)
+    assert a.snapshot()["provider_used_upper"] == 2
+
+def test_cancelled_before_network_reconciles_materialized_next_day_carry(account):
+    a,t=account;old=_old_reserved_and_new_day(a,t)
+    assert a.snapshot()["legacy_estimate_carried"] == 1
+    assert a.refund_before_network(old) is True
+    assert a.snapshot()["legacy_estimate_carried"] == 0
+    assert a.snapshot()["unknown_capture_used"] == 0
+    assert a.refund_before_network(old) is False
+
+@pytest.mark.parametrize("cancel_before_receipt",[False,True])
+def test_prior_refund_releases_only_identified_charge_once(account,cancel_before_receipt):
+    a,t=account;old=_old_reserved_and_new_day(a,t)
+    b=a.reserve("live");a.start(b)
+    if cancel_before_receipt:assert a.refund_before_network(old)
+    a.finish(b,headers(t[0],limit=100,remaining=99,minute=10,left=9),200)
+    if not cancel_before_receipt:assert a.refund_before_network(old)
+    assert a.snapshot()["provider_used_upper"] == 1
+    assert a.refund_before_network(old) is False
+    assert a.snapshot()["provider_used_upper"] == 1
+
+def test_unbound_legacy_estimates_remain_conservative_after_identified_refund(account):
+    a,t=account;old=_old_reserved_and_new_day(a,t)
+    with sqlite3.connect(a.path) as c:
+        c.execute("CREATE TABLE api_usage_guard(provider,window_key,status,estimated_calls,actual_calls)")
+        c.execute("INSERT INTO api_usage_guard VALUES('api_football','2026-11-30','ALLOWED',2,0)")
+    b=a.reserve("live");a.start(b)
+    a.finish(b,headers(t[0],limit=100,remaining=99,minute=10,left=9),200)
+    assert a.snapshot()["provider_used_upper"] == 4
+    a.refund_before_network(old)
+    assert a.snapshot()["provider_used_upper"] == 3

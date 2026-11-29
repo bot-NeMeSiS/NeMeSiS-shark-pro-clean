@@ -142,12 +142,12 @@ class Account:
             refunded INTEGER NOT NULL,completed INTEGER NOT NULL,legacy_carry INTEGER NOT NULL,
             upper_used INTEGER,daily_limit INTEGER,minute_limit INTEGER,header_at REAL,
             last_complete INTEGER NOT NULL,minute_remaining INTEGER,minute_at REAL,minute_anchor INTEGER,exhausted_at REAL,
-            settled INTEGER NOT NULL DEFAULT 0,uncertain_inherited INTEGER NOT NULL DEFAULT 0,capture_anchor INTEGER NOT NULL DEFAULT 0,ceiling_guard_at REAL,
+            settled INTEGER NOT NULL DEFAULT 0,uncertain_inherited INTEGER NOT NULL DEFAULT 0,capture_anchor INTEGER NOT NULL DEFAULT 0,ceiling_guard_at REAL,prior_refunded_anchor INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY(credential_id,day_utc))""")
         c.execute("""CREATE TABLE IF NOT EXISTS af_account_attempts(
             credential_id TEXT NOT NULL,slot INTEGER NOT NULL,token TEXT NOT NULL,
             seq INTEGER NOT NULL,day_utc TEXT NOT NULL,at REAL NOT NULL,completed_before INTEGER NOT NULL,prior_pending INTEGER NOT NULL,
-            state TEXT NOT NULL,caller TEXT NOT NULL,http_status INTEGER,
+            state TEXT NOT NULL,caller TEXT NOT NULL,http_status INTEGER,prior_refunded INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY(credential_id,slot))""")
 
     def _day_row(self, c, now):
@@ -160,8 +160,9 @@ class Account:
         c.execute("UPDATE af_account_state SET last_at=? WHERE credential_id=?", (now, self.identity))
         row = c.execute("SELECT * FROM af_account_days WHERE credential_id=? AND day_utc=?",
                         (self.identity, day)).fetchone()
+        prior_refunded = c.execute("SELECT COALESCE(SUM(refunded),0) FROM af_account_days WHERE credential_id=? AND day_utc<?", (self.identity,day)).fetchone()[0]
         if row is None:
-            carry = c.execute("SELECT COALESCE(SUM(max(0,admitted-refunded-settled)),0) FROM af_account_days WHERE credential_id=? AND day_utc<?", (self.identity,day)).fetchone()[0]
+            carry = 0  # Legacy API allocations only; physical prior-day pending is dynamic.
             if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='api_usage_guard'").fetchone():
                 # Local allocation estimates only, NOT provider balance. Include
                 # adjacent Madrid date conservatively; do not reset old ledgers.
@@ -178,8 +179,13 @@ class Account:
                       (self.identity, day, carry))
             if previous is not None:
                 c.execute("UPDATE af_account_days SET daily_limit=?,minute_limit=?,header_at=? WHERE credential_id=? AND day_utc=?", (*previous,self.identity,day))
+            c.execute("UPDATE af_account_days SET prior_refunded_anchor=? WHERE credential_id=? AND day_utc=?", (prior_refunded,self.identity,day))
             row = c.execute("SELECT * FROM af_account_days WHERE credential_id=? AND day_utc=?",
                             (self.identity, day)).fetchone()
+        released = max(0,prior_refunded-row["prior_refunded_anchor"])
+        if released:
+            c.execute("UPDATE af_account_days SET upper_used=CASE WHEN upper_used IS NULL THEN NULL ELSE max(0,upper_used-?) END,prior_refunded_anchor=? WHERE credential_id=? AND day_utc=?", (released,prior_refunded,self.identity,day))
+            row = c.execute("SELECT * FROM af_account_days WHERE credential_id=? AND day_utc=?", (self.identity,day)).fetchone()
         return state, dict(row)
 
     @staticmethod
@@ -218,15 +224,15 @@ class Account:
                     and day["minute_remaining"] is not None
                     and day["admitted"]-day["refunded"]-day["minute_anchor"] >= day["minute_remaining"]):
                 raise AccountDeferred("PROVIDER_MINUTE")
+            prior_pending,prior_refunded = c.execute("SELECT COALESCE(SUM(max(0,admitted-refunded-settled)),0),COALESCE(SUM(refunded),0) FROM af_account_days WHERE credential_id=? AND day_utc<?", (self.identity,day["day_utc"])).fetchone()
             capture_used = max(0,day["admitted"]-day["refunded"]-day["capture_anchor"])
             if day["upper_used"] is None:
-                capture_used += day["legacy_carry"]
+                capture_used += day["legacy_carry"] + prior_pending
             if mode == "UNKNOWN_LEGACY_CAPTURE" and capture_used >= min(600,daily):
                 raise AccountDeferred("UNKNOWN_CAPTURE_LIMIT")
-            used = day["upper_used"] if day["upper_used"] is not None else day["legacy_carry"] + day["admitted"] - day["refunded"]
+            used = day["upper_used"] if day["upper_used"] is not None else day["legacy_carry"] + day["admitted"] - day["refunded"] + prior_pending
             if used >= daily:
                 raise AccountDeferred("DAILY_CAP")
-            prior_pending = c.execute("SELECT COALESCE(SUM(max(0,admitted-refunded-settled)),0) FROM af_account_days WHERE credential_id=? AND day_utc<?", (self.identity,day["day_utc"])).fetchone()[0]
             seq = state["seq"] + 1
             token = uuid.uuid4().hex
             slot = seq % RING
@@ -234,11 +240,11 @@ class Account:
             c.execute("UPDATE af_account_days SET admitted=admitted+1,"
                       "upper_used=CASE WHEN upper_used IS NULL THEN NULL ELSE upper_used+1 END "
                       "WHERE credential_id=? AND day_utc=?", (self.identity, day["day_utc"]))
-            c.execute("""INSERT INTO af_account_attempts VALUES(?,?,?,?,?,?,?,?,'RESERVED',?,NULL)
+            c.execute("""INSERT INTO af_account_attempts VALUES(?,?,?,?,?,?,?,?,'RESERVED',?,NULL,?)
                 ON CONFLICT(credential_id,slot) DO UPDATE SET token=excluded.token,seq=excluded.seq,
                 day_utc=excluded.day_utc,at=excluded.at,completed_before=excluded.completed_before,
-                prior_pending=excluded.prior_pending,state=excluded.state,caller=excluded.caller,http_status=NULL""",
-                (self.identity, slot, token, seq, day["day_utc"], now, day["completed"], prior_pending, caller))
+                prior_pending=excluded.prior_pending,state=excluded.state,caller=excluded.caller,http_status=NULL,prior_refunded=excluded.prior_refunded""",
+                (self.identity, slot, token, seq, day["day_utc"], now, day["completed"], prior_pending, caller, prior_refunded))
             return {"slot":slot,"token":token,"mode":mode,"daily_cap":daily,"minute_cap":minute,
                     "provider_usage":day["upper_used"],"scope":"CONTROLLED_PLATFORM_CREDENTIAL"}
 
@@ -323,9 +329,11 @@ class Account:
                 c.execute("UPDATE af_account_days SET last_complete=0 WHERE credential_id=? AND day_utc=?",
                           (self.identity,day["day_utc"]))
                 return safe
-            unproven = max(0, day["admitted"]-day["refunded"]-row["completed_before"]-1) + row["prior_pending"] + day["uncertain_inherited"]
+            prior_refunded = c.execute("SELECT COALESCE(SUM(refunded),0) FROM af_account_days WHERE credential_id=? AND day_utc<?", (self.identity,day["day_utc"])).fetchone()[0]
+            pending = max(0,row["prior_pending"]-max(0,prior_refunded-row["prior_refunded"]))
+            unproven = max(0, day["admitted"]-day["refunded"]-row["completed_before"]-1) + pending + day["uncertain_inherited"]
             upper = max(day["upper_used"] or 0, dl-dr+unproven,
-                        day["admitted"]-day["refunded"]+day["uncertain_inherited"]+row["prior_pending"])
+                        day["legacy_carry"]+day["admitted"]-day["refunded"]+day["uncertain_inherited"]+pending)
             authority_at = max(day["header_at"] or 0,day["ceiling_guard_at"] or 0)
             newer = date > authority_at
             same = date == authority_at
@@ -383,16 +391,17 @@ class Account:
         with self._write() as c:
             state, day = self._day_row(c, now)
             daily, minute, mode = self._limits(state,day,now)
+            prior_pending=c.execute("SELECT COALESCE(SUM(max(0,admitted-refunded-settled)),0) FROM af_account_days WHERE credential_id=? AND day_utc<?", (self.identity,day["day_utc"])).fetchone()[0]
             return {"contract":CONTRACT,"provider":"api_football_direct","credential_identity":self.identity,
                     "provenance":"NATURAL_HTTP_HEADERS" if day["header_at"] is not None else "UNKNOWN",
                     "observed_at_utc":datetime.fromtimestamp(day["header_at"],timezone.utc).isoformat() if day["header_at"] is not None else None,
                     "mode":mode,"day_utc":day["day_utc"],
                     "daily_cap":daily,"minute_cap":minute,"second_cap":SECOND_MAX,
                     "provider_used_upper":day["upper_used"],"platform_admitted":day["admitted"],
-                    "legacy_estimate_carried":day["legacy_carry"],"can_expand":mode=="VERIFIED_NATURAL_CONTRACT" and day["exhausted_at"] is None,
+                    "legacy_estimate_carried":day["legacy_carry"]+prior_pending,"can_expand":mode=="VERIFIED_NATURAL_CONTRACT" and day["exhausted_at"] is None,
                     "daily_balance_zero_observed":day["exhausted_at"] is not None,
                     "unknown_capture_limit":min(600,daily),
-                    "unknown_capture_used":max(0,day["admitted"]-day["refunded"]-day["capture_anchor"])+(day["legacy_carry"] if day["upper_used"] is None else 0),
+                    "unknown_capture_used":max(0,day["admitted"]-day["refunded"]-day["capture_anchor"])+(day["legacy_carry"]+prior_pending if day["upper_used"] is None else 0),
                     "account_external_consumers_complete":False}
 
 

@@ -29,3 +29,8 @@ as active reservations forever. Truly pending transports still cross midnight co
 Physical attempts are a floor even when provider headers report a lower count. Newer numeric
 restrictions block older full-header upgrades; subscription status requires the bound response
 clock and cannot override newer capacity evidence. Missing status time grants no authority.
+
+Bootstrap allocation estimates are conservative local bounds, not unique provider calls.
+They stay separate from dynamic prior-UTC physical reservations. Proven cancellations
+before transport release only the identified reservation once, including after a newer
+UTC receipt; attempted or uncertain requests are never refunded. No old ledger is reset.
