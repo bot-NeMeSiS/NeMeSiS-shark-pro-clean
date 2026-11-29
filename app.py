@@ -403,7 +403,7 @@ from engines.picks_quality_engine import (
     split_enriched_picks_by_quality,
     split_picks_by_quality,
 )
-from engines.pick_analysis_experience_engine import enrich_pick_analysis
+from engines.pick_analysis_experience_engine import enrich_pick_analysis, recorded_analysis_values
 from engines.betting_markets_engine import (
     build_betting_markets_snapshot,
     build_combi_strategy_context,
@@ -8868,6 +8868,7 @@ def _prediction_membership_sql(alias, user_membership):
 
 def normalize_pick_row(pick):
     pick = dict(pick or {})
+    recorded_values = recorded_analysis_values(pick)
     from engines.editorial_quote_publication import presentation as editorial_presentation, SOURCE as editorial_source
     editorial = pick.get("source") == editorial_source
     if editorial:
@@ -8888,15 +8889,13 @@ def normalize_pick_row(pick):
     pick["market_is_fallback"] = not bool(str(raw_market or "").strip())
     pick["odds"] = as_float(pick.get("odds"), 0.0)
     if not editorial:
-        pick["confidence"] = max(1, min(100, as_int(pick.get("confidence"), 50)))
-        pick["stake_units"] = as_float(pick.get("stake_units"), 1.0)
-        pick["stake_euros_example"] = as_float(pick.get("stake_euros_example"), round(pick["stake_units"] * 10, 2))
+        pick.update(recorded_values)
     pick["status"] = normalize_pick_status(pick.get("status"))
-    pick["risk_level"] = normalize_risk(pick.get("risk_level"))
+    pick["risk_level"] = normalize_risk(pick.get("risk_level")) if pick.get("risk_level") else None
     pick["membership_required"] = normalize_role(pick.get("membership_required") or "PRO")
     pick["market"] = raw_market or "Principal"
     pick["bookmaker"] = pick.get("bookmaker") or ""
-    pick["warning_reason"] = pick.get("warning_reason") or "Gestiona stake y evita perseguir pérdidas."
+    pick["warning_reason"] = pick.get("warning_reason") or pick.get("risk_reason") or ""
     pick["result_status"] = str(pick.get("result_status") or "pending").lower()
     pick = apply_pick_localization(pick)
     pick["home_identity"] = professionalize_identity(pick.get("home_identity"), pick.get("home_team"), pick.get("home_logo"), pick.get("country") or pick.get("safe_country"), "pick")

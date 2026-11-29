@@ -1,17 +1,24 @@
+import math
+
+from engines.pick_analysis_experience_engine import pick_analysis_payload, recorded_analysis_values
+
+
 def explain_pick_risk(pick):
-    confidence = int(pick.get("confidence") or 50)
-    odds = float(pick.get("odds") or 0)
-    if confidence >= 72 and odds <= 1.7:
-        risk = "bajo"
-    elif confidence >= 58:
-        risk = "medio"
-    else:
-        risk = "alto"
+    """Present recorded risk without estimating it from a UI score or price."""
+    pick = dict(pick or {})
+    recorded = recorded_analysis_values(pick)
+    value = pick.get("odds")
+    try:
+        odds = None if value is None or isinstance(value, bool) else float(str(value).replace(",", "."))
+    except (TypeError, ValueError, OverflowError):
+        odds = None
+    if odds is not None and (not math.isfinite(odds) or odds < 0):
+        odds = None
     return {
-        "risk": risk,
-        "confidence": confidence,
+        "risk": recorded["risk_level"].lower() if recorded["risk_level"] else None,
+        "confidence": recorded["confidence"],
         "odds": odds,
-        "explanation": pick.get("reasoning") or f"Riesgo {risk}: confianza {confidence}% con cuota {odds}.",
+        "explanation": pick_analysis_payload(pick)["analysis_summary"],
     }
 
 

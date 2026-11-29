@@ -328,10 +328,6 @@ def enrich_pick_quality(item) -> dict:
     else:
         item["app_pick_state"] = "Pick activo"
         item["app_pick_note"] = "Publicado con datos suficientes para mostrarse arriba."
-    if not item.get("reasoning"):
-        item["reasoning"] = "SHARK prioriza este pick por cuota real, mercado claro y señal deportiva disponible."
-    if not item.get("warning_reason"):
-        item["warning_reason"] = "No subir stake si la cuota baja demasiado. Revisa alineaciones antes de entrar."
     return item
 
 
