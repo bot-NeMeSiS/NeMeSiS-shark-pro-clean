@@ -187,7 +187,7 @@ def test_sparse_upcoming_hero_is_not_named_for_a_favorite_finished_elsewhere(app
     assert 'Tus favoritos, primero' not in markup
     if template == 'home.html':
         assert re.search(r'<h1[^>]*>Tu jornada deportiva', markup)
-        assert '<h2 data-home-featured-title>Grandes partidos de hoy</h2>' in markup
+        assert '<h2 data-home-featured-title>Partidos destacados</h2>' in markup
     assert data['home_matchday']['results']['total'] == 1
     assert data == before
 
@@ -258,5 +258,5 @@ def test_legacy_upcoming_title_and_card_do_not_follow_a_favorite_result(app_modu
     assert 'data-v934-match-id="legacy-next"' in article
     assert 'data-home-featured-favorite' not in context
     assert re.search(r'<h1[^>]*>Próximos partidos', markup)
-    assert '<h2 data-home-featured-title>Grandes partidos de hoy</h2>' in markup
+    assert '<h2 data-home-featured-title>Partidos destacados</h2>' in markup
     assert data == before
