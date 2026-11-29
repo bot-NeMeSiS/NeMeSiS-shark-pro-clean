@@ -193,3 +193,7 @@ def test_secondary_pick_unknown_is_readable_without_js(browser,app_module,templa
         assert calls==[]
     finally:
         context.close()
+@pytest.mark.parametrize('risk',['LOW','BAJO','CONTROLADO','SEGURO','HIGH','ALTO','AGRESIVO','MEDIUM','MEDIO','MEDIA'])
+def test_recorded_risk_aliases_preserve_existing_canonical_contract(app_module,risk):
+    result=app_module.normalize_pick_row({'id':'own-qa','risk_level':risk})
+    assert result['risk_level']==app_module.normalize_risk(risk)

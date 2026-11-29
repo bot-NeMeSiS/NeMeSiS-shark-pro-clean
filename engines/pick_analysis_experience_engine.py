@@ -30,7 +30,7 @@ def _recorded_number(value: Any, maximum: float | None = None) -> float | None:
 
 def recorded_analysis_values(pick: dict[str, Any]) -> dict[str, Any]:
     """Optional read projection, without deriving confidence, units or money."""
-    risks = {"LOW": "BAJO", "BAJO": "BAJO", "CONTROLADO": "BAJO",
+    risks = {"LOW": "BAJO", "BAJO": "BAJO", "CONTROLADO": "BAJO", "SEGURO": "BAJO",
              "MEDIUM": "MEDIO", "MEDIO": "MEDIO", "MEDIA": "MEDIO",
              "HIGH": "ALTO", "ALTO": "ALTO", "AGRESIVO": "ALTO"}
     return {
