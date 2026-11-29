@@ -130,7 +130,7 @@
     <div class="section-head"><h2>{{ ui("Pronósticos relacionados") }}</h2><span class="pill">{{ data.favorite_bundle.picks|length }}</span></div>
     <div class="stack">
       {% for p in data.favorite_bundle.picks %}
-      <a class="list-row" href="/picks"><span>{{ p.selection_display or p.selection or 'Pronóstico SHARK' }}<small>{{ p.home_team }} vs {{ p.away_team }}  {{ p.analysis_badge or 'Análisis' }}</small></span><strong>{{ p.confidence or 0 }}%</strong></a>
+      <a class="list-row" href="/picks"><span>{{ p.selection_display or p.selection or 'Pronóstico SHARK' }}<small>{{ p.home_team }} vs {{ p.away_team }}  {{ p.analysis_badge or 'Análisis' }}</small></span><strong title="{{ ui('Índice interno de calidad del análisis; no es probabilidad de acierto.') }}">{% if p.get('confidence') is not none %}{{ p.get('confidence') }}/100{% else %}{{ ui('Sin índice registrado') }}{% endif %}</strong></a>
       {% else %}
       <div class="empty premium-empty">{{ ui("Sin pronósticos conectados a tus favoritos todavía.") }}</div>
       {% endfor %}

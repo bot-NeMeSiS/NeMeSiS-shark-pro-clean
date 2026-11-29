@@ -1,12 +1,13 @@
 """Client-facing pick analysis helpers for NeMeSiS SHARK PRO.
 
-This module does not invent statistics. It turns the fields already present in a
-pick (selection, market, odds, confidence, SHARK quality, risk and notes) into a
-clear Spanish explanation that the client can understand.
+This module preserves optional recorded values and explains stored reasons and
+risks without treating interface scores, prices or selection labels as evidence
+of a calibrated prediction model or a new stake recommendation.
 """
 from __future__ import annotations
 
 import re
+import math
 from typing import Any
 
 
@@ -14,18 +15,30 @@ def _text(value: Any, default: str = "") -> str:
     return str(value if value is not None else default).strip()
 
 
-def _int(value: Any, default: int = 0) -> int:
+def _recorded_number(value: Any, maximum: float | None = None) -> float | None:
+    """Read a finite recorded number; missing is different from explicit zero."""
+    if isinstance(value, bool) or value is None:
+        return None
     try:
-        return int(float(str(value).replace("%", "").strip()))
-    except Exception:
-        return default
+        number = float(str(value).replace(",", ".").strip())
+    except (ValueError, TypeError, OverflowError):
+        return None
+    if not math.isfinite(number) or number < 0 or (maximum is not None and number > maximum):
+        return None
+    return number
 
 
-def _float(value: Any, default: float = 0.0) -> float:
-    try:
-        return float(str(value).replace(",", ".").strip())
-    except Exception:
-        return default
+def recorded_analysis_values(pick: dict[str, Any]) -> dict[str, Any]:
+    """Optional read projection, without deriving confidence, units or money."""
+    risks = {"LOW": "BAJO", "BAJO": "BAJO", "CONTROLADO": "BAJO", "SEGURO": "BAJO",
+             "MEDIUM": "MEDIO", "MEDIO": "MEDIO", "MEDIA": "MEDIO",
+             "HIGH": "ALTO", "ALTO": "ALTO", "AGRESIVO": "ALTO"}
+    return {
+        "confidence": _recorded_number(pick.get("confidence"), 100),
+        "stake_units": _recorded_number(pick.get("stake_units")),
+        "stake_euros_example": _recorded_number(pick.get("stake_euros_example")),
+        "risk_level": risks.get(_text(pick.get("risk_level")).upper()),
+    }
 
 
 def _clean_sentence(value: Any) -> str:
@@ -61,7 +74,6 @@ def pick_analysis_payload(pick: dict[str, Any]) -> dict[str, Any]:
     home = _text(pick.get("home_team"), "Equipo local")
     away = _text(pick.get("away_team"), "Equipo visitante")
     competition = _text(pick.get("competition_name") or pick.get("league_name"), "Competición")
-    selection = _text(pick.get("selection_display") or pick.get("selection"), "Selección pendiente")
     market = _text(pick.get("market") or pick.get("pick_type"), "Mercado principal")
     if pick.get("prediction_method") == "Revisión editorial":
         reason = _clean_sentence(pick.get("reasoning"))
@@ -75,88 +87,21 @@ def pick_analysis_payload(pick: dict[str, Any]) -> dict[str, Any]:
             "analysis_badge": "Revisión editorial",
             "analysis_context": f"{competition} · {home} vs {away} · {market}",
         }
-    confidence = _int(pick.get("confidence"), 0)
-    quality = _int(pick.get("quality_score") or pick.get("shark_score") or confidence, confidence)
-    odds = _float(pick.get("odds"), 0.0)
-    risk = _text(pick.get("risk_level"), "Medio").upper()
-    stake = _text(pick.get("stake_units"), "1")
-    favoured = detect_selection_team(pick)
-
-    original_reason = _clean_sentence(pick.get("reasoning") or pick.get("reason") or pick.get("analysis_reason"))
+    # A UI score, selection, price or stored model name is not a validated
+    # model prediction. Explain only recorded text, without issuing new advice.
+    reason = _clean_sentence(pick.get("reasoning") or pick.get("reason") or pick.get("analysis_reason"))
     warning = _clean_sentence(pick.get("warning_reason") or pick.get("risk_reason"))
-
-    reasons: list[str] = []
-    if original_reason and "datos disponibles" not in original_reason.lower():
-        reasons.append(original_reason)
-    if favoured:
-        reasons.append(
-            f"SHARK encuentra más argumentos a favor de {favoured} dentro del mercado seleccionado, sin tratarlo como apuesta segura."
-        )
-    else:
-        reasons.append(
-            f"La selección se apoya en el mercado {market.lower()} para el partido {home} vs {away}."
-        )
-    if confidence >= 85:
-        reasons.append(f"La confianza del modelo es alta ({confidence}%), por encima del umbral normal de publicación.")
-    elif confidence >= 70:
-        reasons.append(f"La confianza del modelo es buena ({confidence}%), pero requiere stake controlado.")
-    elif confidence > 0:
-        reasons.append(f"La confianza es moderada ({confidence}%); conviene leer el riesgo antes de entrar.")
-    if quality >= 85:
-        reasons.append(f"La calidad SHARK del pick es fuerte ({quality}/100) por coherencia entre selección, cuota y riesgo.")
-    elif quality >= 65:
-        reasons.append(f"La calidad SHARK es correcta ({quality}/100), suficiente para estudio o entrada prudente.")
-    if odds > 1:
-        reasons.append(f"La cuota real disponible es {odds:g}; no se muestra como premium si la cuota está pendiente.")
-    if stake:
-        reasons.append(f"El stake sugerido es {stake}u para mantener control de banca.")
-
-    # Deduplicate while preserving order.
-    deduped: list[str] = []
-    seen = set()
-    for reason in reasons:
-        key = reason.lower()
-        if key not in seen:
-            seen.add(key)
-            deduped.append(reason)
-
-    risks: list[str] = []
-    if warning:
-        risks.append(warning)
-    if risk in {"ALTO", "HIGH", "AGRESIVO"}:
-        risks.append("Riesgo alto: solo tendría sentido con stake mínimo o como parte de una estrategia muy controlada.")
-    elif risk in {"BAJO", "LOW", "CONTROLADO"}:
-        risks.append("Riesgo más controlado, pero nunca garantizado: el fútbol puede cambiar por un gol, roja o rotaciones.")
-    else:
-        risks.append("Riesgo medio: entrada razonable solo si respetas stake y no persigues pérdidas.")
-    if odds <= 1:
-        risks.append("Cuota pendiente o no confirmada: no debe tratarse como entrada cerrada hasta verla en mercado real.")
-
-    headline = (
-        f"SHARK favorece {selection} porque la señal combina mercado, confianza y control de riesgo."
-        if selection and selection != "Selección pendiente"
-        else "SHARK mantiene esta señal en revisión hasta tener selección cerrada."
-    )
-    if favoured:
-        headline = f"SHARK ve a {favoured} mejor posicionado para esta lectura, con entrada recomendada: {selection}."
-
-    conclusion = (
-        f"Conclusión: entrada válida solo con cuota confirmada, stake {stake}u y gestión responsable. "
-        f"Si la cuota cambia mucho o falta información, mejor esperar."
-    )
-    if risk in {"ALTO", "HIGH", "AGRESIVO"}:
-        conclusion = "Conclusión: pick agresivo. Puede tener valor, pero no es para stake alto ni para recuperar pérdidas."
-    elif odds <= 1:
-        conclusion = "Conclusión: esperar. Sin cuota real confirmada, SHARK no debería vender este pick como definitivo."
-
     return {
-        "favoured_team": favoured,
-        "analysis_headline": headline,
-        "analysis_summary": headline,
-        "analysis_reasons": deduped[:5],
-        "analysis_risks": risks[:3],
-        "analysis_conclusion": conclusion,
-        "analysis_badge": "Fuerte" if quality >= 85 else ("Controlado" if quality >= 65 else "En estudio"),
+        "favoured_team": detect_selection_team(pick),
+        "analysis_headline": "Análisis registrado",
+        "analysis_summary": reason or "Este registro no aporta un fundamento documentado.",
+        "analysis_reasons": [reason] if reason else [],
+        "analysis_risks": [warning] if warning else [],
+        "analysis_conclusion": (
+            "Esta explicación no acredita una probabilidad calibrada ni una recomendación de unidades. "
+            "Revisa el fundamento, la vigencia de la cuota y los cambios del partido."
+        ),
+        "analysis_badge": "Análisis registrado",
         "analysis_context": f"{competition} · {home} vs {away} · {market}",
     }
 
@@ -164,6 +109,4 @@ def pick_analysis_payload(pick: dict[str, Any]) -> dict[str, Any]:
 def enrich_pick_analysis(pick: dict[str, Any]) -> dict[str, Any]:
     item = dict(pick or {})
     item.update(pick_analysis_payload(item))
-    if not item.get("reasoning"):
-        item["reasoning"] = item.get("analysis_headline") or "Lectura SHARK disponible."
     return item

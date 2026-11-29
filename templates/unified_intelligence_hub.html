@@ -46,7 +46,7 @@
     <div class="section-head"><h2>Pronósticos visibles</h2><a class="pill" href="/picks">Pronósticos</a></div>
     <div class="stack">
       {% for p in picks[:5] %}
-      <a class="list-row" href="/picks"><span>{{ p.selection_display or p.selection or p.title or 'Pronóstico publicado' }}<small>{{ p.home_team }} {{ p.away_team and 'vs ' ~ p.away_team }}</small></span><strong>{{ p.confidence or p.score or 70 }}%</strong></a>
+      <a class="list-row" href="/picks"><span>{{ p.selection_display or p.selection or p.title or 'Pronóstico publicado' }}<small>{{ p.home_team }} {{ p.away_team and 'vs ' ~ p.away_team }}</small></span>{% set analysis_index = p.get('confidence') if p.get('confidence') is not none else p.get('score') %}<strong title="{{ ui('Índice interno de calidad del análisis; no es probabilidad de acierto.') }}">{% if analysis_index is not none %}{{ analysis_index }}/100{% else %}{{ ui('Sin índice registrado') }}{% endif %}</strong></a>
       {% else %}<div class="empty">No hay pronósticos publicados. Revisa recomendaciones SHARK antes de publicar pronósticos reales.</div>{% endfor %}
     </div>
   </div>
