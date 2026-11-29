@@ -2107,11 +2107,15 @@ def _sports_entity_freshness_snapshot(limit=200):
     }
 
 
+from engines.api_football_allocation_receipt import sanitize_allocation_receipt
+
+
 def _sports_statistics_diagnostic(stage):
     """Persist a bounded statistics receipt, without payloads or provider errors."""
     stage = stage if isinstance(stage, dict) else {}
     result = {
         **_provider_stage_evidence(stage),
+        "account_allocation": sanitize_allocation_receipt(stage.get("account_allocation")),
         "state": _sports_diagnostic_text(stage.get("state") or stage.get("status"), 80) or "UNKNOWN",
         "reason_code": _sports_diagnostic_text(stage.get("reason_code"), 80) or _sports_stage_reason_code(stage),
         "transport": stage.get("transport") if stage.get("transport") in {"batch", "individual"} else "UNKNOWN",
@@ -2440,6 +2444,7 @@ def _build_sports_pipeline_diagnostics(sports_result, deep_history=None, entity_
         "statistics_refresh": _sports_statistics_diagnostic(sports_result.get("statistics")),
         "api_football_odds_refresh": {
             **_provider_stage_evidence(api_football_odds_stage),
+            "account_allocation": sanitize_allocation_receipt(api_football_odds_stage.get("account_allocation")),
             "state": _sports_diagnostic_text(api_football_odds_stage.get("status"), 80) or "UNKNOWN",
             "ok": api_football_odds_stage.get("ok") if isinstance(api_football_odds_stage.get("ok"), bool) else None,
             "configured": api_football_odds_stage.get("configured") if isinstance(api_football_odds_stage.get("configured"), bool) else None,
@@ -3010,6 +3015,7 @@ def _cron_compact_payload(endpoint, result, called_at, finished_at, force=False)
                 "statistics_refresh": _sports_statistics_diagnostic(raw_current_sync.get("statistics_refresh")),
                 "api_football_odds_refresh": {
                     **_provider_stage_evidence(raw_current_sync.get("api_football_odds_refresh")),
+                    "account_allocation": sanitize_allocation_receipt((raw_current_sync.get("api_football_odds_refresh") or {}).get("account_allocation")),
                     "state": _sports_diagnostic_text((raw_current_sync.get("api_football_odds_refresh") or {}).get("state"), 80) or "UNKNOWN",
                     "ok": (raw_current_sync.get("api_football_odds_refresh") or {}).get("ok") if isinstance((raw_current_sync.get("api_football_odds_refresh") or {}).get("ok"), bool) else None,
                     "configured": (raw_current_sync.get("api_football_odds_refresh") or {}).get("configured") if isinstance((raw_current_sync.get("api_football_odds_refresh") or {}).get("configured"), bool) else None,
@@ -3207,6 +3213,7 @@ def _cron_compact_payload(endpoint, result, called_at, finished_at, force=False)
                 ("PACED", "LOCAL_FEATURE_PACING"),
             }:
                 local_scope = ""
+            compact["api_football_account_allocation"] = sanitize_allocation_receipt(api_football.get("account_allocation"))
             compact["api_football_budget_scope"] = local_scope
             for key in ("budget_limit", "budget_used", "budget_remaining"):
                 value = api_football.get(key)

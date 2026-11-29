@@ -30,6 +30,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')
 from engines.automation_domains import production_endpoint
 from engines.odds_provider_errors import KNOWN_ODDS_ERROR_CODES
 from engines.provider_access_evidence import provider_stage_evidence
+from engines.api_football_allocation_receipt import sanitize_allocation_receipt
 
 RUNNER_NAME = "nemesis_master_tick"
 SPORTS_ENDPOINT = production_endpoint('sports')
@@ -219,6 +220,8 @@ def sanitized_sports_pipeline(payload: dict, secret: str) -> dict:
     raw_freshness = raw.get("data_freshness") if isinstance(raw.get("data_freshness"), dict) else {}
     raw_current_sync = raw.get("current_sync") if isinstance(raw.get("current_sync"), dict) else {}
     raw_statistics = raw_current_sync.get("statistics_refresh") if isinstance(raw_current_sync.get("statistics_refresh"), dict) else {}
+    raw_api_odds = raw_current_sync.get("api_football_odds_refresh")
+    raw_api_odds = raw_api_odds if isinstance(raw_api_odds, dict) else {}
     fixture_ids = [
         safe_label(value, secret, "")
         for value in list(raw_sample.get("fixture_ids") or [])[:1]
@@ -363,8 +366,19 @@ def sanitized_sports_pipeline(payload: dict, secret: str) -> dict:
                 "fixtures_count": safe_count((raw_current_sync.get("live_refresh") or {}).get("fixtures_count")),
                 "error_present": bool((raw_current_sync.get("live_refresh") or {}).get("error_present")),
             },
+            "api_football_odds_refresh": {
+                "state": (raw_api_odds.get("state")
+                          if type(raw_api_odds.get("state")) is str and raw_api_odds["state"] in {
+                              "OK", "AVAILABLE", "NO_DATA", "NO_DUE_ODDS", "SKIPPED_NO_API_FOOTBALL_FIXTURE",
+                              "TIME_BUDGET", "PROVIDER_FAILURE", "PROVIDER_FAILURE_BACKOFF", "PARTIAL",
+                              "DAILY_BUDGET", "PACED", "DISABLED", "NOT_CONFIGURED", "OFFLINE_SAFE",
+                              "LOCAL_STORAGE_UNAVAILABLE"} else "UNKNOWN"),
+                "account_allocation": sanitize_allocation_receipt(
+                    raw_api_odds.get("account_allocation")),
+            },
             "statistics_refresh": {
                 **provider_stage_evidence(raw_statistics),
+                "account_allocation": sanitize_allocation_receipt(raw_statistics.get("account_allocation")),
                 "state": safe_label(raw_statistics.get("state"), secret),
                 "reason_code": safe_label(raw_statistics.get("reason_code"), secret),
                 "budget_scope": safe_label(raw_statistics.get("budget_scope"), secret),
@@ -686,6 +700,7 @@ def provider_tick(base_url: str, secret: str, prefix: str, endpoint: str) -> dic
                 ("PACED", "LOCAL_FEATURE_PACING"),
             }:
                 local_scope = ""
+            result["api_football_account_allocation"] = sanitize_allocation_receipt(payload.get("api_football_account_allocation"))
             result["api_football_budget_scope"] = local_scope
             for key in ("budget_limit", "budget_used", "budget_remaining"):
                 value = payload.get("api_football_" + key)
