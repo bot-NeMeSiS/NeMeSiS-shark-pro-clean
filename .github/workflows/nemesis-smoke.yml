@@ -110,6 +110,7 @@ jobs:
             --ignore=tests/test_admin_master_browser.py
             --ignore=tests/test_telegram_visual_premium.py
             --ignore=tests/test_shark_selected_pick_boundary.py
+            --ignore=tests/test_pick_writer_recorded_values.py
             --ignore=tests/test_shark_functional_flow.py
             --ignore=tests/test_shark_read_path_efficiency.py
             --ignore=tests/test_shark_featured_pick_boundary.py
@@ -188,6 +189,7 @@ jobs:
             tests/test_admin_master_browser.py \
             tests/test_telegram_visual_premium.py \
             tests/test_shark_selected_pick_boundary.py \
+            tests/test_pick_writer_recorded_values.py \
             tests/test_shark_functional_flow.py \
             tests/test_shark_read_path_efficiency.py \
             tests/test_shark_featured_pick_boundary.py \
