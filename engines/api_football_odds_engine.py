@@ -320,6 +320,26 @@ def _finish(conn, item, status, cfg, now, *, failure="", observed=False, inserte
             "failure_category": failure, "next_due_at": due}
 
 
+def _pacing_admission(now, budget, used):
+    """Release the existing UTC cap over the day, with one two-fixture tick upfront.
+
+    Unused releases carry within this UTC day only. This is local admission,
+    never a statement about contracted provider quota or future stored prices.
+    """
+    utc = now.astimezone(UTC)
+    start = utc.replace(hour=0, minute=0, second=0, microsecond=0)
+    elapsed = int((utc - start).total_seconds())
+    burst = min(2, budget)
+    released = min(budget, burst + elapsed * budget // 86400)
+    available = max(0, released - used)
+    next_due = None
+    if not available and 0 < budget and used < budget:
+        needed = used + 1 - burst
+        next_seconds = (needed * 86400 + budget - 1) // budget
+        next_due = start + timedelta(seconds=next_seconds)
+    return available, released, next_due
+
+
 def _claim(conn, candidates, cfg, env, now):
     conn.execute("BEGIN IMMEDIATE")
     global_row = conn.execute(f"SELECT * FROM {STATE_TABLE} WHERE fixture_id='*'").fetchone()
@@ -344,7 +364,8 @@ def _claim(conn, candidates, cfg, env, now):
         if next_due and next_due > now:
             continue
         due.append({**item, "last_attempt_at": state.get("last_attempt_at") or ""})
-    due.sort(key=lambda item: (item["last_attempt_at"], item["kickoff_at"], item["fixture_id"]))
+    due.sort(key=lambda item: (item["kickoff_at"] > now + timedelta(hours=24),
+                               item["last_attempt_at"], item["kickoff_at"], item["fixture_id"]))
     if not due:
         conn.rollback()
         return [], None, None, 0, 0, ""
@@ -369,6 +390,16 @@ def _claim(conn, candidates, cfg, env, now):
                           "budget_limit": cfg["daily_budget"] if scope == "LOCAL_FEATURE_GUARD" else shared_budget,
                           "budget_used": feature_used if scope == "LOCAL_FEATURE_GUARD" else shared_used,
                           "budget_remaining": 0, "provider_quota_consulted": False}, len(due), 0, ""
+
+    paced_remaining, released, paced_due = _pacing_admission(now, cfg["daily_budget"], feature_used)
+    count = min(count, paced_remaining)
+    if count <= 0:
+        conn.rollback()
+        return [], None, {"status": "PACED", "budget_scope": "LOCAL_FEATURE_PACING",
+                          "budget_limit": cfg["daily_budget"], "budget_used": feature_used,
+                          "budget_remaining": feature_remaining, "budget_released": released,
+                          "next_due_at": _stamp(paced_due) if paced_due else "",
+                          "provider_quota_consulted": False}, len(due), 0, ""
 
     selected = due[:count]
     lease_until = _stamp(now + timedelta(seconds=90))
@@ -502,7 +533,8 @@ def refresh_api_football_odds_if_due(db_path, *, limit=None, env=None, transport
                 return {**result, "ok": not bool(failure), "status": blocked.get("status") or "DAILY_BUDGET",
                         "skipped": True, "provider_failure_backoff": bool(failure),
                         "failure_category": failure, "failure_categories": [failure] if failure else [],
-                        "reason_code": "LOCAL_APPLICATION_BUDGET_EXHAUSTED" if blocked.get("status") == "DAILY_BUDGET" else "",
+                        "reason_code": ("LOCAL_APPLICATION_BUDGET_EXHAUSTED" if blocked.get("status") == "DAILY_BUDGET"
+                                        else "LOCAL_FEATURE_PACING" if blocked.get("status") == "PACED" else ""),
                         "budget_scope": blocked.get("budget_scope") or "PROVIDER_FAILURE_BACKOFF",
                         "budget_limit": blocked.get("budget_limit"), "budget_used": blocked.get("budget_used"),
                         "budget_remaining": blocked.get("budget_remaining"),
