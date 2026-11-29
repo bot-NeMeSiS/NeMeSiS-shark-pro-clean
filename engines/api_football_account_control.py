@@ -142,6 +142,7 @@ class Account:
             refunded INTEGER NOT NULL,completed INTEGER NOT NULL,legacy_carry INTEGER NOT NULL,
             upper_used INTEGER,daily_limit INTEGER,minute_limit INTEGER,header_at REAL,
             last_complete INTEGER NOT NULL,minute_remaining INTEGER,minute_at REAL,minute_anchor INTEGER,exhausted_at REAL,
+            settled INTEGER NOT NULL DEFAULT 0,uncertain_inherited INTEGER NOT NULL DEFAULT 0,capture_anchor INTEGER NOT NULL DEFAULT 0,ceiling_guard_at REAL,
             PRIMARY KEY(credential_id,day_utc))""")
         c.execute("""CREATE TABLE IF NOT EXISTS af_account_attempts(
             credential_id TEXT NOT NULL,slot INTEGER NOT NULL,token TEXT NOT NULL,
@@ -160,7 +161,7 @@ class Account:
         row = c.execute("SELECT * FROM af_account_days WHERE credential_id=? AND day_utc=?",
                         (self.identity, day)).fetchone()
         if row is None:
-            carry = c.execute("SELECT COALESCE(SUM(max(0,admitted-refunded-completed)),0) FROM af_account_days WHERE credential_id=? AND day_utc<?", (self.identity,day)).fetchone()[0]
+            carry = c.execute("SELECT COALESCE(SUM(max(0,admitted-refunded-settled)),0) FROM af_account_days WHERE credential_id=? AND day_utc<?", (self.identity,day)).fetchone()[0]
             if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='api_usage_guard'").fetchone():
                 # Local allocation estimates only, NOT provider balance. Include
                 # adjacent Madrid date conservatively; do not reset old ledgers.
@@ -173,7 +174,7 @@ class Account:
                         raise AccountDeferred("LEGACY_COUNTER_UNKNOWN")
                     carry += value
             previous = c.execute("SELECT daily_limit,minute_limit,header_at FROM af_account_days WHERE credential_id=? AND day_utc<? ORDER BY day_utc DESC LIMIT 1", (self.identity,day)).fetchone()
-            c.execute("INSERT INTO af_account_days VALUES(?,?,0,0,0,?,NULL,NULL,NULL,NULL,0,NULL,NULL,NULL,NULL)",
+            c.execute("INSERT INTO af_account_days(credential_id,day_utc,admitted,refunded,completed,legacy_carry,upper_used,daily_limit,minute_limit,header_at,last_complete,minute_remaining,minute_at,minute_anchor,exhausted_at) VALUES(?,?,0,0,0,?,NULL,NULL,NULL,NULL,0,NULL,NULL,NULL,NULL)",
                       (self.identity, day, carry))
             if previous is not None:
                 c.execute("UPDATE af_account_days SET daily_limit=?,minute_limit=?,header_at=? WHERE credential_id=? AND day_utc=?", (*previous,self.identity,day))
@@ -186,11 +187,11 @@ class Account:
         expired = (state["plan_active"] == 0 or
                    state["plan_until"] is not None and state["plan_until"] <= now)
         current = row["last_complete"] == 1 and row["header_at"] is not None and now-900 <= row["header_at"] <= now+1 and _day(row["header_at"]) == _day(now)
-        known = current and not expired
+        cached_same_day = row["header_at"] is not None and _day(row["header_at"]) == _day(now) and row["daily_limit"] is not None and row["minute_limit"] is not None
         last_day = row["daily_limit"]
         last_minute = row["minute_limit"]
-        if known:
-            return min(DAY_MAX, last_day), min(MINUTE_MAX, last_minute), "VERIFIED_NATURAL_CONTRACT"
+        if cached_same_day and not expired:
+            return min(DAY_MAX, last_day), min(MINUTE_MAX, last_minute), "VERIFIED_NATURAL_CONTRACT" if current else "UNKNOWN_LEGACY_CAPTURE"
         # No expansion while learning. Provider usage remains UNKNOWN, not0.
         return (min(100 if expired else 600, last_day if last_day is not None else 600),
                 min(10 if expired else MINUTE_MAX, last_minute if last_minute is not None else MINUTE_MAX),
@@ -217,10 +218,15 @@ class Account:
                     and day["minute_remaining"] is not None
                     and day["admitted"]-day["refunded"]-day["minute_anchor"] >= day["minute_remaining"]):
                 raise AccountDeferred("PROVIDER_MINUTE")
+            capture_used = max(0,day["admitted"]-day["refunded"]-day["capture_anchor"])
+            if day["upper_used"] is None:
+                capture_used += day["legacy_carry"]
+            if mode == "UNKNOWN_LEGACY_CAPTURE" and capture_used >= min(600,daily):
+                raise AccountDeferred("UNKNOWN_CAPTURE_LIMIT")
             used = day["upper_used"] if day["upper_used"] is not None else day["legacy_carry"] + day["admitted"] - day["refunded"]
             if used >= daily:
                 raise AccountDeferred("DAILY_CAP")
-            prior_pending = c.execute("SELECT COALESCE(SUM(max(0,admitted-refunded-completed)),0) FROM af_account_days WHERE credential_id=? AND day_utc<?", (self.identity,day["day_utc"])).fetchone()[0]
+            prior_pending = c.execute("SELECT COALESCE(SUM(max(0,admitted-refunded-settled)),0) FROM af_account_days WHERE credential_id=? AND day_utc<?", (self.identity,day["day_utc"])).fetchone()[0]
             seq = state["seq"] + 1
             token = uuid.uuid4().hex
             slot = seq % RING
@@ -271,6 +277,11 @@ class Account:
             state, day = self._day_row(c, now)
             c.execute("UPDATE af_account_attempts SET state=?,http_status=? WHERE credential_id=? AND slot=?",
                       ("HTTP" if status is not None else "UNCERTAIN", status, self.identity,permit["slot"]))
+            c.execute("UPDATE af_account_days SET settled=settled+1 WHERE credential_id=? AND day_utc=?",
+                      (self.identity,row["day_utc"]))
+            if status is None and row["day_utc"] != day["day_utc"]:
+                c.execute("UPDATE af_account_days SET uncertain_inherited=uncertain_inherited+1 WHERE credential_id=? AND day_utc=?",
+                          (self.identity,day["day_utc"]))
             if status is not None:
                 c.execute("UPDATE af_account_days SET completed=completed+1 WHERE credential_id=? AND day_utc=?",
                           (self.identity,row["day_utc"]))
@@ -290,14 +301,16 @@ class Account:
             complete = (date_ok and status in (200,429) and dl is not None
                         and dr is not None and dr <= dl and ml is not None
                         and mr is not None and mr <= ml)
-            if not complete and status is not None:
+            restriction_at = date if date_ok else now+1
+            authority_at = max(day["header_at"] or 0,day["ceiling_guard_at"] or 0)
+            if not complete and status is not None and restriction_at >= authority_at:
                 # Partial observations may restrict, never expand. Missing
                 # companion headers must not hide a verified lower ceiling.
                 lower_day = dl is not None and dl < (day["daily_limit"] if day["daily_limit"] is not None else 600)
                 lower_minute = ml is not None and ml < (day["minute_limit"] if day["minute_limit"] is not None else MINUTE_MAX)
                 if lower_day or lower_minute:
-                    c.execute("UPDATE af_account_days SET daily_limit=?,minute_limit=?,last_complete=0 WHERE credential_id=? AND day_utc=?",
-                              (dl if lower_day else day["daily_limit"], ml if lower_minute else day["minute_limit"], self.identity,day["day_utc"]))
+                    c.execute("UPDATE af_account_days SET daily_limit=?,minute_limit=?,last_complete=0,ceiling_guard_at=? WHERE credential_id=? AND day_utc=?",
+                              (dl if lower_day else day["daily_limit"], ml if lower_minute else day["minute_limit"], max(day["ceiling_guard_at"] or 0,restriction_at), self.identity,day["day_utc"]))
             if not complete and (day["header_at"] is None or row["at"] >= day["header_at"]):
                 c.execute("UPDATE af_account_days SET last_complete=0 WHERE credential_id=? AND day_utc=?",
                           (self.identity,day["day_utc"]))
@@ -310,11 +323,13 @@ class Account:
                 c.execute("UPDATE af_account_days SET last_complete=0 WHERE credential_id=? AND day_utc=?",
                           (self.identity,day["day_utc"]))
                 return safe
-            unproven = max(0, day["admitted"]-day["refunded"]-row["completed_before"]-1) + row["prior_pending"]
-            upper = max(day["upper_used"] or 0, dl-dr+unproven)
-            newer = day["header_at"] is None or date > day["header_at"]
-            same = day["header_at"] == date
-            if (complete and status == 200 and dr > 0 and day["exhausted_at"] is not None
+            unproven = max(0, day["admitted"]-day["refunded"]-row["completed_before"]-1) + row["prior_pending"] + day["uncertain_inherited"]
+            upper = max(day["upper_used"] or 0, dl-dr+unproven,
+                        day["admitted"]-day["refunded"]+day["uncertain_inherited"]+row["prior_pending"])
+            authority_at = max(day["header_at"] or 0,day["ceiling_guard_at"] or 0)
+            newer = date > authority_at
+            same = date == authority_at
+            if (complete and status == 200 and newer and dr > 0 and day["exhausted_at"] is not None
                     and date > day["exhausted_at"] and day["daily_limit"] is not None and dl > day["daily_limit"]):
                 # Only a later verified capacity upgrade can supersede a
                 # same-day exhausted balance. Same-capacity replays cannot.
@@ -323,35 +338,45 @@ class Account:
             if newer or same:
                 day_limit = dl if newer and status != 429 or day["daily_limit"] is None else min(day["daily_limit"],dl)
                 minute_limit = ml if newer and status != 429 or day["minute_limit"] is None else min(day["minute_limit"],ml)
+                coherent = day_limit == dl and minute_limit == ml
                 minute_upgrade = newer and status == 200 and day["minute_limit"] is not None and ml > day["minute_limit"]
                 minute_remaining = max(0,mr-unproven) if minute_upgrade or day["minute_at"] is None or day["minute_at"] <= now-60 else min(max(0,day["minute_remaining"]-(day["admitted"]-day["refunded"]-day["minute_anchor"])),max(0,mr-unproven))
                 c.execute("UPDATE af_account_days SET upper_used=?,daily_limit=?,minute_limit=?,"
-                          "header_at=?,last_complete=1,minute_remaining=?,minute_at=?,minute_anchor=? "
+                          "header_at=?,last_complete=?,minute_remaining=?,minute_at=?,minute_anchor=?,capture_anchor=? "
                           "WHERE credential_id=? AND day_utc=?",
-                          (upper,day_limit,minute_limit,date,minute_remaining,date if newer else day["minute_at"],day["admitted"]-day["refunded"],
+                          (upper,day_limit,minute_limit,date,int(coherent),minute_remaining,date if newer else day["minute_at"],day["admitted"]-day["refunded"],(day["admitted"]-day["refunded"] if coherent else day["capture_anchor"]),
                            self.identity,day["day_utc"]))
             else:
                 c.execute("UPDATE af_account_days SET upper_used=max(COALESCE(upper_used,0),?) "
                           "WHERE credential_id=? AND day_utc=?", (upper,self.identity,day["day_utc"]))
         return safe
 
-    def plan(self, permit, subscription):
+    def plan(self, permit, subscription, *, observed_at=None):
         """Only an actual bound status response may contribute its subscription."""
         if not isinstance(subscription, dict):
             return
         active = subscription.get("active")
         end = _iso(subscription.get("end"))
-        if type(active) is not bool:
+        if type(active) is not bool or type(observed_at) not in (int,float) or not math.isfinite(observed_at):
+            return
+        now=float(self.clock())
+        if not math.isfinite(now) or _day(observed_at) != _day(now):
             return
         with self._write() as c:
             row = self._attempt(c, permit)
             if row is None or row["state"] != "HTTP" or row["http_status"] != 200:
                 return
+            if not row["at"]-1 <= observed_at <= now+1:
+                return
+            capacity=c.execute("SELECT header_at,ceiling_guard_at FROM af_account_days WHERE credential_id=? AND day_utc=?",
+                               (self.identity,_day(observed_at))).fetchone()
+            if capacity is not None and observed_at < max(capacity[0] or 0,capacity[1] or 0):
+                return
             if state_row := c.execute("SELECT plan_observed FROM af_account_state WHERE credential_id=?", (self.identity,)).fetchone():
-                if state_row[0] is not None and row["at"] <= state_row[0]:
+                if state_row[0] is not None and observed_at <= state_row[0]:
                     return
             c.execute("UPDATE af_account_state SET plan_active=?,plan_until=?,plan_observed=? WHERE credential_id=?",
-                      (int(active),end,row["at"],self.identity))
+                      (int(active),end,observed_at,self.identity))
 
     def snapshot(self):
         now = float(self.clock())
@@ -366,6 +391,8 @@ class Account:
                     "provider_used_upper":day["upper_used"],"platform_admitted":day["admitted"],
                     "legacy_estimate_carried":day["legacy_carry"],"can_expand":mode=="VERIFIED_NATURAL_CONTRACT" and day["exhausted_at"] is None,
                     "daily_balance_zero_observed":day["exhausted_at"] is not None,
+                    "unknown_capture_limit":min(600,daily),
+                    "unknown_capture_used":max(0,day["admitted"]-day["refunded"]-day["capture_anchor"])+(day["legacy_carry"] if day["upper_used"] is None else 0),
                     "account_external_consumers_complete":False}
 
 
@@ -439,7 +466,10 @@ def observe_status_plan(response, payload):
         return
     body = payload.get("response")
     subscription = body.get("subscription") if isinstance(body,dict) else None
-    try: account.plan(response.account_permit,subscription)
+    observed_at=_date((getattr(response,"account_quota",None) or {}).get("date"))
+    if observed_at is None:
+        return
+    try: account.plan(response.account_permit,subscription,observed_at=observed_at)
     except AccountDeferred: pass
 
 

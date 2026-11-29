@@ -121,7 +121,7 @@ def test_utc_day_changes_without_madrid_reset(account):
 def test_expired_subscription_does_not_keep_pro_capacity(account):
     a,t=account
     p=receipt(a,t[0])
-    a.plan(p,{"active":True,"end":"2026-11-29T12:00:01Z"})
+    a.plan(p,{"active":True,"end":"2026-11-29T12:00:01Z"},observed_at=t[0])
     t[0]+=2
     assert a.snapshot()["daily_cap"]==100
     assert not a.snapshot()["can_expand"]
@@ -247,8 +247,8 @@ def test_stale_plan_does_not_override_newer_status_observation(account):
     old=receipt(a,t[0])
     t[0]+=2
     new=receipt(a,t[0])
-    a.plan(new,{"active":False,"end":"2026-11-29T12:00:01Z"})
-    a.plan(old,{"active":True,"end":"2027-02-01T12:00:00Z"})
+    a.plan(new,{"active":False,"end":"2026-11-29T12:00:01Z"},observed_at=t[0])
+    a.plan(old,{"active":True,"end":"2027-02-01T12:00:00Z"},observed_at=t[0]-2)
     assert a.snapshot()["daily_cap"]==100
 
 def test_429_numeric_downgrade_is_immediate(account):
@@ -384,7 +384,7 @@ def test_prior_utc_request_remains_reserved_in_new_day_receipt(account,settle_be
 
 @pytest.mark.parametrize("fields,expected_day,expected_minute",[
     ({"x-ratelimit-requests-limit":"100"},100,300),
-    ({"X-RateLimit-Limit":"10"},600,10),
+    ({"X-RateLimit-Limit":"10"},7500,10),
     ({"x-ratelimit-requests-limit":"100","X-RateLimit-Limit":"10"},100,10),
 ])
 def test_partial_contract_can_reduce_but_cannot_expand(account,fields,expected_day,expected_minute):
@@ -395,6 +395,7 @@ def test_partial_contract_can_reduce_but_cannot_expand(account,fields,expected_d
     a.finish(p,{"Date":formatdate(t[0],usegmt=True),**fields},200)
     s=a.snapshot()
     assert (s["daily_cap"],s["minute_cap"])==(expected_day,expected_minute)
+    assert s["unknown_capture_limit"]==min(600,expected_day)
     assert s["can_expand"] is False
 
 def test_explicit_partial_daily_zero_is_persistent_and_clears_only_at_utc_day(account):
@@ -487,3 +488,118 @@ def test_deep_cycle_reports_controlled_deferral_and_actual_attempt_count(account
     assert result["ok"] is True
     assert result["metrics"]["external_calls"]==attempted
     assert not result["errors"]
+
+def test_missing_receipt_does_not_confuse_account_usage_with_capture_allowance(account):
+    a,t=account
+    receipt(a,t[0],remaining=5500)
+    t[0]+=2
+    p=a.reserve("live");a.start(p);a.finish(p,None,None)
+    s=a.snapshot()
+    assert s["mode"]=="UNKNOWN_LEGACY_CAPTURE" and not s["can_expand"]
+    assert s["provider_used_upper"]==2001
+    assert s["unknown_capture_limit"]==600 and s["unknown_capture_used"]==1
+    a.reserve("warehouse")
+
+def test_unknown_capture_is_bounded_and_closed_attempts_do_not_poison_next_utc_day(account):
+    a,t=account
+    receipt(a,t[0],remaining=5500)
+    for _ in range(600):
+        t[0]+=2
+        p=a.reserve("live");a.start(p);a.finish(p,None,None)
+    with pytest.raises(guard.AccountDeferred,match="UNKNOWN_CAPTURE_LIMIT"):
+        a.reserve("warehouse")
+    with sqlite3.connect(a.path) as c:
+        assert c.execute("SELECT admitted,refunded,completed,settled FROM af_account_days").fetchone()==(601,0,1,601)
+    t[0]=datetime(2026,11,30,0,0,1,tzinfo=timezone.utc).timestamp()
+    s=a.snapshot()
+    assert s["legacy_estimate_carried"]==0
+    assert s["provider_used_upper"] is None
+    a.reserve("warehouse")
+
+def test_uncertain_transport_finishing_after_utc_cut_is_still_reserved_current_day(account):
+    a,t=account
+    t[0]=datetime(2026,11,29,23,59,59,tzinfo=timezone.utc).timestamp()
+    p=a.reserve("live");a.start(p)
+    t[0]+=2;a.finish(p,None,None)
+    q=a.reserve("warehouse");a.start(q)
+    a.finish(q,headers(t[0],limit=100,remaining=1,minute=10,left=9),200)
+    assert a.snapshot()["provider_used_upper"]>=100
+    with pytest.raises(guard.AccountDeferred):a.reserve("postmatch")
+
+def test_same_day_uncertainty_is_consumed_even_after_later_good_headers(account):
+    a,t=account
+    receipt(a,t[0],remaining=5500)
+    t[0]+=2;p=a.reserve("live");a.start(p);a.finish(p,None,None)
+    t[0]+=2;q=a.reserve("warehouse");a.start(q);a.finish(q,headers(t[0],remaining=5500),200)
+    assert a.snapshot()["provider_used_upper"]>=2002
+    with sqlite3.connect(a.path) as c:
+        assert c.execute("SELECT refunded FROM af_account_days").fetchone()==(0,)
+
+@pytest.mark.parametrize("dated",[True,False])
+def test_old_complete_receipt_cannot_override_newer_partial_restriction(account,dated):
+    a,t=account
+    receipt(a,t[0],remaining=7450)
+    old=a.reserve("live");a.start(old)
+    t[0]+=2
+    low=a.reserve("warehouse");a.start(low)
+    fields={"x-ratelimit-requests-limit":"100","X-RateLimit-Limit":"10"}
+    if dated:fields["Date"]=formatdate(t[0],usegmt=True)
+    a.finish(low,fields,200)
+    a.finish(old,headers(t[0]-1,remaining=7450),200)
+    s=a.snapshot()
+    assert s["daily_cap"]==100 and s["minute_cap"]==10
+    assert not s["can_expand"]
+    t[0]+=2
+    fresh=a.reserve("live");a.start(fresh)
+    a.finish(fresh,headers(t[0],remaining=7400),200)
+    assert a.snapshot()["daily_cap"]==7500 and a.snapshot()["can_expand"]
+
+def test_older_partial_limits_do_not_poison_a_newer_complete_contract(account):
+    a,t=account
+    old=a.reserve("live");a.start(old)
+    t[0]+=2
+    receipt(a,t[0],remaining=7450)
+    a.finish(old,{"Date":formatdate(t[0]-1,usegmt=True),
+        "x-ratelimit-requests-limit":"100","X-RateLimit-Limit":"10"},200)
+    s=a.snapshot()
+    assert s["daily_cap"]==7500 and s["minute_cap"]==300
+    assert s["can_expand"]
+
+def test_natural_zero_usage_counter_does_not_refund_a_physical_attempt(account):
+    a,t=account
+    receipt(a,t[0],limit=100,remaining=100)
+    assert a.snapshot()["provider_used_upper"]>=1
+    with sqlite3.connect(a.path) as c:
+        assert c.execute("SELECT admitted,refunded FROM af_account_days").fetchone()==(1,0)
+
+def test_total_physical_day_ceiling_holds_when_endpoint_counter_is_zero(account):
+    a,t=account
+    for _ in range(100):
+        p=a.reserve("live");a.start(p)
+        a.finish(p,headers(t[0],limit=100,remaining=100),200)
+        t[0]+=2
+    with pytest.raises(guard.AccountDeferred,match="DAILY_CAP"):
+        a.reserve("warehouse")
+    assert a.snapshot()["platform_admitted"]==100
+
+def test_old_status_subscription_cannot_poison_newer_capacity(account):
+    a,t=account
+    old=receipt(a,t[0])
+    t[0]+=2;current=receipt(a,t[0])
+    a.plan(old,{"active":False,"end":"2026-11-29T12:00:01Z"},observed_at=t[0]-2)
+    assert a.snapshot()["daily_cap"]==7500 and a.snapshot()["can_expand"]
+    a.plan(current,{"active":False,"end":"2026-11-29T12:00:01Z"},observed_at=t[0])
+    assert a.snapshot()["daily_cap"]==100 and not a.snapshot()["can_expand"]
+
+@pytest.mark.parametrize("dated",[True,False])
+def test_subscription_observation_uses_bound_status_clock_only(dated):
+    calls=[]
+    class Controller:
+        def plan(self,*args,**kwargs):calls.append(kwargs["observed_at"])
+    class Response:
+        account_controller=Controller()
+        account_permit={}
+        account_status_endpoint=True
+        account_quota={"date":formatdate(1795953600,usegmt=True)} if dated else {}
+    guard.observe_status_plan(Response(),{"response":{"subscription":{"active":True}}})
+    assert calls==([1795953600] if dated else [])

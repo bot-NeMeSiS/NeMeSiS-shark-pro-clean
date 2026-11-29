@@ -21,3 +21,11 @@ attempted request; no reset/refund. New metadata is bounded to512 attempt slots 
 plus daily aggregates. Unknown bootstrap carries local estimates without calling them provider usage.
 External account consumers cannot be reserved for by this code; natural headers observe their usage.
 Approved picks, full accumulators and customer delivery remain separate acceptance gates.
+
+Unknown evidence uses a separate bounded capture allowance; a historical same-UTC account
+ceiling is not compared to the legacy capture budget. Automatic expansion stays disabled.
+Settled uncertain transports remain charged to their applicable day, without being carried
+as active reservations forever. Truly pending transports still cross midnight conservatively.
+Physical attempts are a floor even when provider headers report a lower count. Newer numeric
+restrictions block older full-header upgrades; subscription status requires the bound response
+clock and cannot override newer capacity evidence. Missing status time grants no authority.
