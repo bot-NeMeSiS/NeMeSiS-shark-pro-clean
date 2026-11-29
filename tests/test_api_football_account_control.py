@@ -471,3 +471,19 @@ def test_reservation_time_stays_inside_existing_cron_deadline(account,monkeypatc
         else:
             guard.guarded_urlopen(request,4,caller="live",path=a.path,env={})
             assert seen==[pytest.approx(expected_timeout)]
+
+@pytest.mark.parametrize("attempted,reason,status",[(0,"DAILY_CAP","LOCAL_ACCOUNT_DEFERRED"),(1,"TIME_BUDGET","TIME_BUDGET")])
+def test_deep_cycle_reports_controlled_deferral_and_actual_attempt_count(account,monkeypatch,attempted,reason,status):
+    from engines import api_exploitation_engine as deep
+    a,_=account
+    monkeypatch.setenv("API_FOOTBALL_KEY","owned-test-credential")
+    monkeypatch.setenv("ENABLE_API_FOOTBALL_PROVIDER","1")
+    def deferred(*args,**kwargs):
+        if attempted:raise guard.CronTimeBudget(external_calls=1)
+        raise guard.AccountDeferred(reason)
+    monkeypatch.setattr(deep,"guarded_urlopen",deferred)
+    result=deep.run_api_exploitation_cycle(str(a.path),limit=1,deep_limit=0)
+    assert result["status"]==status
+    assert result["ok"] is True
+    assert result["metrics"]["external_calls"]==attempted
+    assert not result["errors"]

@@ -310,7 +310,7 @@ def _api_football_get(path: str, params: Optional[Mapping[str, Any]] = None, tim
     req = urllib.request.Request(url, headers={"x-apisports-key": key, "User-Agent": "NeMeSiS-SHARK-PRO/1.0"})
     try:
         from engines.cron_request_budget import request_timeout
-        with guarded_urlopen(req, timeout=request_timeout(timeout), caller="warehouse") as resp:
+        with guarded_urlopen(req, timeout=timeout, caller="warehouse") as resp:
             payload = json.loads(resp.read().decode("utf-8", "replace"))
         return {"ok": not bool(payload.get("errors")), "payload": payload, "response": payload.get("response") or [], "errors": payload.get("errors") or []}
     except AccountDeferred as exc:

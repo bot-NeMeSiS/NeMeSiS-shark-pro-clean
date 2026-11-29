@@ -18,6 +18,7 @@ import sqlite3
 import urllib.parse
 import urllib.request
 from engines.api_football_account_control import guarded_urlopen, AccountDeferred
+from engines.cron_request_budget import CronTimeBudget
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Optional
@@ -137,6 +138,8 @@ def _api_get(path: str, params: Optional[Mapping[str, Any]] = None, timeout: int
     except Exception as exc:  # pragma: no cover - network dependent
         from engines.cron_request_budget import CronTimeBudget, exhausted
         if isinstance(exc, CronTimeBudget):
+            if exc.external_calls==0 and not isinstance(exc,AccountDeferred):
+                raise AccountDeferred("TIME_BUDGET") from None
             raise
         is_timeout = isinstance(exc, TimeoutError) or isinstance(getattr(exc, 'reason', None), TimeoutError)
         if is_timeout and deadline_limited and exhausted():
@@ -1959,7 +1962,7 @@ def sync_api_football_match_window(
         """, (_state_key_for_window(), _now_iso(), state["status"], fixtures_count, events_count, stats_count, calls, "; ".join(errors[:4])[:500], _json(state)))
         conn.commit()
         return state
-    except AccountDeferred as exc:
+    except CronTimeBudget as exc:
         exc.external_calls += max(0,int(locals().get("calls",0)))
         raise
     except Exception as exc:
