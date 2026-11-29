@@ -13,6 +13,8 @@ import sqlite3
 import time
 import urllib.parse
 import urllib.request
+from engines.api_football_account_control import guarded_urlopen, AccountDeferred
+from engines.cron_request_budget import CronTimeBudget
 from datetime import datetime, timezone
 from typing import Any, Mapping
 
@@ -229,7 +231,7 @@ def api_sports_safe_request(
     req = urllib.request.Request(url, headers={"x-apisports-key": _provider_key(), "User-Agent": "NeMeSiS-SHARK-PRO/1.0"})
     try:
         from engines.cron_request_budget import request_timeout
-        with urllib.request.urlopen(req, timeout=request_timeout(int(guard["timeout_seconds"]))) as resp:
+        with guarded_urlopen(req, timeout=int(guard["timeout_seconds"]), caller="api_sports") as resp:
             payload = json.loads(resp.read().decode("utf-8", "replace"))
         result = {
             "ok": not bool(payload.get("errors")),
@@ -244,6 +246,11 @@ def api_sports_safe_request(
         }
         _cache_set(key, result, ttl or int(guard["default_ttl_seconds"]))
         return result
+    except AccountDeferred as exc:
+        return {"ok": False, "endpoint": clean_endpoint, "external_calls": 0,
+                "skipped": True, "reason_code": exc.reason_code, "usage_guard": guard}
+    except CronTimeBudget:
+        raise
     except Exception as exc:  # pragma: no cover - network dependent
         return {"ok": False, "endpoint": clean_endpoint, "error": str(exc)[:260], "usage_guard": guard}
 

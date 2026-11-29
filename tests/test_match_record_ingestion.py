@@ -504,33 +504,33 @@ def test_unknown_provider_clock_is_not_filled_with_receipt(db):
 
 @pytest.mark.parametrize('module',[live,deep])
 @pytest.mark.parametrize('body',[{}, {'response':None}, {'response':{}}, {'response':'not an array'}])
-def test_http_success_with_malformed_section_does_not_become_empty_observation(monkeypatch,module,body):
+def test_http_success_with_malformed_section_does_not_become_empty_observation(monkeypatch,module,body, owned_api_transport):
     import io
     import urllib.request
     monkeypatch.setattr(module,'_api_key' if module is live else '_api_football_key',lambda:'synthetic-'+hashlib.sha256(b'not-a-key').hexdigest())
     response=io.BytesIO(json.dumps(body).encode());response.headers={};response.status=200
-    monkeypatch.setattr(urllib.request,'urlopen',lambda *a,**kw:response)
+    monkeypatch.setattr(owned_api_transport, "_open_once",lambda *a,**kw:response)
     result=module._api_get('fixtures/statistics',{'fixture':'123'})
     assert result['ok'] is False
     assert result['errors']['response']=='INVALID_RESPONSE_SHAPE'
 
 
 @pytest.mark.parametrize('module',[live,deep])
-def test_explicit_empty_array_from_provider_is_supported(monkeypatch,module):
+def test_explicit_empty_array_from_provider_is_supported(monkeypatch,module, owned_api_transport):
     import io
     import urllib.request
     monkeypatch.setattr(module,'_api_key' if module is live else '_api_football_key',lambda:'synthetic')
     response=io.BytesIO(b'{"response":[],"errors":[]}');response.headers={};response.status=200
-    monkeypatch.setattr(urllib.request,'urlopen',lambda *a,**kw:response)
+    monkeypatch.setattr(owned_api_transport, "_open_once",lambda *a,**kw:response)
     assert module._api_get('fixtures/statistics',{'fixture':'123'})['ok'] is True
 
 
-def test_account_status_dictionary_shape_is_preserved(monkeypatch):
+def test_account_status_dictionary_shape_is_preserved(monkeypatch, owned_api_transport):
     import io
     import urllib.request
     monkeypatch.setattr(deep,'_api_football_key',lambda:'synthetic')
     response=io.BytesIO(b'{"response":{"subscription":{"plan":"QA"}},"errors":[]}');response.headers={};response.status=200
-    monkeypatch.setattr(urllib.request,'urlopen',lambda *a,**kw:response)
+    monkeypatch.setattr(owned_api_transport, "_open_once",lambda *a,**kw:response)
     result=deep._api_get('status')
     assert result['ok'] and result['response']['subscription']['plan']=='QA'
 

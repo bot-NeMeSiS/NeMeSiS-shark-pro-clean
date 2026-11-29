@@ -18,6 +18,8 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
+from engines.api_football_account_control import guarded_urlopen, AccountDeferred
+from engines.cron_request_budget import CronTimeBudget
 from zoneinfo import ZoneInfo
 
 from engines.postmatch_store import BudgetStopped, StaleLease
@@ -210,7 +212,16 @@ class OfficialSources:
             else MAX_PROVIDER_RESPONSE_BYTES
         )
         opener = urllib.request.build_opener(NoRedirect())
-        with opener.open(request, timeout=timeout) as response:
+        if urllib.parse.urlsplit(request.full_url).hostname == "v3.football.api-sports.io":
+            try:
+                response_context = guarded_urlopen(request, timeout, caller="postmatch")
+            except AccountDeferred as exc:
+                raise BudgetStopped(exc.reason_code) from None
+            except CronTimeBudget:
+                raise BudgetStopped("TICK_BUDGET") from None
+        else:
+            response_context = opener.open(request, timeout=timeout)
+        with response_context as response:
             data = response.read(max_bytes + 1)
             if len(data) > max_bytes:
                 raise SourceError('MALFORMED', diagnostic_stage='RESPONSE_SIZE_LIMIT')

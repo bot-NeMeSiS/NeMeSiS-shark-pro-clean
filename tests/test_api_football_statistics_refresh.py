@@ -383,7 +383,7 @@ def test_individual_transport_is_explicit_and_capped(store, monkeypatch):
 
 
 @pytest.mark.parametrize("alias", ["API_FOOTBALL_KEY", "API_FOOTBALL_API_KEY", "API_SPORTS_KEY", "APISPORTS_KEY"])
-def test_provider_key_aliases_use_same_authenticated_transport(monkeypatch, alias, tmp_path):
+def test_provider_key_aliases_use_same_authenticated_transport(monkeypatch, alias, tmp_path, owned_api_transport):
     for key in ("API_FOOTBALL_KEY", "API_FOOTBALL_API_KEY", "API_SPORTS_KEY", "APISPORTS_KEY"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv(alias, "synthetic-alias-key")
@@ -393,7 +393,7 @@ def test_provider_key_aliases_use_same_authenticated_transport(monkeypatch, alia
         response = io.BytesIO(b'{"response":[],"errors":[]}')
         response.headers = {}
         return response
-    monkeypatch.setattr(urllib.request, "urlopen", fetch)
+    monkeypatch.setattr(owned_api_transport, "_open_once", fetch)
     assert live.api_key_configured() is True and deep._api_football_key() == live._api_key()
     configured = stats.refresh_api_football_statistics_if_due(str(tmp_path / "alias.sqlite"), env={alias: "synthetic-alias-key"})
     assert configured["configured"] is True and configured["enabled"] is True and configured["external_calls"] == 0

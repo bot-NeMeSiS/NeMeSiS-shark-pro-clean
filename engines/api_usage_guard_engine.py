@@ -138,6 +138,10 @@ def api_usage_snapshot(db_path: str, env: Mapping[str, str] | None = None) -> di
         with _read_connection(db_path) as conn:
             if not _table_present(conn, "api_usage_guard"):
                 return result
+            from engines.api_football_account_control import adaptive_allocation
+            allocation=adaptive_allocation(conn,env,now,legacy_shared=budgets["api_football"])
+            budgets["api_football"]=allocation["shared"]
+            result["account_policy_mode"]=allocation["mode"]
             used = {}
             for provider in budgets:
                 used[provider] = _recorded_estimate(conn, provider, today)
@@ -185,6 +189,10 @@ def allow_api_job(db_path: str, provider: str, job_key: str, estimated_calls: in
             # cannot all approve against the same stale remaining budget.
             with conn:
                 conn.execute("BEGIN IMMEDIATE")
+                if provider=="api_football":
+                    from engines.api_football_account_control import adaptive_allocation
+                    allocation=adaptive_allocation(conn,env,now,legacy_shared=budgets[provider])
+                    budgets[provider]=allocation["shared"]
                 used = _recorded_estimate(conn, provider, today)
                 remaining = max(0, budgets[provider] - int(used))
                 allowed = estimated_calls <= remaining
