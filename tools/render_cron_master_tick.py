@@ -665,7 +665,7 @@ def provider_tick(base_url: str, secret: str, prefix: str, endpoint: str) -> dic
             # must never make The Odds API quota or market counters look fresh.
             api_football_statuses = {
                 "OK", "AVAILABLE", "NO_DATA", "NO_DUE_ODDS", "SKIPPED_NO_API_FOOTBALL_FIXTURE", "TIME_BUDGET",
-                "PROVIDER_FAILURE", "PROVIDER_FAILURE_BACKOFF", "PARTIAL", "DAILY_BUDGET", "DISABLED", "NOT_CONFIGURED", "UNKNOWN",
+                "PROVIDER_FAILURE", "PROVIDER_FAILURE_BACKOFF", "PARTIAL", "DAILY_BUDGET", "PACED", "DISABLED", "NOT_CONFIGURED", "UNKNOWN",
             }
             api_football_categories = {
                 "AUTH_OR_ACCESS", "ACCESS_RESTRICTED", "ACCOUNT_SUSPENDED", "RATE_OR_QUOTA",
@@ -680,8 +680,10 @@ def provider_tick(base_url: str, secret: str, prefix: str, endpoint: str) -> dic
             api_status = payload.get("api_football_status")
             result["api_football_status"] = api_status if api_status in api_football_statuses else "UNKNOWN"
             local_scope = payload.get("api_football_budget_scope")
-            if result["api_football_status"] != "DAILY_BUDGET" or local_scope not in {
-                "LOCAL_FEATURE_GUARD", "LOCAL_APPLICATION_GUARD"
+            if (result["api_football_status"], local_scope) not in {
+                ("DAILY_BUDGET", "LOCAL_FEATURE_GUARD"),
+                ("DAILY_BUDGET", "LOCAL_APPLICATION_GUARD"),
+                ("PACED", "LOCAL_FEATURE_PACING"),
             }:
                 local_scope = ""
             result["api_football_budget_scope"] = local_scope

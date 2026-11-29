@@ -3200,8 +3200,10 @@ def _cron_compact_payload(endpoint, result, called_at, finished_at, force=False)
             api_failure_evidence = _provider_stage_evidence(api_football)
             # Keep local guard facts distinct from the provider's quota.
             local_scope = api_football.get("budget_scope")
-            if api_football.get("status") != "DAILY_BUDGET" or local_scope not in {
-                "LOCAL_FEATURE_GUARD", "LOCAL_APPLICATION_GUARD"
+            if (api_football.get("status"), local_scope) not in {
+                ("DAILY_BUDGET", "LOCAL_FEATURE_GUARD"),
+                ("DAILY_BUDGET", "LOCAL_APPLICATION_GUARD"),
+                ("PACED", "LOCAL_FEATURE_PACING"),
             }:
                 local_scope = ""
             compact["api_football_budget_scope"] = local_scope
@@ -3216,7 +3218,7 @@ def _cron_compact_payload(endpoint, result, called_at, finished_at, force=False)
             compact.update({
                 "api_football_status": api_football.get("status") if api_football.get("status") in {
                     "OK", "AVAILABLE", "NO_DATA", "NO_DUE_ODDS", "SKIPPED_NO_API_FOOTBALL_FIXTURE", "TIME_BUDGET",
-                    "PROVIDER_FAILURE", "PROVIDER_FAILURE_BACKOFF", "PARTIAL", "DAILY_BUDGET", "DISABLED", "NOT_CONFIGURED",
+                    "PROVIDER_FAILURE", "PROVIDER_FAILURE_BACKOFF", "PARTIAL", "DAILY_BUDGET", "PACED", "DISABLED", "NOT_CONFIGURED",
                 } else "UNKNOWN",
                 "api_football_observation_scope": api_failure_evidence["observation_scope"],
                 "api_football_provider_observed_at": api_failure_evidence["provider_observed_at"],
