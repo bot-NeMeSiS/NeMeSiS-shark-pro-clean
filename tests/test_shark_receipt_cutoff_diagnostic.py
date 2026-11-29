@@ -110,6 +110,7 @@ def test_distinct_revisions_same_instant_are_unknown(owned):
 @pytest.mark.parametrize("field,value", [
     ("payload_z", b"corrupt"),
     ("context_json", "{}"),
+    ("context_json", b"{}"),
     ("fixture_id", "9"),
     ("provider", "another_provider"),
     ("received_at", "2026-01-02T13:00:00+00:00"),

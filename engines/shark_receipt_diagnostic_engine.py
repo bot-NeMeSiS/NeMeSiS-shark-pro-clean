@@ -153,6 +153,8 @@ def evaluate_receipt_cutoff(db_path, *, cutoff, forecast_match_id=None,
             # Stream-check every envelope, including later receipts: moving a
             # corrupt header beyond the cutoff must not resurrect an older row.
             # CASE in SQL bounds a tampered oversized BLOB before Python gets it.
+            if type(record["context_json"]) is not str:
+                return {**out, "reason": "ARCHIVE_INTEGRITY_UNVERIFIED"}
             try:
                 decode_observation(record)
             except (ArchivePayloadError, ValueError, TypeError, KeyError, OverflowError, RecursionError):
