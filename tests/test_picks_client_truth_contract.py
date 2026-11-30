@@ -310,7 +310,14 @@ def test_picks_page_hides_locked_selection_details_and_shows_safe_watchlist(clie
     assert "Sin cuota observada" in html
     assert "PREMIUM-LOCKED-OUTCOME" not in html
     assert 'href="/membresias"' in html
-    assert "/oportunidades" in html
+    start = html.index('<section class="ns-video-empty-dashboard ns-video-picks-empty"')
+    nav = html.index('<nav class="v933-quick-actions ns-video-empty-actions"', start)
+    branch = html[start:html.index("</nav>", nav) + len("</nav>")]
+    assert 'href="/calendario"' in branch
+    assert 'href="/resultados"' in branch
+    assert 'href="/oportunidades"' not in branch
+    assert 'href="/membresias"' not in branch
+    assert 'href="/shark"' not in branch
 
 
 def test_picks_readiness_does_not_count_an_incomplete_stored_pick(client, app_module, monkeypatch):
