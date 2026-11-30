@@ -21,6 +21,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from engines import api_usage_guard_engine as usage_guard
+from engines.api_football_allocation_receipt import claim_allocation_receipt, sanitize_allocation_receipt
 from engines.api_football_live_tracker_engine import (
     _api_get,
     _provider_failure_labels,
@@ -340,7 +341,10 @@ def _pacing_admission(now, budget, used):
     return available, released, next_due
 
 
-def _claim(conn, candidates, cfg, env, now):
+def _claim(conn, candidates, cfg, env, now, *, allocation_evidence=None):
+    if isinstance(allocation_evidence, dict):
+        allocation_evidence.clear()
+        allocation_evidence.update(sanitize_allocation_receipt(None))
     conn.execute("BEGIN IMMEDIATE")
     global_row = conn.execute(f"SELECT * FROM {STATE_TABLE} WHERE fixture_id='*'").fetchone()
     global_due = _parse_stamp(global_row["next_due_at"]) if global_row else None
@@ -379,6 +383,9 @@ def _claim(conn, candidates, cfg, env, now):
         feature_used = stored_estimate
     from engines.api_football_account_control import adaptive_allocation, VERIFIED_CAPACITY
     allocation = adaptive_allocation(conn,env,now,legacy_feature=cfg["daily_budget"])
+    if isinstance(allocation_evidence, dict):
+        allocation_evidence.clear()
+        allocation_evidence.update(claim_allocation_receipt(allocation, now))
     cfg = {**cfg,"daily_budget":allocation["feature"]}
     feature_remaining = max(0, cfg["daily_budget"] - feature_used)
     madrid_day = now.astimezone(MADRID).date().isoformat()
@@ -503,7 +510,7 @@ def refresh_api_football_odds_if_due(db_path, *, limit=None, env=None, transport
     env = os.environ if env is None else env
     cfg = _settings(env, limit)
     configured, enabled = _configured(env), _enabled(env)
-    result = {"ok": True, "status": "NO_DUE_ODDS", "configured": configured, "enabled": enabled,
+    result = {"ok": True, "status": "NO_DUE_ODDS", "account_allocation": sanitize_allocation_receipt(None), "configured": configured, "enabled": enabled,
               "skipped": True, "external_calls": 0, "processed": 0, "fixtures_count": 0,
               "snapshots_inserted": 0, "eligible_count": 0, "due_count": 0,
               "provider_http": None, "provider_http_statuses": [],
@@ -530,7 +537,7 @@ def refresh_api_football_odds_if_due(db_path, *, limit=None, env=None, transport
             result["eligible_count"] = len(candidates)
             if not candidates:
                 return {**result, "status": "SKIPPED_NO_API_FOOTBALL_FIXTURE"}
-            selected, reservation, blocked, due_count, reserved, feature_day = _claim(conn, candidates, cfg, env, now)
+            selected, reservation, blocked, due_count, reserved, feature_day = _claim(conn, candidates, cfg, env, now, allocation_evidence=result["account_allocation"])
             result["due_count"] = due_count
             if blocked:
                 failure = str(blocked.get("failure_category") or "")

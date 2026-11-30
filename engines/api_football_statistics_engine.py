@@ -18,6 +18,7 @@ import sqlite3
 import uuid
 
 from engines import api_usage_guard_engine as usage_guard
+from engines.api_football_allocation_receipt import claim_allocation_receipt, sanitize_allocation_receipt
 from engines.api_football_live_tracker_engine import (
     _api_get,
     _provider_failure_labels,
@@ -254,8 +255,11 @@ def _renewal_supersedes(state, renewal, now):
             and attempted <= observed < renewal["checked_at"] <= now < due)
 
 
-def _claim(conn, candidates, cfg, env, now, renewal=None):
+def _claim(conn, candidates, cfg, env, now, renewal=None, *, allocation_evidence=None):
     """Claim due fixtures and reserve the shared ledger in one short transaction."""
+    if isinstance(allocation_evidence, dict):
+        allocation_evidence.clear()
+        allocation_evidence.update(sanitize_allocation_receipt(None))
     conn.execute("BEGIN IMMEDIATE")
     if renewal and conn.execute(
             "SELECT 1 FROM api_usage_guard WHERE provider=? AND job_key=? LIMIT 1",
@@ -301,6 +305,9 @@ def _claim(conn, candidates, cfg, env, now, renewal=None):
     )
     from engines.api_football_account_control import adaptive_allocation
     allocation = adaptive_allocation(conn,env,now,legacy_shared=budget)
+    if isinstance(allocation_evidence, dict):
+        allocation_evidence.clear()
+        allocation_evidence.update(claim_allocation_receipt(allocation, now))
     budget = allocation["shared"]
     used = usage_guard._recorded_estimate(conn, PROVIDER, today)
     remaining = max(0, budget - used)
@@ -468,7 +475,7 @@ def refresh_api_football_statistics_if_due(db_path, *, limit=None, env=None, ren
         "API_FOOTBALL_KEY", "API_FOOTBALL_API_KEY", "API_SPORTS_KEY", "APISPORTS_KEY"))
     enabled = configured and all(_flag(env, name) for name in (
         "ENABLE_API_FOOTBALL_PROVIDER", "ENABLE_API_FOOTBALL_STATISTICS_SYNC", "ENABLE_API_SPORTS_NETWORK_CALLS"))
-    result = {"ok": True, "status": "NO_DUE_STATISTICS", "configured": configured, "enabled": enabled,
+    result = {"ok": True, "status": "NO_DUE_STATISTICS", "account_allocation": sanitize_allocation_receipt(None), "configured": configured, "enabled": enabled,
               "transport": cfg["transport"], "external_calls": 0, "selected_fixture_ids": [],
               "fixtures_count": 0, "refreshed_fixtures": 0, "stats_inserted": 0,
               "no_data_count": 0, "failed_count": 0, "eligible_count": 0, "due_count": 0,
@@ -521,7 +528,7 @@ def refresh_api_football_statistics_if_due(db_path, *, limit=None, env=None, ren
             if not renewal:
                 with conn:
                     _ensure_schema(conn)
-            selected, reservation, blocked, due_count = _claim(conn, candidates, cfg, env, _now(), renewal=renewal)
+            selected, reservation, blocked, due_count = _claim(conn, candidates, cfg, env, _now(), renewal=renewal, allocation_evidence=result["account_allocation"])
             result["due_count"] = due_count
             if blocked:
                 return _blocked_refresh_result(result, blocked)
