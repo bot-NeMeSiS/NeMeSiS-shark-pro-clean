@@ -8918,22 +8918,10 @@ def _prediction_membership_sql(alias, user_membership):
 def normalize_pick_row(pick):
     pick = dict(pick or {})
     recorded_values = recorded_analysis_values(pick)
-    from engines.editorial_quote_publication import presentation as editorial_presentation, SOURCE as editorial_source
+    from engines.editorial_quote_publication import client_record as editorial_client_record, SOURCE as editorial_source
     editorial = pick.get("source") == editorial_source
     if editorial:
-        evidence = editorial_presentation(pick)
-        pick.update(evidence)
-        # Keep staff custody identifiers out of normalized client payloads.
-        try:
-            raw_editorial = json.loads(pick.get("raw_json") or "{}")
-        except (ValueError, TypeError, RecursionError):
-            raw_editorial = {}
-        if isinstance(raw_editorial, dict):
-            raw_editorial.pop("reviewer_id", None)
-            pick["raw_json"] = json.dumps(raw_editorial, ensure_ascii=False)
-        if not evidence:
-            pick.update(status="draft", odds_updated_at="unverified")
-        pick.update(confidence=None, stake_units=None, stake_euros_example=None, risk_level=None)
+        pick = editorial_client_record(pick)
     raw_market = pick.get("market") or pick.get("pick_type")
     pick["market_is_fallback"] = not bool(str(raw_market or "").strip())
     pick["odds"] = as_float(pick.get("odds"), 0.0)
@@ -19435,7 +19423,8 @@ def _v931_prepare_complete_match(match, essentials):
 
 
 def _v931_prepare_pick(pick, matches_by_id):
-    item = dict(pick or {})
+    from engines.editorial_quote_publication import client_record as editorial_client_record
+    item = editorial_client_record(pick)
     linked = matches_by_id.get(str(item.get("match_id") or "")) or {}
     for key in (
         "match_date", "kickoff_time", "match_time", "kickoff_iso", "competition_name",
