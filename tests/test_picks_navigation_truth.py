@@ -271,14 +271,14 @@ def test_membership_locked_empty_state_uses_canonical_reason(featured_probe,plan
     assert response.status_code==200
     assert 'data-pick-readiness="membership_locked"' in body
     empty=membership_empty_dashboard(body)
-    assert "Pronósticos no disponibles en tu plan" in empty
-    assert "Hay pronósticos vigentes reservados a otra membresía." in empty
+    assert "Acceso a pronósticos restringido" in empty
+    assert "Puedes seguir el calendario y los resultados deportivos disponibles." in empty
     assert "No hay pronósticos SHARK aprobados" not in empty
     actions=MembershipActionLinks();actions.feed(empty)
-    assert actions.links==[("/membresias","Ver membresías")]
+    assert actions.links==[("/calendario","Ver calendario")]
     board=body.partition('data-v933-template="picks"')[2].partition("</main>")[0]
     links=MembershipActionLinks();links.feed(board)
-    assert links.links.count(("/membresias","Ver membresías"))==1
+    assert links.links.count(("/membresias","Ver membresías"))==0
     assert p["published_canary"] not in body and p["draft_canary"] not in body
     assert not ids(body)
     assert "+18" in body
@@ -292,7 +292,7 @@ def test_membership_ordinary_empty_remains_a_data_readiness_state(featured_probe
     assert response.status_code==200 and not ids(body)
     empty=membership_empty_dashboard(body)
     assert "No hay pronósticos SHARK aprobados" in empty
-    assert "Pronósticos no disponibles en tu plan" not in empty
+    assert "Acceso a pronósticos restringido" not in empty
     links=MembershipActionLinks();links.feed(empty)
     assert links.links==[("/oportunidades","Ver lectura del mercado")]
     assert p["published_canary"] not in body and p["draft_canary"] not in body
@@ -316,7 +316,7 @@ def test_membership_active_pick_has_priority_over_a_locked_pick(featured_probe,m
     assert seen[-1]["active_count"]==1 and seen[-1]["locked_count"]==1
     assert seen[-1]["state"]=="available"
     assert p["published_canary"] in body and private not in body and p["draft_canary"] not in body
-    assert "Pronósticos no disponibles en tu plan" not in body
+    assert "Acceso a pronósticos restringido" not in body
     assert "ns-video-picks-empty" not in body
 
 
@@ -388,7 +388,7 @@ def test_membership_editorial_values_and_existing_quality_gates(featured_probe,c
         assert "Casa editorial QA" in body and "API-Football" in body
         assert "Revisión editorial" in body and ('datetime="'+stamp+'"') in body
         assert re.search(r'data-v934-odds[^>]*>\s*1[.,]8',body)
-        assert "Pronósticos no disponibles en tu plan" not in body
+        assert "Acceso a pronósticos restringido" not in body
     else:
         assert not ids(body)
         assert "SIMULATED_QA_EDITORIAL_REASON_DOCUMENTED" not in body
@@ -430,7 +430,7 @@ def test_membership_empty_actual_page_layout_and_keyboard_without_js(featured_pr
             blocked.append((route.request.method,u.netloc,u.path));route.abort();return
         if u.path=="/picks":
             route.fulfill(status=200,content_type="text/html; charset=utf-8",body=html);return
-        if u.path in ("/membresias","/oportunidades"):
+        if u.path in ("/membresias","/oportunidades","/calendario"):
             result,text=get_page(p,client,u.path)
             assert result.status_code==200
             route.fulfill(status=200,content_type="text/html; charset=utf-8",body=navigation_html(text));return
@@ -444,13 +444,13 @@ def test_membership_empty_actual_page_layout_and_keyboard_without_js(featured_pr
     try:
         page.goto(ORIGIN+"/picks",wait_until="networkidle")
         section=page.locator(".ns-video-picks-empty")
-        title="Pronósticos no disponibles en tu plan" if mode=="membership_locked" else "No hay pronósticos SHARK aprobados"
-        label="Ver membresías" if mode=="membership_locked" else "Ver lectura del mercado"
-        target="/membresias" if mode=="membership_locked" else "/oportunidades"
+        title="Acceso a pronósticos restringido" if mode=="membership_locked" else "No hay pronósticos SHARK aprobados"
+        label="Ver calendario" if mode=="membership_locked" else "Ver lectura del mercado"
+        target="/calendario" if mode=="membership_locked" else "/oportunidades"
         assert section.get_by_text(title,exact=True).is_visible()
         link=section.get_by_role("link",name=label,exact=True)
         assert link.is_visible() and link.get_attribute("href")==target
-        assert page.locator(".v933-picks-board").get_by_role("link",name="Ver membresías",exact=True).count()==(1 if mode=="membership_locked" else 0)
+        assert page.locator(".v933-picks-board").get_by_role("link",name="Ver membresías",exact=True).count()==0
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         assert page.evaluate("matchMedia('(prefers-reduced-motion: reduce)').matches")
         if width in (320,1440):
@@ -482,3 +482,76 @@ def test_membership_editorial_invalid_evidence_cannot_borrow_current_match(featu
     assert "SIMULATED_QA_EDITORIAL_REASON_DOCUMENTED" not in body
     assert "OWNED_PRIVATE_STAFF" not in body
     assert "No hay pronósticos SHARK aprobados" in membership_empty_dashboard(body)
+
+
+@pytest.mark.parametrize("plan,record",[
+    ("ANONYMOUS","absent"),("FREE","absent"),("FREE","age_false"),
+])
+def test_restricted_empty_has_no_betting_upsell_without_admitted_signal(featured_probe,plan,record):
+    p=featured_probe;a=p["a"]
+    a.ensure_legal_compliance_schema()
+    ident=p["users"][plan][0] if plan!="ANONYMOUS" else None
+    with sqlite3.connect(p["path"]) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM user_legal_acceptances WHERE user_id=?",(ident,)).fetchone()[0]==0
+        if record=="age_false":
+            conn.execute("INSERT INTO user_legal_acceptances(id,user_id,context,plan,legal_version,accepted_age) VALUES(?,?,?,?,?,?)",
+                         ("owned-age-"+p["published_pick"],ident,"stripe_checkout","PRO",a.LEGAL_COMPLIANCE_VERSION,0))
+    # Real eligible record and real stored-role control; no claim of age verification.
+    authorized,allowed=get_page(p,_client(p,"ELITE"))
+    assert authorized.status_code==200 and ids(allowed)==[p["published_pick"]]
+    client=_client(p,plan)
+    response,body=get_page(p,client)
+    assert response.status_code==200
+    assert 'data-pick-readiness="membership_locked"' in body
+    assert not ids(body) and p["published_canary"] not in body and p["draft_canary"] not in body
+    # The destination is genuinely mixed, not an assumed marketing classification.
+    destination,membership=get_page(p,client,"/membresias")
+    assert destination.status_code==200
+    assert "Pronósticos PRO cuando estén publicados" in membership
+    assert "Pronósticos y combinadas ELITE" in membership
+    empty=membership_empty_dashboard(body)
+    actions=MembershipActionLinks();actions.feed(empty)
+    assert actions.links==[("/calendario","Ver calendario")]
+    assert "Acceso a pronósticos restringido" in empty
+    assert "opciones de membresía" not in empty
+    assert "/membresias" not in empty
+    branch_links=MembershipActionLinks();branch_links.feed(membership_restricted_branch(body))
+    assert set(href for href,_ in branch_links.links)=={"/calendario","/resultados"}
+    # Informational sports remain reachable; neither plan nor acceptance is age.
+    calendar,_=get_page(p,client,"/calendario")
+    assert calendar.status_code==200
+
+
+def test_recorded_complete_checkout_declaration_does_not_grant_promotion_authority(featured_probe):
+    p=featured_probe;a=p["a"];ident,email=p["users"]["PRO"]
+    client=_client(p,"PRO")
+    acceptance={"plan":"PRO","legal_version":a.LEGAL_COMPLIANCE_VERSION,
+                "accepted_age":True,"accepted_terms":True,"accepted_privacy":True,
+                "accepted_no_guarantee":True,"accepted_not_betting_operator":True}
+    result=a.record_legal_checkout_acceptance({"id":ident,"email":email},acceptance)
+    assert result["ok"] is True and a.legal_acceptance_complete(acceptance)
+    with sqlite3.connect(p["path"]) as conn:
+        assert conn.execute("SELECT accepted_age FROM user_legal_acceptances WHERE user_id=?",(ident,)).fetchone()==(1,)
+    response,body=get_page(p,client)
+    assert response.status_code==200 and not ids(body)
+    assert p["published_canary"] not in body and p["draft_canary"] not in body
+    actions=MembershipActionLinks();actions.feed(membership_empty_dashboard(body))
+    assert actions.links==[("/calendario","Ver calendario")]
+
+
+def membership_restricted_branch(body):
+    start=body.index('<section class="ns-video-empty-dashboard ns-video-picks-empty"')
+    nav=body.index('<nav class="v933-quick-actions ns-video-empty-actions"',start)
+    return body[start:body.index("</nav>",nav)+len("</nav>")]
+
+
+def test_restricted_branch_continuations_stay_sports_only(featured_probe):
+    p=featured_probe;client=_client(p,"FREE")
+    response,body=get_page(p,client)
+    assert response.status_code==200 and not ids(body)
+    branch=membership_restricted_branch(body)
+    links=MembershipActionLinks();links.feed(branch)
+    assert set(href for href,_ in links.links)=={"/calendario","/resultados"}
+    assert "/membresias" not in branch and "/oportunidades" not in branch and "/shark" not in branch
+    results,text=get_page(p,client,"/resultados")
+    assert results.status_code==200 and p["published_canary"] not in text and p["draft_canary"] not in text
