@@ -3490,17 +3490,31 @@ def is_fake_match(match):
     return is_fake_team_name(match.get("home_team")) or is_fake_team_name(match.get("away_team"))
 
 
+def _startup_cleanup_thread_time():
+    # Unsupported/failed thread clocks are unknown, never process CPU or zero.
+    try:
+        value = time.thread_time()
+        return value if type(value) in (int, float) and math.isfinite(value) and value >= 0 else None
+    except Exception:
+        return None
+
+
 def _log_startup_cleanup_read_receipt(*, execute_elapsed, fetch_elapsed, rows_read,
-                                    fetch_calls, complete, failure_phase, sqlite_errorcode):
+                                    fetch_calls, complete, failure_phase, sqlite_errorcode,
+                                    execute_thread_cpu_elapsed, fetch_thread_cpu_elapsed):
     # Numeric read phases only: no SQL, paths, fixture values or exception text.
     if not has_request_context() or request.path != "/api/automation/sports/sync":
         return
     try:
         print(json.dumps({
             "event": "startup_cleanup_read_receipt",
-            "contract": "STARTUP_CLEANUP_READ_PHASES_V1",
+            "contract": "STARTUP_CLEANUP_READ_PHASES_V2",
             "execute_ms": max(0, round(execute_elapsed * 1000)),
             "fetch_ms": max(0, round(fetch_elapsed * 1000)),
+            "execute_thread_cpu_ms": None if execute_thread_cpu_elapsed is None else max(0, round(execute_thread_cpu_elapsed * 1000)),
+            "fetch_thread_cpu_ms": None if fetch_thread_cpu_elapsed is None else max(0, round(fetch_thread_cpu_elapsed * 1000)),
+            "thread_cpu_clock": "time.thread_time",
+            "thread_cpu_status": "AVAILABLE" if execute_thread_cpu_elapsed is not None and fetch_thread_cpu_elapsed is not None else "UNKNOWN",
             "rows_read": rows_read,
             "fetch_calls": fetch_calls,
             "complete": complete,
@@ -3518,12 +3532,15 @@ def cleanup_fake_matches(cur):
     normalize = lru_cache(maxsize=4096)(normalized_label)
     delete_ids = []
     execute_elapsed = fetch_elapsed = predicate_elapsed = 0.0
+    measure_thread_cpu = has_request_context() and request.path == "/api/automation/sports/sync"
+    execute_thread_cpu_elapsed = fetch_thread_cpu_elapsed = 0.0 if measure_thread_cpu else None
     rows_read = fetch_calls = 0
     complete = False
     phase = "execute"
     sqlite_errorcode = None
     try:
         read_started = time.monotonic()
+        cpu_started = _startup_cleanup_thread_time() if measure_thread_cpu else None
         try:
             cur.execute("SELECT id, home_team, away_team, source FROM matches")
         except sqlite3.OperationalError as exc:
@@ -3531,10 +3548,16 @@ def cleanup_fake_matches(cur):
             return 0
         finally:
             execute_elapsed += time.monotonic() - read_started
+            cpu_finished = _startup_cleanup_thread_time() if measure_thread_cpu else None
+            execute_thread_cpu_elapsed = (
+                cpu_finished - cpu_started
+                if cpu_started is not None and cpu_finished is not None and cpu_finished >= cpu_started else None
+            )
         while True:
             phase = "fetch"
             fetch_calls += 1
             read_started = time.monotonic()
+            cpu_started = _startup_cleanup_thread_time() if measure_thread_cpu else None
             try:
                 batch = cur.fetchmany(256)
             except sqlite3.OperationalError as exc:
@@ -3542,6 +3565,12 @@ def cleanup_fake_matches(cur):
                 return 0
             finally:
                 fetch_elapsed += time.monotonic() - read_started
+                cpu_finished = _startup_cleanup_thread_time() if measure_thread_cpu else None
+                if (fetch_thread_cpu_elapsed is not None and cpu_started is not None
+                        and cpu_finished is not None and cpu_finished >= cpu_started):
+                    fetch_thread_cpu_elapsed += cpu_finished - cpu_started
+                else:
+                    fetch_thread_cpu_elapsed = None
             if not batch:
                 complete = True
                 phase = None
@@ -3569,6 +3598,8 @@ def cleanup_fake_matches(cur):
             execute_elapsed=execute_elapsed, fetch_elapsed=fetch_elapsed,
             rows_read=rows_read, fetch_calls=fetch_calls, complete=complete,
             failure_phase=phase, sqlite_errorcode=sqlite_errorcode,
+            execute_thread_cpu_elapsed=execute_thread_cpu_elapsed,
+            fetch_thread_cpu_elapsed=fetch_thread_cpu_elapsed,
         )
     if delete_ids:
         conn = cur.connection
