@@ -37,6 +37,8 @@ def owned(tmp_path):
     c.execute("CREATE TABLE matches(id,home_team,away_team,source)")
     c.execute("CREATE TABLE caller_work(v)")
     c.executemany("INSERT INTO matches VALUES(?,?,?,?)",[(i,"Local","Visitante","source") for i in range(5000)])
+    c.execute("ALTER TABLE matches ADD COLUMN raw_json BLOB")
+    c.execute("UPDATE matches SET raw_json=zeroblob(2048)")
     c.execute("INSERT INTO caller_work VALUES(1)");c.commit()
     return path,c
 
@@ -64,7 +66,7 @@ def test_address_limit_failure_keeps_original_data_and_no_partial_index(tmp_path
     path,c=owned(tmp_path)
     c.execute("DELETE FROM matches")
     value="q"*(8*1024*1024)
-    c.executemany("INSERT INTO matches VALUES(?,?,?,?)",[(i,value,"Visitante","source") for i in range(8)])
+    c.executemany("INSERT INTO matches(id,home_team,away_team,source) VALUES(?,?,?,?)",[(i,value,"Visitante","source") for i in range(8)])
     c.commit()
     result=run_owned(path,caller=c,**FACTS)
     assert result["status"] in {"FALLBACK","CHILD_FAILED","DEADLINE"}
