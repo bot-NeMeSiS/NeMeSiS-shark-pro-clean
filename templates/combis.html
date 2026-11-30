@@ -2,6 +2,19 @@
 {% from 'components/v933_ui.html' import page_header, empty_state %}
 {% from 'components/combi_draft_review.html' import draft_review %}
 {% from 'components/combi_match_catalogue.html' import match_catalogue %}
+{% macro quote_clock_label(leg) -%}
+  {%- if not leg.observed_at -%}
+    Hora no disponible
+  {%- else -%}
+    {%- if leg.quote_clock_scope == 'PROVIDER_QUOTE_TIME' -%}
+      Hora de cuota confirmada por proveedor:
+    {%- elif leg.quote_clock_scope == 'RECEIPT_ONLY' -%}
+      Hora de recepción; hora de cuota no confirmada:
+    {%- else -%}
+      Hora registrada; origen no confirmado:
+    {%- endif %} <time datetime="{{ leg.observed_at }}">{{ leg.observed_at|madrid_datetime_label }}</time>
+  {%- endif -%}
+{%- endmacro %}
 {% block content %}
 <link rel="stylesheet" href="{{ url_for('static', filename='combinadas.css') }}?v=market-reading-1-surfaces-1">
 <script src="{{ url_for('static', filename='combinadas.js') }}?v=core-constructor-2" defer></script>
@@ -26,7 +39,7 @@
 <p>{{ preview.legs|length }} selecciones · {{ preview.bookmaker }}</p>
 <dl class="ns-combi-kpis"><div><dt>Producto de cuotas orientativo</dt><dd>{{ preview.total_odds }}</dd></div><div><dt>Importe simulado</dt><dd>{{ preview.stake }} €</dd></div><div><dt>Retorno condicional ilustrado</dt><dd>{{ preview.potential_return }} €</dd></div></dl>
 <p>No es una oferta conjunta confirmada por la casa. La probabilidad conjunta no está calculada.</p>
-<ol>{% for leg in preview.legs %}<li><a href="{{ leg.match_url }}">{{ leg.match }}</a> · {{ leg.selection_label }} · {{ leg.odds }}<br><small>Hora de la cuota: {{ leg.observed_at|madrid_datetime_label }} · {{ leg.odds_source }}</small>{% if leg.market_implied_probability_pct is defined and leg.market_implied_probability_pct is not none %}<p>Referencia implícita de mercado para esta selección: {{ '%.1f'|format(leg.market_implied_probability_pct) }}%. No es una probabilidad calibrada por SHARK.</p>{% endif %}{% if leg.selection_origin == 'editorial_pick' and leg.editorial_reason %}<p><strong>Motivo del pronóstico publicado:</strong> {{ leg.editorial_reason }}</p>{% endif %}{% if leg.selection_origin == 'editorial_pick' and leg.risk_note %}<p class="ns-combi-warning"><strong>Aviso asociado:</strong> {{ leg.risk_note }}</p>{% endif %}{% if leg.id == preview.fragile_leg %}<p>Selección de cuota más alta. {{ preview.fragile_explanation }}</p>{% endif %}<a href="{{ leg.advice_url }}">Revisar evidencia con SHARK</a></li>{% endfor %}</ol>
+<ol>{% for leg in preview.legs %}<li><a href="{{ leg.match_url }}">{{ leg.match }}</a> · {{ leg.selection_label }} · {{ leg.odds }}<br><small>{{ quote_clock_label(leg) }} · {{ leg.odds_source }}</small>{% if leg.market_implied_probability_pct is defined and leg.market_implied_probability_pct is not none %}<p>Referencia implícita de mercado para esta selección: {{ '%.1f'|format(leg.market_implied_probability_pct) }}%. No es una probabilidad calibrada por SHARK.</p>{% endif %}{% if leg.selection_origin == 'editorial_pick' and leg.editorial_reason %}<p><strong>Motivo del pronóstico publicado:</strong> {{ leg.editorial_reason }}</p>{% endif %}{% if leg.selection_origin == 'editorial_pick' and leg.risk_note %}<p class="ns-combi-warning"><strong>Aviso asociado:</strong> {{ leg.risk_note }}</p>{% endif %}{% if leg.id == preview.fragile_leg %}<p>Selección de cuota más alta. {{ preview.fragile_explanation }}</p>{% endif %}<a href="{{ leg.advice_url }}">Revisar evidencia con SHARK</a></li>{% endfor %}</ol>
 {% for warning in preview.warnings %}<p class="ns-combi-warning">{{ warning }}</p>{% endfor %}
 <details><summary>Copiar borrador</summary><label for="combi-copy">Texto para revisar fuera de NeMeSiS</label><textarea id="combi-copy" rows="7" readonly>{{ preview.copy_text }}</textarea><button type="button" data-action="copy-combi" data-copy-combi hidden>Copiar texto</button><p data-copy-status role="status"></p></details>
 <form method="post" action="/combinadas" data-combi-form>
@@ -44,7 +57,7 @@
 {% if form_state.market_retained %}<section class="ns-market-retained" aria-label="Selecciones conservadas"><h3>Tu selección en otros resultados</h3>{% for leg in form_state.market_retained %}<label class="ns-combi-option"><input type="checkbox" name="pick_ids" value="{{ leg.id }}" checked><span>{{ leg.match }} · {{ leg.selection_label }} · {{ leg.odds }} · {{ leg.bookmaker }}</span></label>{% endfor %}</section>{% endif %}
 <section class="ns-editorial-options"><h3>También puedes elegir pronósticos publicados ({{ center.candidates|length }})</h3><fieldset><legend>Selecciona pronósticos publicados</legend>
 {% if form_state.unavailable %}<p class="ns-combi-warning" role="status">Algunas selecciones elegidas ya no son utilizables en esta lectura. Se conservan marcadas para que puedas retirarlas tú; no se reemplazan automáticamente.</p>{% for pid in form_state.unavailable %}<label class="ns-combi-option"><input type="checkbox" name="pick_ids" value="{{ pid }}" checked><span>Selección no disponible: desmárcala para retirarla de la revisión.</span></label>{% endfor %}{% endif %}
-{% for leg in center.candidates %}{% if loop.index == 7 %}<details{% if form_state.expand_more %} open{% endif %}><summary>Más selecciones disponibles ({{ center.candidates|length - 6 }})</summary>{% endif %}<label class="ns-combi-option"><input type="checkbox" name="pick_ids" value="{{ leg.id }}"{% if leg.id in form_state.selected %} checked{% endif %}><span><strong>{{ leg.match }}</strong><span>{{ leg.selection_label }} · {{ leg.odds }} · {{ leg.bookmaker }}</span><small>{{ leg.kickoff|madrid_datetime_label }} · {{ leg.competition }}</small><small>Hora de la cuota {{ leg.observed_at|madrid_datetime_label }} · {{ leg.odds_source }}</small></span></label>{% if loop.last and loop.index > 6 %}</details>{% endif %}{% else %}<p>No hay selecciones que cumplan todas las condiciones en esta lectura. Puedes consultar los motivos más abajo.</p>{% endfor %}
+{% for leg in center.candidates %}{% if loop.index == 7 %}<details{% if form_state.expand_more %} open{% endif %}><summary>Más selecciones disponibles ({{ center.candidates|length - 6 }})</summary>{% endif %}<label class="ns-combi-option"><input type="checkbox" name="pick_ids" value="{{ leg.id }}"{% if leg.id in form_state.selected %} checked{% endif %}><span><strong>{{ leg.match }}</strong><span>{{ leg.selection_label }} · {{ leg.odds }} · {{ leg.bookmaker }}</span><small>{{ leg.kickoff|madrid_datetime_label }} · {{ leg.competition }}</small><small>{{ quote_clock_label(leg) }} · {{ leg.odds_source }}</small></span></label>{% if loop.last and loop.index > 6 %}</details>{% endif %}{% else %}<p>No hay selecciones que cumplan todas las condiciones en esta lectura. Puedes consultar los motivos más abajo.</p>{% endfor %}
 </fieldset></section><div class="ns-market-review-bar"><p data-selection-count role="status">{{ form_state.selected|length }} selecciones marcadas</p><button type="submit">Revisar combinada</button><small>No coloca apuestas. Revisa cuotas y condiciones antes de decidir.</small></div></form>
 </section>
 {% endif %}
