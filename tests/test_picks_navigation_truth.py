@@ -241,3 +241,244 @@ def test_navigation_preserves_owned_pick_and_fixture_rows(featured_probe):
         response,_=get_page(p,client,path)
         assert response.status_code in (200,302)
         assert snapshot()==before
+
+
+def membership_empty_dashboard(body):
+    start=body.index('<section class="ns-video-empty-dashboard ns-video-picks-empty"')
+    end=body.index('<section class="v933-panel v933-pick-readiness"',start)
+    return body[start:end]
+
+
+class MembershipActionLinks(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.links=[];self.href=None;self.parts=[]
+    def handle_starttag(self,tag,attrs):
+        if tag=="a":
+            self.href=dict(attrs).get("href");self.parts=[]
+    def handle_data(self,data):
+        if self.href is not None:self.parts.append(data)
+    def handle_endtag(self,tag):
+        if tag=="a" and self.href is not None:
+            self.links.append((self.href," ".join("".join(self.parts).split())))
+            self.href=None;self.parts=[]
+
+
+@pytest.mark.parametrize("plan",["ANONYMOUS","FREE","PRO"])
+def test_membership_locked_empty_state_uses_canonical_reason(featured_probe,plan):
+    p=featured_probe
+    response,body=get_page(p,_client(p,plan))
+    assert response.status_code==200
+    assert 'data-pick-readiness="membership_locked"' in body
+    empty=membership_empty_dashboard(body)
+    assert "Pronósticos no disponibles en tu plan" in empty
+    assert "Hay pronósticos vigentes reservados a otra membresía." in empty
+    assert "No hay pronósticos SHARK aprobados" not in empty
+    actions=MembershipActionLinks();actions.feed(empty)
+    assert actions.links==[("/membresias","Ver membresías")]
+    board=body.partition('data-v933-template="picks"')[2].partition("</main>")[0]
+    links=MembershipActionLinks();links.feed(board)
+    assert links.links.count(("/membresias","Ver membresías"))==1
+    assert p["published_canary"] not in body and p["draft_canary"] not in body
+    assert not ids(body)
+    assert "+18" in body
+
+
+def test_membership_ordinary_empty_remains_a_data_readiness_state(featured_probe):
+    p=featured_probe
+    with sqlite3.connect(p["path"]) as conn:
+        conn.execute("UPDATE picks SET status='draft' WHERE id=?",(p["published_pick"],))
+    response,body=get_page(p,_client(p,"ELITE"))
+    assert response.status_code==200 and not ids(body)
+    empty=membership_empty_dashboard(body)
+    assert "No hay pronósticos SHARK aprobados" in empty
+    assert "Pronósticos no disponibles en tu plan" not in empty
+    links=MembershipActionLinks();links.feed(empty)
+    assert links.links==[("/oportunidades","Ver lectura del mercado")]
+    assert p["published_canary"] not in body and p["draft_canary"] not in body
+
+
+def test_membership_active_pick_has_priority_over_a_locked_pick(featured_probe,monkeypatch):
+    p=featured_probe;a=p["a"];private="SIMULATED_QA_OTHER_PLAN_HIDDEN"
+    with sqlite3.connect(p["path"]) as conn:
+        conn.row_factory=sqlite3.Row
+        conn.execute("UPDATE picks SET membership_required='PRO' WHERE id=?",(p["published_pick"],))
+        other=dict(conn.execute("SELECT * FROM picks WHERE id=?",(p["published_pick"],)).fetchone())
+        other.update(id=p["published_pick"]+"-locked",match_id=p["draft_match"],
+                     membership_required="ELITE",reasoning=private,raw_json=json.dumps({"qa_private_marker":private}))
+        conn.execute("INSERT INTO picks("+",".join(other)+") VALUES("+",".join("?" for _ in other)+")",tuple(other.values()))
+    original=a.client_pick_readiness;seen=[]
+    def observed(*args,**kwargs):
+        value=original(*args,**kwargs);seen.append(value[0]);return value
+    monkeypatch.setattr(a,"client_pick_readiness",observed)
+    response,body=get_page(p,_client(p,"PRO"))
+    assert response.status_code==200 and ids(body)==[p["published_pick"]]
+    assert seen[-1]["active_count"]==1 and seen[-1]["locked_count"]==1
+    assert seen[-1]["state"]=="available"
+    assert p["published_canary"] in body and private not in body and p["draft_canary"] not in body
+    assert "Pronósticos no disponibles en tu plan" not in body
+    assert "ns-video-picks-empty" not in body
+
+
+@pytest.mark.parametrize("plan",["ELITE","ADMIN"])
+def test_membership_unknown_required_tier_stays_closed(featured_probe,plan):
+    p=featured_probe
+    with sqlite3.connect(p["path"]) as conn:
+        conn.execute("UPDATE picks SET membership_required='UNKNOWN_OWNED_TIER' WHERE id=?",(p["published_pick"],))
+    client=owned_admin(p) if plan=="ADMIN" else _client(p,plan)
+    response,body=get_page(p,client)
+    assert response.status_code==200 and not ids(body)
+    assert p["published_canary"] not in body and p["draft_canary"] not in body
+    assert p["a"]._client_pick_membership_allows(plan,{"membership_required":"UNKNOWN_OWNED_TIER"}) is False
+
+
+def membership_owned_editorial_row(p,condition):
+    """Owned bound editorial display record; never a productive publication."""
+    from datetime import datetime,timedelta,timezone
+    from engines.editorial_quote_publication import CONTRACT,SOURCE
+    at=datetime.now(timezone.utc)-timedelta(hours=25 if condition=="expired" else 0)
+    with sqlite3.connect(p["path"]) as conn:
+        conn.row_factory=sqlite3.Row
+        row=dict(conn.execute("SELECT * FROM picks WHERE id=?",(p["published_pick"],)).fetchone())
+        row.update(source=SOURCE,membership_required="PRO",bookmaker="Casa editorial QA",
+                   status="draft" if condition=="draft" else "published",
+                   reasoning="SIMULATED_QA_EDITORIAL_REASON_DOCUMENTED",confidence=None,
+                   stake_units=None,stake_euros_example=None,risk_level=None)
+        evidence={**row,"contract":CONTRACT,"prediction_method":"Revisión editorial",
+                  "odds_source":"API-Football","odds_updated_at":at.isoformat(),"observed_at":at.isoformat(),
+                  "quote_clock_scope":"PROVIDER_QUOTE_TIME","quote_id":"owned-quote",
+                  "review_revision":"a"*64,"reviewer_id":"OWNED_PRIVATE_STAFF"}
+        row["raw_json"]=json.dumps(evidence,ensure_ascii=False)
+        fields=("source","membership_required","bookmaker","status","reasoning","confidence",
+                "stake_units","stake_euros_example","risk_level","raw_json")
+        conn.execute("UPDATE picks SET "+",".join(k+"=?" for k in fields)+" WHERE id=?",
+                     tuple(row[k] for k in fields)+(row["id"],))
+    from engines.editorial_quote_publication import presentation
+    verified=presentation(row)
+    assert verified["odds_updated_at"]==at.isoformat()
+    assert verified["prediction_method"]=="Revisi\u00f3n editorial"
+    return at.isoformat()
+
+
+@pytest.mark.parametrize("condition",["valid","expired","draft"])
+def test_membership_editorial_values_and_existing_quality_gates(featured_probe,condition):
+    p=featured_probe
+    stamp=membership_owned_editorial_row(p,condition)
+    client=_client(p,"PRO")
+    def rows():
+        with sqlite3.connect(p["path"]) as conn:
+            return {table:conn.execute("SELECT * FROM "+table+" ORDER BY id").fetchall()
+                    for table in ("picks","matches")}
+    before=rows()
+    from flask import template_rendered
+    observed=[]
+    def capture(sender,template,context,**kwargs):observed.append(context.get("data",{}))
+    template_rendered.connect(capture,p["a"].app,weak=False)
+    try:response,body=get_page(p,client)
+    finally:template_rendered.disconnect(capture,p["a"].app)
+    shown=(observed[-1].get("v925_picks",{}).get("picks") or [{}])[0]
+    assert response.status_code==200 and rows()==before
+    assert p["draft_canary"] not in body and "OWNED_PRIVATE_STAFF" not in body
+    if condition=="valid":
+        assert shown["odds_updated_at"]==stamp
+        assert shown["prediction_method"]=="Revisi\u00f3n editorial"
+        assert "reviewer_id" not in json.loads(shown["raw_json"])
+        assert ids(body)==[p["published_pick"]]
+        assert "SIMULATED_QA_EDITORIAL_REASON_DOCUMENTED" in body
+        assert "Casa editorial QA" in body and "API-Football" in body
+        assert "Revisión editorial" in body and ('datetime="'+stamp+'"') in body
+        assert re.search(r'data-v934-odds[^>]*>\s*1[.,]8',body)
+        assert "Pronósticos no disponibles en tu plan" not in body
+    else:
+        assert not ids(body)
+        assert "SIMULATED_QA_EDITORIAL_REASON_DOCUMENTED" not in body
+        assert "No hay pronósticos SHARK aprobados" in membership_empty_dashboard(body)
+
+
+def test_membership_canonical_message_remains_escaped(featured_probe,monkeypatch):
+    p=featured_probe;a=p["a"];original=a.client_pick_readiness
+    marker='<script id="owned-escape">alert(1)</script>'
+    def observed(*args,**kwargs):
+        state,watch=original(*args,**kwargs)
+        assert state["state"]=="membership_locked"
+        return {**state,"message":marker},watch
+    monkeypatch.setattr(a,"client_pick_readiness",observed)
+    response,body=get_page(p,_client(p,"FREE"))
+    assert response.status_code==200
+    empty=membership_empty_dashboard(body)
+    assert marker not in empty and "&lt;script" in empty
+
+
+@pytest.mark.parametrize("width",[320,360,390,768,1440])
+@pytest.mark.parametrize("mode",["membership_locked","ordinary_empty"])
+def test_membership_empty_actual_page_layout_and_keyboard_without_js(featured_probe,browser,width,mode,tmp_path):
+    p=featured_probe
+    if mode=="ordinary_empty":
+        with sqlite3.connect(p["path"]) as conn:
+            conn.execute("UPDATE picks SET status='draft' WHERE id=?",(p["published_pick"],))
+    client=_client(p,"FREE" if mode=="membership_locked" else "ELITE")
+    response,html=get_page(p,client)
+    assert response.status_code==200
+    html=navigation_html(html)
+    context=browser.new_context(viewport={"width":width,"height":900},java_script_enabled=False,
+                                reduced_motion="reduce",locale="es-ES",timezone_id="Europe/Madrid",
+                                service_workers="block")
+    errors=[];calls=[];blocked=[]
+    def serve(route):
+        u=urlsplit(route.request.url);calls.append((route.request.method,u.netloc,u.path))
+        if route.request.method!="GET" or u.netloc!="picks-navigation.invalid":
+            blocked.append((route.request.method,u.netloc,u.path));route.abort();return
+        if u.path=="/picks":
+            route.fulfill(status=200,content_type="text/html; charset=utf-8",body=html);return
+        if u.path in ("/membresias","/oportunidades"):
+            result,text=get_page(p,client,u.path)
+            assert result.status_code==200
+            route.fulfill(status=200,content_type="text/html; charset=utf-8",body=navigation_html(text));return
+        if u.path.startswith("/static/"):
+            asset=(ROOT/u.path.lstrip("/")).resolve()
+            if asset.is_relative_to(ROOT/"static") and asset.is_file():
+                route.fulfill(status=200,content_type=mimetypes.guess_type(str(asset))[0] or "application/octet-stream",
+                              body=asset.read_bytes());return
+        blocked.append((route.request.method,u.netloc,u.path));route.abort()
+    page=context.new_page();page.on("pageerror",lambda e:errors.append(str(e)));page.route("**/*",serve)
+    try:
+        page.goto(ORIGIN+"/picks",wait_until="networkidle")
+        section=page.locator(".ns-video-picks-empty")
+        title="Pronósticos no disponibles en tu plan" if mode=="membership_locked" else "No hay pronósticos SHARK aprobados"
+        label="Ver membresías" if mode=="membership_locked" else "Ver lectura del mercado"
+        target="/membresias" if mode=="membership_locked" else "/oportunidades"
+        assert section.get_by_text(title,exact=True).is_visible()
+        link=section.get_by_role("link",name=label,exact=True)
+        assert link.is_visible() and link.get_attribute("href")==target
+        assert page.locator(".v933-picks-board").get_by_role("link",name="Ver membresías",exact=True).count()==(1 if mode=="membership_locked" else 0)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert page.evaluate("matchMedia('(prefers-reduced-motion: reduce)').matches")
+        if width in (320,1440):
+            page.screenshot(path=str(tmp_path/("membership-"+mode+"-"+str(width)+".png")),full_page=True)
+        for _ in range(100):
+            page.keyboard.press("Tab")
+            if link.evaluate("(el)=>el===document.activeElement"):break
+        else:pytest.fail("Native keyboard focus must reach the primary empty-state action")
+        link.press("Enter");page.wait_for_url(ORIGIN+target)
+        assert page.locator("body").inner_text()
+        assert p["published_canary"] not in page.content() and p["draft_canary"] not in page.content()
+        assert not errors
+        assert not [c for c in calls if c[0]!="GET" or c[2].startswith("/api/")]
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize("field,value",[("market","different"),("bookmaker","different"),("odds_updated_at",None)])
+def test_membership_editorial_invalid_evidence_cannot_borrow_current_match(featured_probe,field,value):
+    p=featured_probe
+    stamp=membership_owned_editorial_row(p,"valid")
+    with sqlite3.connect(p["path"]) as conn:
+        raw=json.loads(conn.execute("SELECT raw_json FROM picks WHERE id=?",(p["published_pick"],)).fetchone()[0])
+        raw[field]=value
+        conn.execute("UPDATE picks SET raw_json=? WHERE id=?",(json.dumps(raw),p["published_pick"]))
+        conn.execute("UPDATE matches SET bookmaker=?,odds_updated_at=? WHERE id=?",("QA fresh unrelated house",stamp,p["published_match"]))
+    response,body=get_page(p,_client(p,"PRO"))
+    assert response.status_code==200 and not ids(body)
+    assert "SIMULATED_QA_EDITORIAL_REASON_DOCUMENTED" not in body
+    assert "OWNED_PRIVATE_STAFF" not in body
+    assert "No hay pronósticos SHARK aprobados" in membership_empty_dashboard(body)
