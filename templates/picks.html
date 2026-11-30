@@ -66,7 +66,7 @@
   {% else %}
   <section class="ns-video-empty-dashboard ns-video-picks-empty" data-empty-dashboard="resolved">
     {% if readiness.get('state') == 'membership_locked' %}
-      {{ empty_state('Pronósticos no disponibles en tu plan', readiness.get('message'), 'Ver membresías', '/membresias', 'membership') }}
+      {{ empty_state('Acceso a pronósticos restringido', readiness.get('message'), 'Ver calendario', '/calendario', 'matches') }}
     {% else %}
     {{ empty_state('No hay pronósticos SHARK aprobados', readiness.get('message') or 'SHARK solo publicará una selección con partido, mercado, cuota y riesgo reales verificados.', 'Ver lectura del mercado', '/oportunidades', 'odds') }}
     {% endif %}
@@ -97,13 +97,18 @@
     {% endif %}
     <div class="v933-page-actions v933-inline-actions">
       {{ quick_action('Abrir calendario', 'Consulta partidos reales y su horario.', '/calendario', 'matches', 'blue') }}
+      {% if readiness.get('state') != 'membership_locked' %}
       {{ quick_action('Ver lectura del mercado', 'Probabilidades implícitas solo con cuotas actuales y completas.', '/oportunidades', 'odds', 'cyan') }}
       {{ action_button('Consultar SHARK', '/shark', false, 'cyan', false, 'shark') }}
-      {% if readiness.get('locked_count') and readiness.get('state') != 'membership_locked' %}{{ action_button('Ver membresías', '/membresias', false, 'gold', false, 'membership') }}{% endif %}
+      {% endif %}
     </div>
   </section>
   <nav class="v933-quick-actions ns-video-empty-actions" aria-label="Continuar desde Pronósticos">
+    {% if readiness.get('state') == 'membership_locked' %}
+    {{ quick_action('Ver resultados', 'Consulta resultados deportivos disponibles.', '/resultados', 'matches', 'blue') }}
+    {% else %}
     {{ quick_action('Ver historial', 'Consulta resultados evaluables.', '/historico', 'history', 'green') }}
+    {% endif %}
   </nav>
   {% endif %}
 </div>

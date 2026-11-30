@@ -27882,7 +27882,7 @@ def client_pick_readiness(summary, *, active_count=0, locked_count=0, watchlist_
         message = f"Hay {count} {noun} que superó las comprobaciones de partido, selección y cuota." if count == 1 else f"Hay {count} {noun} que superaron las comprobaciones de partido, selección y cuota."
         state = "available"
     elif locked_count:
-        message = "Hay pronósticos vigentes reservados a otra membresía. Consulta las opciones de membresía para conocer el acceso disponible."
+        message = "Puedes seguir el calendario y los resultados deportivos disponibles."
         state = "membership_locked"
     elif not upcoming:
         message = "No hay próximos partidos completos y verificados en la agenda actual."
