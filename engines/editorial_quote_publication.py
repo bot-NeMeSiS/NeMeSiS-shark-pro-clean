@@ -156,3 +156,26 @@ def presentation(row):
         return {}
     return {k: raw.get(k) for k in ('prediction_method','odds_source','odds_updated_at',
         'observed_at','quote_clock_scope','quote_id','confidence','stake_units','stake_euros_example','risk_level')}
+
+
+def client_record(row):
+    """Project the bound editorial quote before any client freshness decision.
+
+    Pure display preparation: no reads, writes, approval or clock substitution.
+    """
+    item = dict(row or {})
+    if item.get('source') != SOURCE:
+        return item
+    evidence = presentation(item)
+    item.update(evidence)
+    try:
+        raw = json.loads(item.get('raw_json') or '{}')
+    except (ValueError, TypeError, RecursionError):
+        raw = {}
+    if isinstance(raw, dict):
+        raw.pop('reviewer_id', None)
+        item['raw_json'] = json.dumps(raw, ensure_ascii=False)
+    if not evidence:
+        item.update(status='draft', odds_updated_at='unverified')
+    item.update(confidence=None, stake_units=None, stake_euros_example=None, risk_level=None)
+    return item

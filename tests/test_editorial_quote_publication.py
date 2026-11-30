@@ -376,3 +376,59 @@ def test_publication_serializes_retry_without_duplicates(prepared):
         results=list(workers.map(lambda _:publish(prepared,selected),range(2)))
     assert sum(r['created'] for r in results)==1
     assert results[0]['id']==results[1]['id']
+
+
+def test_editorial_client_record_preserves_bound_clock_without_defaults():
+    from engines.editorial_quote_publication import CONTRACT, SOURCE, client_record
+    row = {'id':'owned-editorial', 'match_id':'owned-fixture', 'home_team':'Home QA',
+           'away_team':'Away QA', 'market':'1x2', 'selection':'1', 'bookmaker':'QA house',
+           'odds':1.8, 'source':SOURCE, 'status':'published', 'confidence':99,
+           'stake_units':1, 'risk_level':'MEDIO'}
+    evidence = {**row, 'contract':CONTRACT, 'quote_clock_scope':'PROVIDER_QUOTE_TIME',
+                'odds_updated_at':'2026-11-29T12:00:00+00:00',
+                'observed_at':'2026-11-29T12:00:30+00:00', 'quote_id':'owned-quote',
+                'odds_source':'API-Football', 'prediction_method':'Editorial QA',
+                'reviewer_id':'OWNED_PRIVATE_STAFF'}
+    row['raw_json'] = json.dumps(evidence)
+    original = dict(row)
+    projected = client_record(row)
+    assert row == original and projected is not row
+    assert projected['status'] == 'published'
+    assert projected['odds_updated_at'] == evidence['odds_updated_at']
+    assert projected['observed_at'] == evidence['observed_at']
+    assert projected['odds_source'] == 'API-Football'
+    assert projected['prediction_method'] == 'Editorial QA'
+    assert projected['quote_clock_scope'] == 'PROVIDER_QUOTE_TIME'
+    assert 'reviewer_id' not in json.loads(projected['raw_json'])
+    assert all(projected[k] is None for k in ('confidence','stake_units','stake_euros_example','risk_level'))
+
+
+@pytest.mark.parametrize('field,value', [
+    ('id','different'), ('match_id','different'), ('home_team','different'),
+    ('away_team','different'), ('market','different'), ('selection','2'),
+    ('bookmaker','different'), ('odds',2.2),
+    ('quote_clock_scope','RECEIVED_AT'), ('odds_updated_at',None),
+])
+def test_editorial_client_record_rejects_unbound_evidence_without_fallback(field,value):
+    from engines.editorial_quote_publication import CONTRACT, SOURCE, client_record
+    row = {'id':'owned-editorial', 'match_id':'owned-fixture', 'home_team':'Home QA',
+           'away_team':'Away QA', 'market':'1x2', 'selection':'1', 'bookmaker':'QA house',
+           'odds':1.8, 'source':SOURCE, 'status':'published',
+           'updated_at':'2026-11-30T12:00:00+00:00'}
+    raw = {**row, 'contract':CONTRACT, 'quote_clock_scope':'PROVIDER_QUOTE_TIME',
+           'odds_updated_at':'2026-11-29T12:00:00+00:00', 'reviewer_id':'OWNED_PRIVATE_STAFF'}
+    raw[field] = value
+    row['raw_json'] = json.dumps(raw)
+    projected = client_record(row)
+    assert projected['status'] == 'draft'
+    assert projected['odds_updated_at'] == 'unverified'
+    assert projected['updated_at'] == row['updated_at']
+    assert 'reviewer_id' not in json.loads(projected['raw_json'])
+    assert row['status'] == 'published'
+
+
+def test_editorial_client_record_keeps_non_editorial_recorded_zero_values():
+    from engines.editorial_quote_publication import client_record
+    row = {'id':'owned-other', 'source':'SIMULATED_QA', 'confidence':0,
+           'stake_units':0, 'risk_level':None, 'raw_json':'{}'}
+    assert client_record(row) == row
