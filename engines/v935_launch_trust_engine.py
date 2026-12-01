@@ -507,6 +507,15 @@ def archive_expired_match_safely(item: dict[str, Any], now: datetime | None = No
     return result
 
 
+def api_football_odds_fresh_seconds(env=None):
+    """One unchanged freshness policy for quote consumers and renewal scheduling."""
+    env = os.environ if env is None else env
+    try:
+        return max(900, min(21600, int(env.get("API_FOOTBALL_ODDS_FRESH_SECONDS", "10800"))))
+    except (TypeError, ValueError, OverflowError):
+        return 10800
+
+
 def get_odds_freshness(
     timestamp: Any,
     now: datetime | None = None,
@@ -532,10 +541,7 @@ def get_odds_freshness(
             # API-Football publishes pre-match odds on a slower cadence than live odds.
             # Keep the provider's original timestamp visible and use its documented
             # refresh window instead of the generic 15-minute live-data threshold.
-            try:
-                fresh_window = max(900, min(21600, int(os.getenv("API_FOOTBALL_ODDS_FRESH_SECONDS", "10800"))))
-            except (TypeError, ValueError, OverflowError):
-                fresh_window = 10800
+            fresh_window = api_football_odds_fresh_seconds()
         else:
             fresh_window = 15 * 60
         if age is None:
