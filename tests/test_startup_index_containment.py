@@ -54,6 +54,10 @@ def owned(tmp_path):
     c.execute("ALTER TABLE matches ADD COLUMN raw_json BLOB")
     c.execute("UPDATE matches SET raw_json=zeroblob(2048)")
     c.execute("INSERT INTO caller_work VALUES(1)");c.commit()
+    if sys.platform=="linux" and os.getenv("NEMESIS_INDEX_CHILD_QA")=="1":
+        import tools.startup_cleanup_index_worker as worker
+        c.close()
+        c=worker._open_source_caller(path)
     return path,c
 
 @native
@@ -96,6 +100,8 @@ def test_post_commit_timeout_never_claims_absence_or_rollback(tmp_path, monkeypa
     import subprocess
     import tools.startup_cleanup_index_worker as worker
     path,c=owned(tmp_path)
+    # Transport-only fault model; real opened-identity authorization is tested separately.
+    monkeypatch.setattr(worker,"_caller_target_status",lambda caller,target:None)
     class CommittedChild:
         returncode=0
         def __init__(self,*args,**kwargs): pass
@@ -120,6 +126,8 @@ def test_resolution_uses_entry_budget_and_never_launches_after_expiry(tmp_path, 
     import tools.startup_cleanup_index_worker as worker
     from pathlib import Path
     path,c=owned(tmp_path)
+    # Transport-only fault model; real opened-identity authorization is tested separately.
+    monkeypatch.setattr(worker,"_caller_target_status",lambda caller,target:None)
     clock=[100.0]
     original=Path.resolve
     def delayed(self,*args,**kwargs):
@@ -149,6 +157,8 @@ def test_unreaped_child_retains_admission_without_unbounded_wait(tmp_path, monke
     import subprocess
     import tools.startup_cleanup_index_worker as worker
     path,c=owned(tmp_path)
+    # Transport-only fault model; real opened-identity authorization is tested separately.
+    monkeypatch.setattr(worker,"_caller_target_status",lambda caller,target:None)
     launches=[]
     class UnreapedChild:
         returncode=None
@@ -182,6 +192,8 @@ def test_failed_kill_keeps_unknown_and_retains_child(tmp_path, monkeypatch):
     import subprocess
     import tools.startup_cleanup_index_worker as worker
     path,c=owned(tmp_path)
+    # Transport-only fault model; real opened-identity authorization is tested separately.
+    monkeypatch.setattr(worker,"_caller_target_status",lambda caller,target:None)
     class KillErrorChild:
         returncode=None
         def __init__(self,*args,**kwargs): pass
@@ -234,6 +246,8 @@ def test_process_admission_rejects_replaced_inode(monkeypatch):
 def test_failed_launch_releases_its_owned_admission(tmp_path, monkeypatch):
     import tools.startup_cleanup_index_worker as worker
     path,c=owned(tmp_path)
+    # Transport-only fault model; real opened-identity authorization is tested separately.
+    monkeypatch.setattr(worker,"_caller_target_status",lambda caller,target:None)
     class Lease:
         fd=77
         closed=False
@@ -333,11 +347,14 @@ def test_replacement_before_child_open_never_indexes_new_database(tmp_path,monke
     import tools.startup_cleanup_index_worker as worker
     path,c=owned(tmp_path)
     original_popen=worker.subprocess.Popen
+    replacement=tmp_path/"closed-before-child.db"
+    new_database=sqlite3.connect(replacement)
+    new_database.execute("CREATE TABLE matches(id,home_team,away_team,source)")
+    new_database.execute("INSERT INTO matches VALUES(99,'Other','Fixture','owned')")
+    new_database.commit();new_database.close()
     def substitute(*args,**kwargs):
         path.rename(tmp_path/"original-open-database.db")
-        with sqlite3.connect(path) as new_database:
-            new_database.execute("CREATE TABLE matches(id,home_team,away_team,source)")
-            new_database.execute("INSERT INTO matches VALUES(99,'Other','Fixture','owned')")
+        replacement.rename(path)
         return original_popen(*args,**kwargs)
     monkeypatch.setattr(worker.subprocess,"Popen",substitute)
     try:
@@ -345,6 +362,8 @@ def test_replacement_before_child_open_never_indexes_new_database(tmp_path,monke
         assert c.execute("SELECT COUNT(*) FROM matches").fetchone()[0]==5000
         assert c.execute("SELECT COUNT(*) FROM caller_work").fetchone()[0]==1
         assert not c.execute("SELECT 1 FROM sqlite_master WHERE name=?",(worker.INDEX,)).fetchone()
+        # End A's WAL lifecycle before opening replacement B under that name.
+        c.close()
         with sqlite3.connect(path) as new_database:
             assert new_database.execute("SELECT id FROM matches").fetchone()[0]==99
             assert not new_database.execute("SELECT 1 FROM sqlite_master WHERE name=?",(worker.INDEX,)).fetchone()
@@ -529,6 +548,8 @@ def test_source_origin_survives_name_replacement_without_rebinding(tmp_path):
         initial=path.stat()
         identity=(os.major(initial.st_dev),os.minor(initial.st_dev),initial.st_ino)
         assert worker._source_caller_identity(c)==identity
+        c.row_factory=sqlite3.Row
+        assert worker._source_caller_identity(c)==identity
         path.rename(tmp_path/"still-open-original.db")
         # Move a fully closed replacement; never let two different databases
         # concurrently share the old caller's WAL/SHM sidecar names.
@@ -590,3 +611,53 @@ def test_source_origin_requires_complete_unique_kernel_observation(tmp_path,monk
         assert c.execute("SELECT COUNT(*) FROM matches").fetchone()[0]==5000
     finally:
         c.close()
+
+
+
+def test_matching_path_without_source_origin_never_authorizes_launch(tmp_path,monkeypatch):
+    import tools.startup_cleanup_index_worker as worker
+    path=tmp_path/"ordinary-wal.db"
+    c=sqlite3.connect(path)
+    c.execute("CREATE TABLE caller_work(v)")
+    c.execute("INSERT INTO caller_work VALUES(1)");c.commit()
+    assert c.execute("PRAGMA journal_mode=WAL").fetchone()[0]=="wal"
+    def forbidden(*args,**kwargs):
+        raise AssertionError("Matching pathname and WAL alone cannot authorize a child")
+    monkeypatch.setattr(worker.sys,"platform","linux")
+    monkeypatch.setattr(worker.subprocess,"Popen",forbidden)
+    try:
+        assert worker.run_owned(path,caller=c,**FACTS)=={"status":"CALLER_ORIGIN_UNKNOWN"}
+        assert not c.in_transaction
+        assert c.execute("SELECT COUNT(*) FROM caller_work").fetchone()[0]==1
+    finally:
+        c.close()
+
+
+@native
+def test_replacement_before_parent_stat_rejects_new_target_without_launch(tmp_path,monkeypatch):
+    import tools.startup_cleanup_index_worker as worker
+    path,c=owned(tmp_path)
+    replacement=tmp_path/"closed-replacement.db"
+    b=sqlite3.connect(replacement)
+    b.execute("CREATE TABLE matches(id,home_team,away_team,source)")
+    b.execute("INSERT INTO matches VALUES(99,'Other','Fixture','owned')")
+    b.commit();b.close()
+    path.rename(tmp_path/"original-before-stat.db")
+    replacement.rename(path)
+    def forbidden(*args,**kwargs):
+        raise AssertionError("Original caller A cannot authorize replacement B")
+    monkeypatch.setattr(worker.subprocess,"Popen",forbidden)
+    try:
+        assert worker.run_owned(path,caller=c,**FACTS)=={"status":"CALLER_TARGET_MISMATCH"}
+        assert c.execute("SELECT COUNT(*) FROM matches").fetchone()[0]==5000
+        assert not c.execute("SELECT 1 FROM sqlite_master WHERE name=?",(worker.INDEX,)).fetchone()
+        c.execute("INSERT INTO caller_work VALUES(2)");c.rollback()
+        assert c.execute("SELECT COUNT(*) FROM caller_work").fetchone()[0]==1
+    finally:
+        c.close()
+    b=sqlite3.connect(path)
+    try:
+        assert b.execute("SELECT id FROM matches").fetchone()[0]==99
+        assert not b.execute("SELECT 1 FROM sqlite_master WHERE name=?",(worker.INDEX,)).fetchone()
+    finally:
+        b.close()

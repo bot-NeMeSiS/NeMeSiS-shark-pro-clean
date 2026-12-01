@@ -158,14 +158,19 @@ def _run_owned(path, *, caller, memory_limit, memory_current, free_bytes, remain
         target_stat = database.stat()
         if not stat.S_ISREG(target_stat.st_mode):
             return {"status": "INVALID_DATABASE"}
-        # Necessary path check only: PRAGMA does NOT expose the inode opened by
-        # SQLite. Replacement/opened-handle binding remains a release gate.
+        # Path checks are necessary, but launch also requires the source-owned
+        # opened object. A matching name must never manufacture provenance.
         main_paths = [row[2] for row in caller.execute("PRAGMA database_list")
                       if row[1] == "main"]
         if len(main_paths) != 1 or not main_paths[0]:
             return {"status": "CALLER_IDENTITY_UNKNOWN"}
         if Path(main_paths[0]).resolve(strict=True) != database:
             return {"status": "CALLER_TARGET_MISMATCH"}
+        if time.monotonic() >= deadline:
+            return {"status": "DEFER_DEADLINE_BEFORE_LAUNCH"}
+        binding = _caller_target_status(caller, target_stat)
+        if binding is not None:
+            return {"status": binding}
         command = [sys.executable, "-I", "-S", str(Path(__file__).resolve()), "--child"]
         request = json.dumps({"path": str(database), "deadline": deadline,
                               "admission_fd": lease.fd, "admission_path": str(_lease_path()),
@@ -319,12 +324,30 @@ def _source_caller_identity(caller):
         if origin is None or origin[:2] != (os.getpid(), threading.get_ident()):
             return None
         try:
-            if caller.in_transaction or caller.execute("PRAGMA journal_mode").fetchone() != ("wal",):
+            if caller.in_transaction:
+                return None
+            mode = caller.execute("PRAGMA journal_mode").fetchone()
+            # database_manager uses sqlite3.Row; do not require tuple equality
+            # or trust an arbitrary custom row factory's fabricated value.
+            if type(mode) not in (tuple, sqlite3.Row) or len(mode) != 1 or mode[0] != "wal":
                 return None
             current = _observe_main_lock_candidates()
         except sqlite3.Error:
             return None
         return origin[2] if current == {origin[2]} else None
+
+
+def _caller_target_status(caller, target_stat):
+    """Only a source-owned current identity may authorize this exact target.
+
+    This is still an isolated prototype: App and its connection lifecycle have
+    not adopted the source-owned constructor. Ordinary callers safely defer.
+    """
+    identity = _source_caller_identity(caller)
+    if identity is None:
+        return "CALLER_ORIGIN_UNKNOWN"
+    expected = (os.major(target_stat.st_dev), os.minor(target_stat.st_dev), target_stat.st_ino)
+    return None if identity == expected else "CALLER_TARGET_MISMATCH"
 
 
 def _new_target_descriptor(before, after, expected):
