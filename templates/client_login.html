@@ -5,7 +5,7 @@
 {% endblock %}
 {% block content %}
 {% set selected = (data.selected_plan or request.args.get('plan') or '')|upper %}
-{% set next_url = data.next_url or request.args.get('next') or '/app' %}
+{% set next_url = data.next_url or '/app' %}
 <section class="v1000-auth-layout" data-auth-layout="v1000" data-auth-mode="client" data-v827-template="client_login" data-v828-template="client_login" data-v829-template="client_login" data-v830-template="client_login" data-v832-template="client_login" data-v833-template="client_login" data-v836-template="client_login" data-v837-template="client_login" data-v826-template="client_login" data-v816-template="client_login" data-v817-template="client_login" data-v819-template="client_login" data-v820-template="client_login">
   <div class="v1000-auth-language">{% include 'partials/language_selector.html' %}</div>
   <aside class="v1000-auth-identity" aria-label="NeMeSiS SHARK PRO">
@@ -31,7 +31,7 @@
     <footer class="v1000-auth-secondary">
       <h2>{{ ui("Nuevo cliente") }}</h2>
       <p class="small">{{ ui('Crea tu cuenta y volverás al plan {plan} para continuar.', plan=selected) if selected in ['PRO','ELITE'] else ui('Crea tu cuenta gratuita y empieza a seguir tus partidos favoritos.') }}</p>
-      <a class="btn" href="/registro{% if selected in ['PRO','ELITE'] %}?plan={{ selected }}&next={{ next_url|urlencode }}{% endif %}">{{ ui('Crear cuenta y seguir' if selected in ['PRO','ELITE'] else 'Crear cuenta') }}</a>
+      <a class="btn" href="/registro{% if selected in ['PRO','ELITE'] %}?plan={{ selected }}&next={{ next_url|urlencode }}{% elif data.next_url and ('next' in request.args or 'next' in request.form) %}?next={{ data.next_url|urlencode }}{% endif %}">{{ ui('Crear cuenta y seguir' if selected in ['PRO','ELITE'] else 'Crear cuenta') }}</a>
       <a class="small" href="/membresias">{{ ui("Ver planes y precios") }}</a>
     </footer>
   </form>

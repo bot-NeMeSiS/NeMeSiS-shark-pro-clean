@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block content %}
 {% set selected = (data.selected_plan or request.args.get('plan') or '')|upper %}
-{% set next_url = data.next_url or request.args.get('next') or '/app' %}
+{% set next_url = data.next_url or '/app' %}
 {% include 'partials/language_selector.html' %}
 <section class="hero auth-hero v785-auth-hero v826-certified-screen v827-certified-screen v828-certified-screen v829-certified-screen v832-certified-screen v833-certified-screen v836-certified-screen v837-certified-screen v830-certified-screen v833-certified-screen v836-certified-screen v837-certified-screen v832-certified-screen v833-certified-screen v836-certified-screen v837-certified-screen" data-v827-template="register" data-v828-template="register" data-v829-template="register" data-v830-template="register" data-v832-template="register" data-v833-template="register" data-v836-template="register" data-v837-template="register" data-v826-template="register">
   <div class="kicker">{{ ui('Crear cuenta') }}{% if selected %} {{ selected }} {{ ui('seleccionado') }}{% endif %}</div>
@@ -25,7 +25,7 @@
   <aside class="card auth-side">
     <h2>{{ ui("Ya tengo cuenta") }}</h2>
     <p class="small">{{ ui('Entra y volverás al plan {plan} para terminar el pago.', plan=selected) if selected in ['PRO','ELITE'] else ui('Entra para volver a tu perfil y recuperar tu sesión premium.') }}</p>
-    <a class="btn" href="/cliente-login{% if selected in ['PRO','ELITE'] %}?plan={{ selected }}&next={{ next_url|urlencode }}{% endif %}">{{ ui('Entrar y seguir' if selected in ['PRO','ELITE'] else 'Entrar') }}</a>
+    <a class="btn" href="/cliente-login{% if selected in ['PRO','ELITE'] %}?plan={{ selected }}&next={{ next_url|urlencode }}{% elif data.next_url and ('next' in request.args or 'next' in request.form) %}?next={{ data.next_url|urlencode }}{% endif %}">{{ ui('Entrar y seguir' if selected in ['PRO','ELITE'] else 'Entrar') }}</a>
     <a class="small" href="/membresias">{{ ui("Ver planes y precios") }}</a>
   </aside>
 </section>
