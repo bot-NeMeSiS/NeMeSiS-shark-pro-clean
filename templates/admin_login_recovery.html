@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block head_extra %}{{ super() }}
+<link rel="stylesheet" href="{{ url_for('static', filename='v1000-auth-layout.css') }}?v=1">
+{% endblock %}
+{% block content %}
+<section class="v1000-auth-layout" data-auth-layout="v1000">
+  <div class="card auth-card v1000-auth-card" role="region" aria-labelledby="admin-recovery-title">
+    <header class="v1000-auth-heading"><div class="kicker">Acceso privado</div><h1 id="admin-recovery-title">Vuelve a abrir el acceso</h1></header>
+    <p>Este formulario ha caducado o no pertenece a esta sesión. El envío se ha rechazado para proteger tu acceso.</p>
+    <p>Abre un formulario nuevo y vuelve a introducir tus datos.</p>
+    <a class="btn" href="{{ recovery_url }}">Abrir acceso Admin</a>
+    <a class="small" href="/">Volver al inicio</a>
+  </div>
+</section>
+{% endblock %}
