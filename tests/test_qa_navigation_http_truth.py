@@ -1,6 +1,6 @@
 """Observed exact-navigation status must agree across QA consumers."""
 import pytest
-from engines.autonomous_product_qa_engine import detect_product_qa_issues, _regression_result_defaults, navigation_click_succeeded
+from engines.autonomous_product_qa_engine import detect_product_qa_issues, _regression_result_defaults, navigation_click_succeeded, navigation_click_result
 from tools.run_autonomous_product_qa import _mobile_navigation_journey
 
 
@@ -13,10 +13,11 @@ def recorded_click(**changes):
 def assert_consumers(click,success):
     observation={'navigation_clicks':[click]}
     assert navigation_click_succeeded(click) is success
-    assert bool([item for item in detect_product_qa_issues(observation) if item['category']=='NAVIGATION']) is (not success)
+    verdict=navigation_click_result(click)
+    assert bool([item for item in detect_product_qa_issues(observation) if item['category']=='NAVIGATION']) is (verdict=='FAIL')
     defaults=_regression_result_defaults(observation)
-    assert defaults['TOPBAR_REAL_NAVIGATION']['status']==('PASS' if success else 'FAIL')
-    assert _mobile_navigation_journey([click],'mobile_390x844')['pass'] is success
+    assert defaults['TOPBAR_REAL_NAVIGATION']['status']==verdict
+    assert _mobile_navigation_journey([click],'mobile_390x844')['pass'] is (None if verdict=='NOT_RUN' else success)
 
 
 @pytest.mark.parametrize('status',[None,0,False,True,'200',200.0,199,200,201,204,299,300,401,403,404,429,500])

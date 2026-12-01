@@ -27,7 +27,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from engines.autonomous_product_qa_engine import navigation_click_succeeded, record_product_qa_run  # noqa: E402
+from engines.autonomous_product_qa_engine import navigation_click_succeeded, navigation_result, record_product_qa_run  # noqa: E402
 from engines.pick_grading_engine import ensure_pick_grading_schema  # noqa: E402
 from tools.run_action_platform_browser_qa import seed_action_data  # noqa: E402
 from tools.run_competition_center_browser_qa import (  # noqa: E402
@@ -1027,6 +1027,10 @@ def _mobile_navigation_journey(navigation_clicks: list[dict], viewport: str) -> 
             "pass": navigation_click_succeeded(click),
         })
     result = _golden_journey("golden_mobile", steps)
+    verdict = navigation_result([click for click in navigation_clicks if click.get("viewport") == viewport])
+    if verdict == "NOT_RUN":
+        result.update({"pass": None, "actual": "NOT_OBSERVED"})
+    result["status"] = verdict
     result["viewport"] = viewport
     return result
 
@@ -2121,7 +2125,7 @@ def main() -> int:
             "evidence": f"Browser sample ligero: max_dom_ready_ms={performance_max}; samples={len(page_ready_samples)}.",
         },
         "quality_evidence": {
-            "NAVIGATION": {"status": "PASS" if navigation_clicks and all(navigation_click_succeeded(item) for item in navigation_clicks) else "FAIL"},
+            "NAVIGATION": {"status": navigation_result(navigation_clicks)},
             "VISUAL": {
                 "status": "NOT_OBSERVED" if not home_observed else (
                     "WARNING"

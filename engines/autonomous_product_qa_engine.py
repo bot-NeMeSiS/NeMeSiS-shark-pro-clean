@@ -270,19 +270,34 @@ def _issue(
     }
 
 
-def navigation_click_succeeded(click: dict[str, Any]) -> bool:
-    """An exact navigation requires an observed successful document response."""
+def navigation_click_result(click: dict[str, Any]) -> str:
+    """Keep absent/invalid evidence distinct from an observed navigation failure."""
+    if not isinstance(click, dict):
+        return "NOT_RUN"
     status = click.get("http_status")
     expected = click.get("expected_path") or click.get("expected")
     actual = click.get("actual_path") or click.get("actual")
-    return (
-        type(status) is int and 200 <= status < 300
-        and isinstance(expected, str) and bool(expected)
-        and isinstance(actual, str) and actual == expected
-        and click.get("clicked") is True
-        and click.get("hit_target") is True
-        and click.get("page_ready") is True
-    )
+    flags = [click.get(key) for key in ("clicked", "hit_target", "page_ready")]
+    valid_status = type(status) is int and 100 <= status <= 599
+    paths_observed = isinstance(expected, str) and bool(expected) and isinstance(actual, str) and bool(actual)
+    if (valid_status and not 200 <= status < 300) or any(flag is False for flag in flags):
+        return "FAIL"
+    if paths_observed and actual != expected:
+        return "FAIL"
+    if valid_status and paths_observed and all(flag is True for flag in flags):
+        return "PASS"
+    return "NOT_RUN"
+
+
+def navigation_result(clicks: list[dict[str, Any]]) -> str:
+    results = [navigation_click_result(click) for click in clicks]
+    if "FAIL" in results:
+        return "FAIL"
+    return "PASS" if results and all(result == "PASS" for result in results) else "NOT_RUN"
+
+
+def navigation_click_succeeded(click: dict[str, Any]) -> bool:
+    return navigation_click_result(click) == "PASS"
 
 
 def detect_product_qa_issues(observation: dict[str, Any], *, detected_at: str | None = None) -> list[dict[str, Any]]:
@@ -300,7 +315,7 @@ def detect_product_qa_issues(observation: dict[str, Any], *, detected_at: str | 
         ready = bool(click.get("page_ready", True))
         hit_target = bool(click.get("hit_target", True))
         status = click.get("http_status") if type(click.get("http_status")) is int else None
-        if navigation_click_succeeded(click):
+        if navigation_click_result(click) != "FAIL":
             continue
         label = str(click.get("element") or click.get("label") or "navigation")
         issues.append(_issue(
@@ -746,7 +761,8 @@ def _evidence_authority(origin: str) -> tuple[str, int]:
 
 def _regression_result_defaults(observation: dict[str, Any]) -> dict[str, dict[str, Any]]:
     clicks = [item for item in observation.get("navigation_clicks") or [] if isinstance(item, dict)]
-    click_pass = bool(clicks) and all(navigation_click_succeeded(item) for item in clicks)
+    click_result = navigation_result(clicks)
+    click_pass = click_result == "PASS"
     sports = observation.get("sports_truth") or {}
     sports_pass = int(sports.get("confirmed_live_count") or 0) == int(sports.get("displayed_live_count") or 0)
     ft_pass = int(sports.get("ft_rendered_live") or 0) == 0
@@ -803,7 +819,7 @@ def _regression_result_defaults(observation: dict[str, Any]) -> dict[str, dict[s
         and int(layout.get("mobile_360_overflow") or 0) == 0
     )
     return {
-        "TOPBAR_REAL_NAVIGATION": {"status": "PASS" if click_pass else "FAIL", "evidence": f"real_clicks={len(clicks)}"},
+        "TOPBAR_REAL_NAVIGATION": {"status": click_result, "evidence": f"real_clicks={len(clicks)}"},
         "FALSE_LIVE_KPI": {"status": "PASS" if sports_pass else "FAIL", "evidence": f"confirmed={sports.get('confirmed_live_count', 0)}; visible={sports.get('displayed_live_count', 0)}"},
         "FT_NEVER_LIVE": {"status": "PASS" if ft_pass else "FAIL", "evidence": f"terminal_rendered_live={sports.get('ft_rendered_live', 0)}"},
         "CROSS_SURFACE_LIVE_TRUTH": {
@@ -825,7 +841,7 @@ def _regression_result_defaults(observation: dict[str, Any]) -> dict[str, dict[s
         "TEAM_TO_PLAYER": {"status": "PASS" if (journeys.get("golden_sports_knowledge") or {}).get("pass") is True else "NOT_RUN", "evidence": "golden_sports_knowledge"},
         "MEDIA_RIGHTS_FAIL_CLOSED": {"status": "PASS" if rights_pass else "FAIL", "evidence": f"unsafe_media_visible={knowledge.get('unsafe_media_visible', 0)}"},
         "MOJIBAKE": {"status": "PASS" if not (text_quality.get("mojibake_matches") or []) else "FAIL", "evidence": f"mojibake={len(text_quality.get('mojibake_matches') or [])}"},
-        "BROKEN_LINKS": {"status": "PASS" if click_pass and all(item.get("pass") is True for item in journeys.values()) else "FAIL", "evidence": f"journeys={len(journeys)}; js_errors={len(runtime.get('js_errors') or [])}"},
+        "BROKEN_LINKS": {"status": "FAIL" if click_result == "FAIL" or any(item.get("pass") is False for item in journeys.values()) else "PASS" if click_pass and all(item.get("pass") is True for item in journeys.values()) else "NOT_RUN", "evidence": f"journeys={len(journeys)}; js_errors={len(runtime.get('js_errors') or [])}"},
         "MOBILE_BOTTOM_NAV": {"status": "PASS" if mobile_pass else "FAIL", "evidence": f"mobile_taps={len(mobile_clicks)}"},
         "NO_TEXT_BORDER_COLLISION": {
             "status": "PASS" if layout_observed and not (collision_types & text_collision_types) else "FAIL" if layout_observed else "NOT_RUN",
@@ -1062,6 +1078,10 @@ def record_product_qa_run(
     ensure_founder_qa_override(memory, at)
     detected = detect_product_qa_issues(observation, detected_at=at)
     scope = _safe_text(observation.get("scope") or "full", 20).lower()
+    navigation_evidence_unknown = any(
+        not isinstance(click, dict) or navigation_click_result(click) == "NOT_RUN"
+        for click in observation.get("navigation_clicks") or []
+    )
     previous = memory.setdefault("issues", {})
     active_ids: set[str] = set()
     for issue in detected:
@@ -1082,7 +1102,7 @@ def record_product_qa_run(
     for issue_id, issue in previous.items():
         if issue_id in active_ids or issue.get("status") in TERMINAL_ISSUE_STATUSES:
             continue
-        if scope != "full":
+        if scope != "full" or navigation_evidence_unknown:
             continue
         history = issue.get("history") or []
         prior_clean_retest = bool(history and history[-1].get("event") == "NOT_REPRODUCED")
@@ -1098,7 +1118,7 @@ def record_product_qa_run(
         issue["last_checked"] = at
         issue["history"] = [*history, {"at_madrid": at, "event": event}][-40:]
 
-    evidence_complete = bool(observation.get("evidence_complete"))
+    evidence_complete = bool(observation.get("evidence_complete")) and not navigation_evidence_unknown
     blocking = [item for item in detected if item.get("severity") in {"P0", "P1"}]
     result = "PASS" if evidence_complete and not detected else "FAIL" if blocking else "WARNING"
     run_id = str(observation.get("run_id") or "PQA-" + datetime.fromisoformat(at).strftime("%Y%m%d%H%M%S"))
