@@ -1045,6 +1045,11 @@ def csrf_failure_response():
         )
     if request.path.startswith("/api/") or request.is_json:
         return jsonify({"ok": False, "error": "csrf_required", "message": "Sesión caducada o formulario no válido. Recarga la página e inténtalo de nuevo."}), 403
+    if request.endpoint == "admin_login_page":
+        # A new GET issues a current form; never replay the rejected POST.
+        destination = _safe_admin_next(request.args.get("next"))
+        return render_template("admin_login_recovery.html", data=auth_shell_data(),
+                               recovery_url=url_for("admin_login_page", next=destination)), 403
     return Response("Sesión caducada o formulario no válido. Recarga la página e inténtalo de nuevo.", status=403, mimetype="text/plain; charset=utf-8")
 
 
@@ -4917,6 +4922,10 @@ def v935_begin_route_budget_measurement():
 
 @app.before_request
 def ensure_runtime_ready_for_request():
+    if request.endpoint == "admin_login_page" and request.method in {"GET", "HEAD"}:
+        # The private sign-in shell does not depend on catalogue initialization.
+        # POST still follows the existing initialization and security guards.
+        return None
     if request.method == "HEAD" and request.path == "/":
         return None
     if request.method in {"GET", "HEAD", "OPTIONS"} and is_calendar_match_read_path(request.path):
