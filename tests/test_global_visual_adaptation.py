@@ -41,7 +41,8 @@ def test_access_form_preserves_destination_and_fields(app_module):
         app_module.app.jinja_env.loader,
     ]))
     with app_module.app.test_request_context('/cliente-login?next=/favoritos'):
-        html=env.get_template('client_login.html').render(data={}, ui_languages=app_module.LANGUAGE_NAMES, ui_locale='es')
+        data=app_module.auth_shell_data(next_url=app_module._safe_client_next('/favoritos'))
+        html=env.get_template('client_login.html').render(data=data, ui_languages=app_module.LANGUAGE_NAMES, ui_locale='es')
     nodes=Elements(html).nodes
     form=next(attrs for tag,attrs in nodes if tag=='form' and attrs.get('action')=='/cliente-login')
     assert form['action']=='/cliente-login' and form['method']=='post'
