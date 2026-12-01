@@ -101,7 +101,20 @@ def test_materialized_date_and_all_lane_counts_keep_independent_fixture_totals(a
                      now.replace(hour=0, minute=0, second=0, microsecond=0))
     live = _pair(app, 17, status="1H", kickoff=live_start)
     for row in live:
-        row.update(minute=20, live_updated_at=now.isoformat(),
+        # Keep this independent fixture distinct even when now-20 minutes
+        # exactly equals one of today's fixed kickoffs. Same teams/time with
+        # different native fixtures is correctly ambiguous in the real reader.
+        row.update(home_team="Real Madrid", away_team="FC Barcelona")
+        raw = json.loads(row["raw_json"])
+        if row["source"] == "API_FOOTBALL":
+            row.update(home_team_id="88117", away_team_id="88217")
+            raw["teams"]["home"].update(id=88117, name=row["home_team"])
+            raw["teams"]["away"].update(id=88217, name=row["away_team"])
+        else:
+            row.update(home_team_id="99117", away_team_id="99217")
+            raw.update(idHomeTeam="99117", idAwayTeam="99217",
+                       strHomeTeam=row["home_team"], strAwayTeam=row["away_team"])
+        row.update(raw_json=json.dumps(raw), minute=20, live_updated_at=now.isoformat(),
                    provider_updated_at=now.isoformat(), last_synced_at=now.isoformat())
     # These are ordinary source facts, not a user/authentication substitute.
     today[1]["is_favorite"] = True
@@ -425,3 +438,26 @@ def test_equal_copies_with_verified_canonical_reference_have_one_fixture(app_mod
     _count_fields(calendar, all=1, visible=1, tomorrow=1, week=1)
     assert _day_count(calendar, app.today_iso(1)) == 1
     assert calendar["count_identity_state"] == "PREPARED"
+
+@pytest.mark.parametrize("hour,minute", [(0, 5), (20, 22), (20, 24), (21, 19), (21, 44)])
+def test_independent_fixture_counts_at_clock_collision_boundaries(app_module, monkeypatch, hour, minute):
+    from datetime import datetime as SystemDateTime
+    import sys
+    from engines import v935_launch_trust_engine as truth
+    anchor = SystemDateTime.now(MADRID).replace(hour=hour, minute=minute, second=0, microsecond=0)
+
+    class FixedDateTime(SystemDateTime):
+        @classmethod
+        def now(cls, tz=None):
+            return anchor.astimezone(tz) if tz else anchor.replace(tzinfo=None)
+
+        @classmethod
+        def utcnow(cls):
+            return anchor.astimezone(ZoneInfo("UTC")).replace(tzinfo=None)
+
+    # Control clocks only; actual preparation, identity, grouping and consumer
+    # paths, reference-reader boundary and all independent count assertions stay.
+    monkeypatch.setattr(sys.modules[__name__], "datetime", FixedDateTime)
+    monkeypatch.setattr(app_module, "datetime", FixedDateTime)
+    monkeypatch.setattr(truth, "datetime", FixedDateTime)
+    test_materialized_date_and_all_lane_counts_keep_independent_fixture_totals(app_module, monkeypatch)

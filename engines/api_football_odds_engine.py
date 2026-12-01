@@ -458,13 +458,13 @@ def _claim(conn, candidates, cfg, env, now, *, allocation_evidence=None):
 def _persist_fixture(conn, item, event, observed_at, snapshot_callback=None):
     bookmakers = event.get("bookmakers")
     if not isinstance(bookmakers, list) or len(bookmakers) > 60:
-        return {"status": "NO_DATA", "inserted": 0, "valid": 0, "skipped": 0, "callback_errors": 0}
+        return {"status": "NO_DATA", "inserted": 0, "valid": 0, "skipped": 0, "callback_errors": 0, "capture_reason": "BOOKMAKERS_UNAVAILABLE"}
     fixture = event.get("fixture") if isinstance(event.get("fixture"), dict) else {}
     if str(fixture.get("id") or "") != item["fixture_id"]:
-        return {"status": "INVALID_RESPONSE", "inserted": 0, "valid": 0, "skipped": 0, "callback_errors": 0}
+        return {"status": "INVALID_RESPONSE", "inserted": 0, "valid": 0, "skipped": 0, "callback_errors": 0, "capture_reason": "INVALID_FIXTURE_RESPONSE"}
     update = _provider_time(event)
     if not update:
-        return {"status": "INVALID_RESPONSE", "inserted": 0, "valid": 0, "skipped": 0, "callback_errors": 0}
+        return {"status": "INVALID_RESPONSE", "inserted": 0, "valid": 0, "skipped": 0, "callback_errors": 0, "capture_reason": "INVALID_PROVIDER_QUOTE_CLOCK"}
     update_text = _stamp(update)
     inserted = valid = skipped = callback_errors = 0
     for bookmaker in bookmakers:
@@ -522,8 +522,10 @@ def _persist_fixture(conn, item, event, observed_at, snapshot_callback=None):
                 except Exception:
                     callback_errors += 1
     status = "AVAILABLE" if valid else "NO_DATA"
+    capture_reason = ("SNAPSHOT_INSERTED" if inserted else "EXACT_SNAPSHOT_ALREADY_STORED") if valid else (
+        "NO_VERIFIED_1X2" if bookmakers else "BOOKMAKERS_UNAVAILABLE")
     return {"status": status, "inserted": inserted, "valid": valid, "skipped": skipped,
-            "callback_errors": callback_errors, "quote_updated_at": update_text if valid else None}
+            "capture_reason": capture_reason, "callback_errors": callback_errors, "quote_updated_at": update_text if valid else None}
 
 
 def refresh_api_football_odds_if_due(db_path, *, limit=None, env=None, transport=None, snapshot_callback=None):
@@ -642,23 +644,28 @@ def refresh_api_football_odds_if_due(db_path, *, limit=None, env=None, transport
                 matches = [row for row in responses if isinstance(row.get("fixture"), dict)
                            and str(row["fixture"].get("id") or "") == item["fixture_id"]]
                 if len(matches) > 1:
-                    outcome = {"status": "INVALID_RESPONSE", "inserted": 0, "valid": 0, "skipped": 0, "callback_errors": 0}
+                    outcome = {"status": "INVALID_RESPONSE", "inserted": 0, "valid": 0, "skipped": 0, "callback_errors": 0,
+                               "capture_reason": "INVALID_FIXTURE_RESPONSE"}
                 elif not matches:
-                    outcome = {"status": "NO_DATA", "inserted": 0, "valid": 0, "skipped": 0, "callback_errors": 0}
+                    outcome = {"status": "NO_DATA", "inserted": 0, "valid": 0, "skipped": 0, "callback_errors": 0,
+                               "capture_reason": "FIXTURE_NOT_RETURNED" if responses else "EMPTY_PROVIDER_RESPONSE"}
                 else:
                     with conn:
                         outcome = _persist_fixture(conn, item, matches[0], observed_at, snapshot_callback)
                 if outcome["status"] == "INVALID_RESPONSE":
                     with conn:
-                        result["items"].append(_finish(conn, item, "PROVIDER_FAILURE_INVALID_RESPONSE", cfg,
-                                                        observed_at, failure="PROVIDER_RESPONSE", observed=True))
+                        finished = _finish(conn, item, "PROVIDER_FAILURE_INVALID_RESPONSE", cfg,
+                                           observed_at, failure="PROVIDER_RESPONSE", observed=True)
+                        finished["capture_reason"] = outcome["capture_reason"]
+                        result["items"].append(finished)
                     result["failure_categories"] = sorted(set(result.get("failure_categories", []) + ["PROVIDER_RESPONSE"]))
                 else:
                     with conn:
                         finished = _finish(conn, item, outcome["status"], cfg, observed_at,
                                            observed=True, inserted=outcome["inserted"],
                                            quote_updated_at=outcome.get("quote_updated_at"))
-                        finished.update({"bookmakers_received": len(matches[0].get("bookmakers") or []) if matches else 0,
+                        finished.update({"capture_reason": outcome["capture_reason"],
+                                         "bookmakers_received": len(matches[0].get("bookmakers") or []) if matches else 0,
                                          "bookmakers_with_1x2": outcome["valid"],
                                          "market_forecast_snapshot_errors": outcome["callback_errors"]})
                         result["items"].append(finished)
