@@ -314,3 +314,104 @@ def test_memory_caller_does_not_authorize_file_target(tmp_path, monkeypatch):
         assert not c.in_transaction
     finally:
         c.close();owned_conn.close()
+
+
+@pytest.mark.parametrize("before,after,expected",[
+    ({5:(1,10)},{5:(1,10),8:(1,20)},False),
+    ({5:(1,10)},{5:(1,10),8:(1,10)},True),
+    ({5:(1,10)},{5:(1,10),8:(1,10),9:(1,20)},False),
+    ({5:(1,10)},{5:(1,10)},False),
+])
+def test_bound_target_requires_its_new_sqlite_descriptor(before,after,expected):
+    from tools.startup_cleanup_index_worker import _new_target_descriptor
+    # The inherited/existing pin alone is never evidence of SQLite's new target.
+    assert _new_target_descriptor(before,after,(1,10)) is expected
+
+
+@native
+def test_replacement_before_child_open_never_indexes_new_database(tmp_path,monkeypatch):
+    import tools.startup_cleanup_index_worker as worker
+    path,c=owned(tmp_path)
+    original_popen=worker.subprocess.Popen
+    def substitute(*args,**kwargs):
+        path.rename(tmp_path/"original-open-database.db")
+        with sqlite3.connect(path) as new_database:
+            new_database.execute("CREATE TABLE matches(id,home_team,away_team,source)")
+            new_database.execute("INSERT INTO matches VALUES(99,'Other','Fixture','owned')")
+        return original_popen(*args,**kwargs)
+    monkeypatch.setattr(worker.subprocess,"Popen",substitute)
+    try:
+        assert worker.run_owned(path,caller=c,**FACTS)=={"status":"FALLBACK"}
+        assert c.execute("SELECT COUNT(*) FROM matches").fetchone()[0]==5000
+        assert c.execute("SELECT COUNT(*) FROM caller_work").fetchone()[0]==1
+        assert not c.execute("SELECT 1 FROM sqlite_master WHERE name=?",(worker.INDEX,)).fetchone()
+        with sqlite3.connect(path) as new_database:
+            assert new_database.execute("SELECT id FROM matches").fetchone()[0]==99
+            assert not new_database.execute("SELECT 1 FROM sqlite_master WHERE name=?",(worker.INDEX,)).fetchone()
+    finally:
+        c.close()
+
+
+@native
+@pytest.mark.parametrize("mode",["replace","remove"])
+def test_clean_child_detects_change_after_pin_before_sqlite_open(tmp_path,mode):
+    import json
+    import subprocess
+    import tools.startup_cleanup_index_worker as worker
+    path,c=owned(tmp_path)
+    c.close()
+    script="""
+import importlib.util,json,sqlite3,sys
+from pathlib import Path
+r=json.loads(sys.stdin.read())
+spec=importlib.util.spec_from_file_location('owned_worker',r['worker'])
+w=importlib.util.module_from_spec(spec);spec.loader.exec_module(w)
+p=Path(r['path']);original=p.stat();expected=[original.st_dev,original.st_ino]
+connect=sqlite3.connect
+old=p.with_name('before-open-original.db')
+def substitute(*args,**kwargs):
+    p.rename(old)
+    if r['mode']=='replace':
+        with connect(p) as other:
+            other.execute('CREATE TABLE matches(id,home_team,away_team,source)')
+            other.execute("INSERT INTO matches VALUES(99,'Other','Fixture','owned')")
+    return connect(*args,**kwargs)
+w.sqlite3.connect=substitute
+try:
+    conn,pin=w._open_bound_target(p,expected)
+except (OSError,sqlite3.Error):
+    result={'status':'REJECTED','new_exists':p.exists()}
+else:
+    conn.close();w.os.close(pin)
+    result={'status':'WRONGLY_ACCEPTED'}
+with connect(old) as original_db:
+    result['original_rows']=original_db.execute('SELECT COUNT(*) FROM matches').fetchone()[0]
+    result['original_index']=bool(original_db.execute('SELECT 1 FROM sqlite_master WHERE name=?',(w.INDEX,)).fetchone())
+if p.exists():
+    with connect(p) as other:
+        result['new_id']=other.execute('SELECT id FROM matches').fetchone()[0]
+        result['new_index']=bool(other.execute('SELECT 1 FROM sqlite_master WHERE name=?',(w.INDEX,)).fetchone())
+print(json.dumps(result))
+"""
+    result=subprocess.run([sys.executable,"-I","-S","-c",script],
+        input=json.dumps({"worker":worker.__file__,"path":str(path),"mode":mode}),
+        text=True,capture_output=True,env={},close_fds=True,timeout=2,check=True)
+    observed=json.loads(result.stdout)
+    expected={"status":"REJECTED","new_exists":mode=="replace","original_rows":5000,"original_index":False}
+    if mode=="replace": expected.update(new_id=99,new_index=False)
+    assert observed==expected
+
+
+@native
+def test_bound_child_keeps_legitimate_wal_database_usable(tmp_path):
+    import tools.startup_cleanup_index_worker as worker
+    path,c=owned(tmp_path)
+    try:
+        assert c.execute("PRAGMA journal_mode=WAL").fetchone()[0]=="wal"
+        assert worker.run_owned(path,caller=c,**FACTS)=={"status":"READY"}
+        assert c.execute("PRAGMA integrity_check").fetchone()[0]=="ok"
+        assert c.execute("SELECT COUNT(*) FROM caller_work").fetchone()[0]==1
+        assert c.execute("SELECT COUNT(*) FROM matches").fetchone()[0]==5000
+        assert c.execute("SELECT 1 FROM sqlite_master WHERE name=?",(worker.INDEX,)).fetchone()
+    finally:
+        c.close()

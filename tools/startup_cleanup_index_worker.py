@@ -154,7 +154,8 @@ def _run_owned(path, *, caller, memory_limit, memory_current, free_bytes, remain
         if lease is None:
             return {"status": "DEFER_PROCESS_WORKER_BUSY"}
         database = Path(path).resolve(strict=True)
-        if not database.is_file():
+        target_stat = database.stat()
+        if not stat.S_ISREG(target_stat.st_mode):
             return {"status": "INVALID_DATABASE"}
         # Necessary path check only: PRAGMA does NOT expose the inode opened by
         # SQLite. Replacement/opened-handle binding remains a release gate.
@@ -166,7 +167,8 @@ def _run_owned(path, *, caller, memory_limit, memory_current, free_bytes, remain
             return {"status": "CALLER_TARGET_MISMATCH"}
         command = [sys.executable, "-I", "-S", str(Path(__file__).resolve()), "--child"]
         request = json.dumps({"path": str(database), "deadline": deadline,
-                              "admission_fd": lease.fd, "admission_path": str(_lease_path())}) + "\n"
+                              "admission_fd": lease.fd, "admission_path": str(_lease_path()),
+                              "target_identity": [target_stat.st_dev, target_stat.st_ino]}) + "\n"
         if time.monotonic() >= deadline:
             # OS resolution may itself overrun; do not launch or claim a hard bound.
             return {"status": "DEFER_DEADLINE_BEFORE_LAUNCH"}
@@ -189,6 +191,60 @@ def _run_owned(path, *, caller, memory_limit, memory_current, free_bytes, remain
             _stop_or_retain(child)
         elif lease is not None:
             lease.close()
+
+
+def _new_target_descriptor(before, after, expected):
+    """The clean child's connect must open exactly the pinned main object."""
+    new = [identity for fd, identity in after.items() if before.get(fd) != identity]
+    return new == [expected]
+
+
+def _regular_fd_identities():
+    entries = os.listdir("/proc/self/fd")
+    if len(entries) > 32:
+        raise OSError("Unexpected descriptors in isolated child")
+    result = {}
+    for entry in entries:
+        try:
+            fd = int(entry)
+            observed = os.fstat(fd)
+        except (ValueError, OSError):
+            # /proc's own directory descriptor has already been closed.
+            continue
+        if stat.S_ISREG(observed.st_mode):
+            result[fd] = (observed.st_dev, observed.st_ino)
+    return result
+
+
+def _open_bound_target(path, expected):
+    """Clean child ONLY. Never open/close a DB pin in the caller's process:
+    closing an arbitrary DB descriptor could release its SQLite POSIX locks.
+    Keep the child pin until after its own SQLite connection is closed.
+    """
+    if (type(expected) is not list or len(expected) != 2
+            or any(type(n) is not int or n < 0 for n in expected)):
+        raise OSError("Missing target identity")
+    expected = tuple(expected)
+    pin = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
+    conn = None
+    try:
+        opened = os.fstat(pin)
+        if (not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1
+                or (opened.st_dev, opened.st_ino) != expected):
+            raise OSError("Target changed before child open")
+        before = _regular_fd_identities()
+        conn = sqlite3.connect(path.as_uri()+"?mode=rw", uri=True, timeout=.05, isolation_level=None)
+        after = _regular_fd_identities()
+        current = path.stat(follow_symlinks=False)
+        if (not _new_target_descriptor(before, after, expected)
+                or (current.st_dev, current.st_ino) != expected):
+            raise OSError("SQLite target descriptor is not bound")
+        return conn, pin
+    except BaseException:
+        if conn is not None:
+            conn.close()
+        os.close(pin)
+        raise
 
 
 def child_main():
@@ -220,15 +276,21 @@ def child_main():
         return {"status": "FALLBACK"}
     path = Path(request["path"]).resolve(strict=True)
     conn = None
+    target_pin = None
     commit_started = False
     try:
-        conn = sqlite3.connect(path.as_uri()+"?mode=rw", uri=True, timeout=.05, isolation_level=None)
+        conn, target_pin = _open_bound_target(path, request.get("target_identity"))
+        if time.monotonic() >= deadline:
+            return {"status": "FALLBACK"}
         conn.execute("PRAGMA temp_store=MEMORY")
         conn.set_progress_handler(lambda: int(time.monotonic() >= deadline), 100)
         conn.execute("BEGIN IMMEDIATE")
         conn.execute(DDL)
         commit_started = True
         conn.execute("COMMIT")
+        current = path.stat(follow_symlinks=False)
+        if (current.st_dev, current.st_ino) != tuple(request["target_identity"]):
+            return {"status": "OUTCOME_UNKNOWN"}
         return {"status": "READY"}
     except (sqlite3.Error, MemoryError, OSError):
         if conn is not None and conn.in_transaction:
@@ -237,6 +299,8 @@ def child_main():
     finally:
         if conn is not None:
             conn.close()
+        if target_pin is not None:
+            os.close(target_pin)
 
 
 if __name__ == "__main__" and sys.argv[1:] == ["--child"]:
