@@ -29,7 +29,7 @@ def sanitize_capture_outcomes(items):
         if not isinstance(item, dict):
             continue
         fixture_id = item.get("fixture_id")
-        if not isinstance(fixture_id, str) or not fixture_id.isascii() or not fixture_id.isdigit() or len(fixture_id) > 12:
+        if not isinstance(fixture_id, str) or not fixture_id.isascii() or not fixture_id.isdigit() or len(fixture_id) > 24:
             continue
         reason = item.get("capture_reason")
         count = item.get("snapshots_inserted")

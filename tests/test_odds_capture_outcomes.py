@@ -110,7 +110,7 @@ def test_receipt_is_bounded_and_zero_and_original_clock_survive():
     assert sanitize_capture_outcomes(result) == result
 
 
-@pytest.mark.parametrize("bad", [None, True, 501, "", "../private", "af-501", "５01", "1"*13])
+@pytest.mark.parametrize("bad", [None, True, 501, "", "../private", "af-501", "５01", "1"*25])
 def test_invalid_public_fixture_cannot_escape(bad):
     from engines.api_football_odds_capture_receipt import sanitize_capture_outcomes
     assert sanitize_capture_outcomes([{"fixture_id": bad, "capture_reason": "SNAPSHOT_INSERTED"}]) == []
@@ -136,3 +136,22 @@ def test_master_rejects_untrusted_extra_fields_and_unknown_reason(app_module, mo
         assert row["capture_reason"] == "UNKNOWN"
         assert row["snapshots_inserted"] is None
         assert "private" not in repr(row)
+
+
+@pytest.mark.parametrize("fid", ["1"*13, "1"*24])
+def test_full_native_identity_range_survives_runner_app_master(store, app_module, monkeypatch, fid):
+    with sqlite3.connect(store) as conn:
+        conn.execute("UPDATE matches SET id=?,external_id=?", ("af-"+fid,fid))
+    calls = []
+    raw = odds.refresh_api_football_odds_if_due(
+        store, env=ENV, transport=lambda *a, **k: calls.append(1) or payload(int(fid)))
+    assert raw["selected_fixture_ids"] == [fid]
+    assert query(store,"SELECT external_id FROM odds_snapshots") == [(fid,)]
+    compact, master = _master_odds_result(app_module, {"ok":True,"provider_results":{
+        "api_football":raw,"the_odds_api":{"status":"UNFUNDED_NOT_CONFIGURED"}}},monkeypatch)
+    for result in (compact,master):
+        row=result["api_football_capture_outcomes"][0]
+        assert row["fixture_id"]==fid
+        assert row["capture_reason"]=="SNAPSHOT_INSERTED"
+        assert row["snapshots_inserted"]==1
+    assert len(calls)==1
