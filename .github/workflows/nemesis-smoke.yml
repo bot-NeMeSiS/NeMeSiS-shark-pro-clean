@@ -120,6 +120,7 @@ jobs:
             --ignore=tests/test_v1000_auth_layout_browser.py
             --ignore=tests/test_startup_caller_lifecycle.py
             --ignore=tests/test_catalog_caller_lifecycle.py
+            --ignore=tests/test_combi_compact_actual_app.py
             --ignore=tests/test_admin_login_recovery.py
             --ignore=tests/test_auth_return_context.py
             --ignore=tests/test_v1000_actual_admin_navigation.py
@@ -205,6 +206,7 @@ jobs:
             tests/test_v1000_auth_layout_browser.py \
             tests/test_startup_caller_lifecycle.py \
             tests/test_catalog_caller_lifecycle.py \
+            tests/test_combi_compact_actual_app.py \
             tests/test_admin_login_recovery.py \
             tests/test_auth_return_context.py \
             tests/test_v1000_actual_admin_navigation.py \

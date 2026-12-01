@@ -1,12 +1,13 @@
 {% macro match_catalogue(catalogue, selected=[]) -%}
 <section class="ns-market-catalogue" data-combi-catalogue="stored-fixtures-v1" aria-labelledby="market-catalogue-title">
 <h2 id="market-catalogue-title">Elige próximos partidos</h2>
+<details class="ns-market-search"><summary>Buscar por equipo, competición o fecha</summary>
 <p>Los destacados aparecen primero por relevancia deportiva, no por probabilidad de ganar. Puedes elegir un encuentro aunque no tenga un pronóstico recomendado.</p>
 <div class="ns-market-filters">
 <label>Buscar equipo o competición<input type="search" name="q" value="{{ catalogue.q }}" maxlength="100" placeholder="Equipo, partido o competición" autocomplete="off"></label>
 <label>Fecha opcional<input type="date" name="day" value="{{ catalogue.day }}"></label>
 <button type="submit" form="combi-manual-builder" name="action" value="browse" formnovalidate>Buscar partidos</button>
-</div>
+</div></details>
 <p role="status">{{ catalogue.total }} próximos en esta lectura{% if catalogue.q %} para «{{ catalogue.q }}»{% endif %}. Página {{ catalogue.page }} de {{ catalogue.pages }}.</p>
 {% if catalogue.truncated %}<p class="ns-combi-warning">La consulta alcanza su límite de {{ catalogue.scan_limit }} registros. Refina la búsqueda; este total no representa todo el catálogo.</p>{% endif %}
 {% if catalogue.quote_truncated %}<p class="ns-combi-warning">No se han podido verificar todas las revisiones de cuotas. No se habilitan selecciones con una lectura incompleta.</p>{% endif %}
@@ -14,6 +15,10 @@
 <article class="ns-market-card" data-market-match="{{ match.id }}">
 <header><div><small>{{ match.competition }}{% if match.country %} · {{ match.country }}{% endif %}</small><h3>{{ match.home }} <span>vs</span> {{ match.away }}</h3></div>{% if match.featured %}<span class="ns-market-featured">Destacado</span>{% endif %}</header>
 <time>{{ match.kickoff|madrid_datetime_label }}</time>
+{% if match.groups %}
+{% set reading=namespace(selected=false,usable=0) %}{% for group in match.groups %}{% for leg in group.choices %}{% if leg.id in selected %}{% set reading.selected=true %}{% endif %}{% if leg.eligible %}{% set reading.usable=reading.usable+1 %}{% endif %}{% endfor %}{% endfor %}
+<details class="ns-market-quotes"{% if reading.selected %} open{% endif %}>
+<summary><span class="sr-only">Cuotas de {{ match.home }} contra {{ match.away }}. </span><span>Ver {{ match.groups|length }} {{ 'casa' if match.groups|length == 1 else 'casas' }} y cuotas</span><small>{% if reading.usable %}{{ reading.usable }} selecciones utilizables{% else %}Cuotas no utilizables ahora{% endif %}{% if reading.selected %} · Selección conservada{% endif %}</small></summary>
 {% for group in match.groups %}
 <div class="ns-market-book"><strong>{{ group.bookmaker }}</strong><div class="ns-market-prices" role="group" aria-label="Resultado final en {{ group.bookmaker }}">
 {% for leg in group.choices %}<label class="ns-market-price{% if not leg.eligible %} is-unavailable{% endif %}"><input type="checkbox" name="pick_ids" value="{{ leg.id }}" data-market-choice data-market-event="{{ leg.event_key }}"{% if leg.id in selected %} checked{% endif %}{% if not leg.eligible %} disabled{% endif %}><span><b>{{ leg.selection }}</b><strong>{{ leg.odds or '—' }}</strong><small>{{ leg.selection_label }}</small></span></label>{% endfor %}
@@ -22,9 +27,9 @@
 <p class="ns-market-reading" data-market-reading="current"><strong>Lectura implícita 1X2</strong> · Local {{ '%.1f'|format(group.market_reading.probabilities.home) }}% · Empate {{ '%.1f'|format(group.market_reading.probabilities.draw) }}% · Visitante {{ '%.1f'|format(group.market_reading.probabilities.away) }}%<br><small>{{ group.market_reading.method }} No es un pronóstico de SHARK ni una garantía. Fuente: {{ group.market_reading.source }} · {{ group.market_reading.bookmaker }} · hora confirmada por proveedor: {{ group.market_reading.observed_at|madrid_datetime_label }}.</small></p>
 {% elif group.market_reading and group.market_reading.state != 'PLAN_LOCKED' %}<p class="ns-market-unavailable" data-market-reading="unavailable">{{ group.market_reading.message }}</p>{% endif %}
 {% set first=group.choices[0] if group.choices else {} %}
-{% if first.observed_at %}<small>{{ 'Recibida' if first.quote_clock_scope == 'RECEIPT_ONLY' else 'Hora de cuota' }}: {{ first.observed_at|madrid_datetime_label }} · {{ first.odds_source }}</small>{% endif %}
+{% if first.observed_at %}<small>{% if first.quote_clock_scope == 'PROVIDER_QUOTE_TIME' %}Hora de cuota confirmada por proveedor{% elif first.quote_clock_scope == 'RECEIPT_ONLY' %}Hora de recepción; hora de cuota no confirmada{% else %}Hora registrada; origen no confirmado{% endif %}: {{ first.observed_at|madrid_datetime_label }} · {{ first.odds_source }}</small>{% else %}<small>Hora no disponible</small>{% endif %}
 {% if not (group.choices|selectattr('eligible')|list) %}<p class="ns-market-unavailable">Cuotas no utilizables ahora. <span>Comprueba vigencia, estado del partido y acceso de tu plan.</span></p>{% endif %}
-</div>{% else %}<p class="ns-market-unavailable">Sin cuota recibida para este partido. Puedes consultar su información, pero todavía no añadirlo a una combinada.</p>{% endfor %}
+</div>{% endfor %}</details>{% else %}<p class="ns-market-unavailable">Sin cuota recibida para este partido. Puedes consultar su información, pero todavía no añadirlo a una combinada.</p>{% endif %}
 <details class="ns-market-info"><summary>Información del encuentro</summary><p>Fuente: {{ match.source }}.</p>{% if match.season %}<p>Temporada registrada: {{ match.season }}.</p>{% endif %}{% if match.round %}<p>Jornada o fase: {{ match.round }}.</p>{% endif %}{% if match.venue %}<p>Estadio: {{ match.venue }}.</p>{% endif %}{% if match.referee %}<p>Árbitro: {{ match.referee }}.</p>{% endif %}<p>Las estadísticas, alineaciones e historial dependen de lo recibido. No se completan con estimaciones.</p><a href="{{ match.match_url }}" target="_blank" rel="noopener noreferrer">Abrir ficha completa sin cerrar tu selección ↗</a></details>
 </article>{% else %}<p class="ns-market-unavailable">No encontramos próximos partidos con estos filtros en los datos disponibles. Cambia la búsqueda o la fecha; no se añaden ejemplos.</p>{% endfor %}
 {% if catalogue.pages > 1 %}<nav class="ns-market-pages" aria-label="Páginas de próximos partidos">{% if catalogue.page > 1 %}<button type="submit" form="combi-manual-builder" name="page" value="{{ catalogue.page - 1 }}" formnovalidate>Anterior</button>{% endif %}{% if catalogue.page < catalogue.pages %}<button type="submit" form="combi-manual-builder" name="page" value="{{ catalogue.page + 1 }}" formnovalidate>Siguiente</button>{% endif %}</nav>{% endif %}
