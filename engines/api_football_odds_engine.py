@@ -21,6 +21,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from engines import api_usage_guard_engine as usage_guard
+from engines.v935_launch_trust_engine import api_football_odds_fresh_seconds
 from engines.api_football_allocation_receipt import claim_allocation_receipt, sanitize_allocation_receipt
 from engines.api_football_live_tracker_engine import (
     _api_get,
@@ -84,6 +85,7 @@ def _settings(env, limit):
     return {
         "limit": configured_limit,
         "daily_budget": _int_setting(env, "API_FOOTBALL_ODDS_DAILY_CALL_BUDGET", 60, 0, 500),
+        "fresh_seconds": api_football_odds_fresh_seconds(env),
         "refresh_seconds": _int_setting(env, "API_FOOTBALL_ODDS_REFRESH_SECONDS", 10800, 600, 86400),
         "empty_backoff_seconds": _int_setting(env, "API_FOOTBALL_ODDS_EMPTY_BACKOFF_SECONDS", 10800, 600, 86400),
         "failure_backoff_seconds": _int_setting(env, "API_FOOTBALL_ODDS_FAILURE_BACKOFF_SECONDS", 900, 60, 21600),
@@ -301,8 +303,25 @@ def _ttl(status, failure, cfg):
     return cfg["empty_backoff_seconds"] if status == "NO_DATA" else cfg["refresh_seconds"]
 
 
-def _finish(conn, item, status, cfg, now, *, failure="", observed=False, inserted=0):
-    due = _stamp(now + timedelta(seconds=_ttl(status, failure, cfg)))
+def _finish(conn, item, status, cfg, now, *, failure="", observed=False, inserted=0, quote_updated_at=None):
+    due_at = now + timedelta(seconds=_ttl(status, failure, cfg))
+    quote_time = _parse_stamp(quote_updated_at)
+    fresh_until = None
+    renewal_basis = "RECEIPT_POLICY"
+    if status == "AVAILABLE" and quote_time is not None:
+        try:
+            fresh_until = quote_time + timedelta(seconds=cfg["fresh_seconds"])
+        except OverflowError:
+            fresh_until = None
+        if fresh_until is not None and quote_time <= now < fresh_until:
+            due_at = min(due_at, fresh_until)
+            renewal_basis = "PROVIDER_QUOTE_EXPIRY"
+        else:
+            # Unchanged/expired or future-dated prices do not gain freshness.
+            # Reuse the existing failure delay instead of retrying every tick.
+            due_at = now + timedelta(seconds=min(cfg["refresh_seconds"], cfg["failure_backoff_seconds"]))
+            renewal_basis = "UNUSABLE_QUOTE_BACKOFF"
+    due = _stamp(due_at)
     conn.execute(f"""UPDATE {STATE_TABLE} SET status=?,next_due_at=?,
         last_success_at=CASE WHEN ?='AVAILABLE' THEN ? ELSE last_success_at END,
         provider_observed_at=CASE WHEN ? THEN ? ELSE provider_observed_at END,
@@ -318,7 +337,9 @@ def _finish(conn, item, status, cfg, now, *, failure="", observed=False, inserte
             provider_observed_at=excluded.provider_observed_at,failure_category=excluded.failure_category""",
             (status, _stamp(now), due, _stamp(now), failure))
     return {"fixture_id": item["fixture_id"], "status": status, "snapshots_inserted": inserted,
-            "failure_category": failure, "next_due_at": due}
+            "failure_category": failure, "next_due_at": due,
+            "renewal_basis": renewal_basis, "quote_provider_updated_at": _stamp(quote_time) if quote_time else None,
+            "quote_fresh_until": _stamp(fresh_until) if fresh_until else None}
 
 
 def _pacing_admission(now, budget, used):
@@ -502,7 +523,7 @@ def _persist_fixture(conn, item, event, observed_at, snapshot_callback=None):
                     callback_errors += 1
     status = "AVAILABLE" if valid else "NO_DATA"
     return {"status": status, "inserted": inserted, "valid": valid, "skipped": skipped,
-            "callback_errors": callback_errors}
+            "callback_errors": callback_errors, "quote_updated_at": update_text if valid else None}
 
 
 def refresh_api_football_odds_if_due(db_path, *, limit=None, env=None, transport=None, snapshot_callback=None):
@@ -635,7 +656,8 @@ def refresh_api_football_odds_if_due(db_path, *, limit=None, env=None, transport
                 else:
                     with conn:
                         finished = _finish(conn, item, outcome["status"], cfg, observed_at,
-                                           observed=True, inserted=outcome["inserted"])
+                                           observed=True, inserted=outcome["inserted"],
+                                           quote_updated_at=outcome.get("quote_updated_at"))
                         finished.update({"bookmakers_received": len(matches[0].get("bookmakers") or []) if matches else 0,
                                          "bookmakers_with_1x2": outcome["valid"],
                                          "market_forecast_snapshot_errors": outcome["callback_errors"]})
