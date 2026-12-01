@@ -193,6 +193,73 @@ def _run_owned(path, *, caller, memory_limit, memory_current, free_bytes, remain
             lease.close()
 
 
+def _main_lock_candidates(text, pid):
+    """Diagnostic primitive, NOT caller authority or permission to launch.
+    Default unix SQLite uses [0x40000002, +509] for its main SHARED lock.
+    Kernel fdinfo identifies the inode of the already-open object, not its name.
+    https://docs.kernel.org/filesystems/proc.html
+    https://www.sqlite.org/walformat.html#how_the_various_locks_are_used
+    https://github.com/sqlite/sqlite/blob/master/src/os.h
+    """
+    result = set()
+    for line in text.splitlines():
+        if not line.startswith("lock:"):
+            continue
+        fields = line.split()
+        if len(fields) != 9 or fields[3] != "ADVISORY":
+            return None
+        if fields[2] == "FLOCK":
+            continue
+        if fields[2] != "POSIX" or fields[4] not in {"READ", "WRITE"}:
+            return None
+        try:
+            owner = int(fields[5])
+            device = fields[6].split(":")
+            if len(device) != 3:
+                return None
+            major, minor = int(device[0], 16), int(device[1], 16)
+            inode = int(device[2])
+            start = int(fields[7])
+            end = None if fields[8] == "EOF" else int(fields[8])
+            if min(major, minor, inode, start) < 0 or (end is not None and end < start):
+                return None
+        except ValueError:
+            return None
+        if owner == pid and start <= 0x40000002 and (end is None or end >= 0x40000200 - 1):
+            result.add((major, minor, inode))
+    return result
+
+
+def _observe_main_lock_candidates():
+    """RO metadata for this PID only. Missing/racy/oversize input is UNKNOWN.
+    Never open, duplicate or close a borrowed DB fd, and never read DB content.
+    Not wired to admission: default-VFS provenance and ambiguity still need review.
+    """
+    if sys.platform != "linux":
+        return None
+    result = set()
+    try:
+        # Keep the directory iterator alive while inspecting its own entry.
+        with os.scandir("/proc/self/fdinfo") as entries:
+            names = [entry.name for entry in entries]
+            if len(names) > 32:
+                return None
+            for name in names:
+                if not name.isdecimal():
+                    return None
+                with open("/proc/self/fdinfo/" + name, "r", encoding="ascii") as handle:
+                    text = handle.read(8193)
+                if len(text) > 8192:
+                    return None
+                observed = _main_lock_candidates(text, os.getpid())
+                if observed is None:
+                    return None
+                result.update(observed)
+    except (OSError, UnicodeError):
+        return None
+    return result
+
+
 def _new_target_descriptor(before, after, expected):
     """The clean child's connect must open exactly the pinned main object."""
     new = [identity for fd, identity in after.items() if before.get(fd) != identity]

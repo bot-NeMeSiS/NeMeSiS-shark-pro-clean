@@ -415,3 +415,47 @@ def test_bound_child_keeps_legitimate_wal_database_usable(tmp_path):
         assert c.execute("SELECT 1 FROM sqlite_master WHERE name=?",(worker.INDEX,)).fetchone()
     finally:
         c.close()
+
+
+@pytest.mark.parametrize("text,expected",[
+    ("lock: 1: POSIX ADVISORY READ 42 00:13:11691 1073741826 1073742335",{(0,19,11691)}),
+    ("lock: 1: POSIX ADVISORY READ 99 00:13:11691 1073741826 1073742335",set()),
+    ("lock: 1: FLOCK ADVISORY WRITE 42 00:13:11691 0 EOF",set()),
+    ("lock: 1: POSIX ADVISORY READ 42 00:13:11691 123 127",set()),
+    ("lock: 1: OFDLCK ADVISORY READ -1 00:13:11691 1073741826 1073742335",None),
+    ("lock: unexpected format",None),
+])
+def test_kernel_main_lock_primitive_does_not_infer_authority(text,expected):
+    from tools.startup_cleanup_index_worker import _main_lock_candidates
+    assert _main_lock_candidates(text,42)==expected
+
+
+@native
+def test_owned_wal_kernel_observation_keeps_distinct_open_objects_separate(tmp_path):
+    import tools.startup_cleanup_index_worker as worker
+    path,c=owned(tmp_path)
+    other_path=tmp_path/"independent-owned.db"
+    other=None
+    try:
+        assert c.execute("PRAGMA journal_mode=WAL").fetchone()[0]=="wal"
+        c.execute("SELECT COUNT(*) FROM matches").fetchone()
+        assert not c.in_transaction
+        first=path.stat()
+        first_id=(os.major(first.st_dev),os.minor(first.st_dev),first.st_ino)
+        observed=worker._observe_main_lock_candidates()
+        assert observed=={first_id}
+        other=sqlite3.connect(other_path)
+        other.execute("CREATE TABLE fixture(v)");other.commit()
+        assert other.execute("PRAGMA journal_mode=WAL").fetchone()[0]=="wal"
+        other.execute("SELECT COUNT(*) FROM fixture").fetchone()
+        second=other_path.stat()
+        second_id=(os.major(second.st_dev),os.minor(second.st_dev),second.st_ino)
+        assert worker._observe_main_lock_candidates()=={first_id,second_id}
+        assert first_id!=second_id
+        # No borrowed DB descriptor was closed: the real WAL writer still works.
+        c.execute("INSERT INTO caller_work VALUES(2)")
+        c.rollback()
+        assert c.execute("SELECT COUNT(*) FROM caller_work").fetchone()[0]==1
+    finally:
+        if other is not None: other.close()
+        c.close()
