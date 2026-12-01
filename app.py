@@ -2113,6 +2113,7 @@ def _sports_entity_freshness_snapshot(limit=200):
 
 
 from engines.api_football_allocation_receipt import sanitize_allocation_receipt
+from engines.api_football_odds_capture_receipt import sanitize_capture_outcomes
 
 
 def _sports_statistics_diagnostic(stage):
@@ -3250,6 +3251,7 @@ def _cron_compact_payload(endpoint, result, called_at, finished_at, force=False)
                 "api_football_processed": as_int(api_football.get("processed"), 0),
                 "api_football_fixtures_count": as_int(api_football.get("fixtures_count"), 0),
                 "api_football_snapshots_inserted": as_int(api_football.get("snapshots_inserted"), 0),
+                "api_football_capture_outcomes": sanitize_capture_outcomes(api_football.get("items")),
                 "api_football_failure_categories": [
                     value for value in list(api_football.get("failure_categories") or [])[:5]
                     if value in {"AUTH_OR_ACCESS", "ACCESS_RESTRICTED", "ACCOUNT_SUSPENDED", "RATE_OR_QUOTA",

@@ -31,6 +31,7 @@ from engines.automation_domains import production_endpoint
 from engines.odds_provider_errors import KNOWN_ODDS_ERROR_CODES
 from engines.provider_access_evidence import provider_stage_evidence
 from engines.api_football_allocation_receipt import sanitize_allocation_receipt
+from engines.api_football_odds_capture_receipt import sanitize_capture_outcomes
 
 RUNNER_NAME = "nemesis_master_tick"
 SPORTS_ENDPOINT = production_endpoint('sports')
@@ -729,6 +730,7 @@ def provider_tick(base_url: str, secret: str, prefix: str, endpoint: str) -> dic
             for field in ("api_football_processed", "api_football_fixtures_count", "api_football_snapshots_inserted"):
                 value = payload.get(field)
                 result[field] = safe_count(value) if value is not None else None
+            result["api_football_capture_outcomes"] = sanitize_capture_outcomes(payload.get("api_football_capture_outcomes"))
             result["api_football_failure_categories"] = [
                 value for value in (payload.get("api_football_failure_categories") or [])[:5]
                 if value in api_football_categories
