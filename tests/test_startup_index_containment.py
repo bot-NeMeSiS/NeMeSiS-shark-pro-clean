@@ -497,3 +497,96 @@ def test_kernel_reader_inspects_iterator_before_auto_close(monkeypatch,missing_r
     monkeypatch.setattr(builtins,"open",opened)
     assert worker._observe_main_lock_candidates()==(None if missing_real_fd else {(0,19,11691)})
     assert iterator.closed
+
+
+
+@pytest.mark.parametrize("kind",["plain","unregistered_subclass","forged_attributes","closed"])
+def test_source_caller_origin_cannot_be_supplied_by_caller(tmp_path,monkeypatch,kind):
+    import tools.startup_cleanup_index_worker as worker
+    monkeypatch.setattr(worker.sys,"platform","linux")
+    factory=worker._SourceCaller if kind in {"unregistered_subclass","forged_attributes"} else sqlite3.Connection
+    conn=sqlite3.connect(tmp_path/"untrusted-origin.db",factory=factory)
+    if kind=="forged_attributes":
+        conn.startup_identity=(0,19,11691)
+        conn.default_unix_wal=True
+    if kind=="closed": conn.close()
+    try:
+        assert worker._source_caller_identity(conn) is None
+    finally:
+        conn.close()
+
+
+@native
+def test_source_origin_survives_name_replacement_without_rebinding(tmp_path):
+    import tools.startup_cleanup_index_worker as worker
+    path,c=owned(tmp_path);c.close()
+    replacement_path=tmp_path/"ready-replacement.db"
+    setup=sqlite3.connect(replacement_path)
+    setup.execute("CREATE TABLE caller_work(v)")
+    setup.execute("INSERT INTO caller_work VALUES(99)");setup.commit();setup.close()
+    c=worker._open_source_caller(path)
+    try:
+        initial=path.stat()
+        identity=(os.major(initial.st_dev),os.minor(initial.st_dev),initial.st_ino)
+        assert worker._source_caller_identity(c)==identity
+        path.rename(tmp_path/"still-open-original.db")
+        # Move a fully closed replacement; never let two different databases
+        # concurrently share the old caller's WAL/SHM sidecar names.
+        replacement_path.rename(path)
+        replaced=path.stat()
+        replacement=(os.major(replaced.st_dev),os.minor(replaced.st_dev),replaced.st_ino)
+        assert replacement!=identity
+        assert worker._source_caller_identity(c)==identity
+        assert c.execute("SELECT COUNT(*) FROM matches").fetchone()[0]==5000
+        c.execute("INSERT INTO caller_work VALUES(2)")
+        assert worker._source_caller_identity(c) is None
+        c.rollback()
+        assert c.execute("SELECT COUNT(*) FROM caller_work").fetchone()[0]==1
+        assert worker._source_caller_identity(c)==identity
+    finally:
+        c.close()
+    assert worker._source_caller_identity(c) is None
+
+
+@native
+def test_source_origin_rejects_other_open_wal_objects_and_preexisting_locks(tmp_path):
+    import tools.startup_cleanup_index_worker as worker
+    path,c=owned(tmp_path);c.close()
+    c=worker._open_source_caller(path)
+    other_path=tmp_path/"other-wal.db"
+    setup=sqlite3.connect(other_path)
+    setup.execute("CREATE TABLE fixture(v)");setup.commit();setup.close()
+    other=None
+    try:
+        assert worker._source_caller_identity(c) is not None
+        other=worker._open_source_caller(other_path)
+        # New caller cannot borrow the already existing object's provenance;
+        # two different live kernel objects also invalidate current uniqueness.
+        assert worker._source_caller_identity(other) is None
+        assert worker._source_caller_identity(c) is None
+        other.close();other=None
+        assert worker._source_caller_identity(c) is not None
+    finally:
+        if other is not None: other.close()
+        c.close()
+
+
+@native
+@pytest.mark.parametrize("observation",[None,set(),{(0,19,999),(0,19,1000)}])
+def test_source_origin_requires_complete_unique_kernel_observation(tmp_path,monkeypatch,observation):
+    import tools.startup_cleanup_index_worker as worker
+    path,c=owned(tmp_path);c.close()
+    actual=worker._observe_main_lock_candidates
+    calls=0
+    def observed():
+        nonlocal calls
+        calls+=1
+        return set() if calls==1 else observation
+    monkeypatch.setattr(worker,"_observe_main_lock_candidates",observed)
+    c=worker._open_source_caller(path)
+    monkeypatch.setattr(worker,"_observe_main_lock_candidates",actual)
+    try:
+        assert worker._source_caller_identity(c) is None
+        assert c.execute("SELECT COUNT(*) FROM matches").fetchone()[0]==5000
+    finally:
+        c.close()

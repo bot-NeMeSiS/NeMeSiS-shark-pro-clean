@@ -8,6 +8,7 @@ import subprocess
 import sys
 import time
 import threading
+import weakref
 
 INDEX = "idx_matches_startup_cleanup"
 DDL = "CREATE INDEX IF NOT EXISTS idx_matches_startup_cleanup ON matches(id, home_team, away_team, source)"
@@ -260,6 +261,70 @@ def _observe_main_lock_candidates():
     except (OSError, UnicodeError):
         return None
     return result
+
+
+# Experimental source-owned origin, deliberately NOT connected to admission or
+# App. A caller-supplied path, attribute, class or boolean is never authority.
+_source_origins = weakref.WeakKeyDictionary()
+_source_origin_lock = threading.RLock()
+
+
+class _SourceCaller(sqlite3.Connection):
+    def close(self):
+        with _source_origin_lock:
+            _source_origins.pop(self, None)
+        super().close()
+
+
+def _open_source_caller(path):
+    """Owned existing SQLite only; no App callsite yet.
+
+    Pin the supported POSIX-locking VFS via its documented URI parameter;
+    arbitrary current/default VFS, URI options and factories are not accepted.
+    https://www.sqlite.org/vfs.html
+    Capturing provenance requires no preexisting main-lock object and exactly
+    one afterward. In default unix WAL this caller itself holds a main lock,
+    so that one object is its opened object, even if its pathname was replaced.
+    Unknown/ambiguous observation leaves an ordinary usable but unbound caller.
+    No borrowed database descriptor is opened, duplicated or closed.
+    """
+    if sys.platform != "linux":
+        raise OSError("Source caller requires supported Linux unix VFS")
+    with _source_origin_lock:
+        before = _observe_main_lock_candidates()
+        uri = Path(path).resolve(strict=True).as_uri() + "?mode=rw&vfs=unix"
+        conn = sqlite3.connect(uri, uri=True, timeout=.05, factory=_SourceCaller)
+        try:
+            wal = conn.execute("PRAGMA journal_mode=WAL").fetchone()
+            conn.execute("PRAGMA schema_version").fetchone()
+            after = _observe_main_lock_candidates()
+            if before == set() and wal == ("wal",) and after is not None and len(after) == 1:
+                _source_origins[conn] = (os.getpid(), threading.get_ident(), next(iter(after)))
+            return conn
+        except BaseException:
+            conn.close()
+            raise
+
+
+def _source_caller_identity(caller):
+    """Return captured opened identity only while origin/lifecycle stay valid.
+
+    Still diagnostic, not launch permission. A future hook must compare this
+    identity with the actual target and retain every lifecycle/resource gate.
+    """
+    if type(caller) is not _SourceCaller or sys.platform != "linux":
+        return None
+    with _source_origin_lock:
+        origin = _source_origins.get(caller)
+        if origin is None or origin[:2] != (os.getpid(), threading.get_ident()):
+            return None
+        try:
+            if caller.in_transaction or caller.execute("PRAGMA journal_mode").fetchone() != ("wal",):
+                return None
+            current = _observe_main_lock_candidates()
+        except sqlite3.Error:
+            return None
+        return origin[2] if current == {origin[2]} else None
 
 
 def _new_target_descriptor(before, after, expected):
