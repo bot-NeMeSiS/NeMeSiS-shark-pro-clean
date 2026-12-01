@@ -81,7 +81,9 @@ def test_owned_actual_combinadas_initial_read_is_compact(browser,compact_cohort,
         assert metrics['total_choices']==192 and metrics['enabled_choices']==0
         page.screenshot(path=str(tmp_path/'owned-combi-current.png'))
         assert metrics['visible_choices']==0
-        assert metrics['first_title_bottom']<height
+        nav=page.locator('.v933-mobile-bottom-nav')
+        usable_bottom=min(height,nav.bounding_box()['y']) if nav.is_visible() else height
+        assert metrics['first_title_bottom']<usable_bottom
         assert metrics['height']<16444/2
         assert metrics['overflow'] is False
         before_ids=choices.evaluate_all('(els)=>els.map(e=>e.value)')
@@ -220,7 +222,9 @@ def test_actual_partial_catalogue_is_honest_and_first_fixture_discoverable(brows
             assert page.locator('[data-market-match]').count()==8
             assert page.locator('input[data-market-choice]').count()==192
             first=page.locator('[data-market-match] h3').first.bounding_box()
-            assert first['y']+first['height']<height
+            nav=page.locator('.v933-mobile-bottom-nav')
+            usable_bottom=min(height,nav.bounding_box()['y']) if nav.is_visible() else height
+            assert first['y']+first['height']<usable_bottom, {'first_title':first,'usable_bottom':usable_bottom}
             search=page.locator('.ns-market-search>summary');search.focus();page.keyboard.press('Enter')
             assert 'este total no representa todo el catálogo' in catalogue.inner_text()
         finally:context.close()
