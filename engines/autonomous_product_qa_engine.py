@@ -760,7 +760,7 @@ def _evidence_authority(origin: str) -> tuple[str, int]:
 
 
 def _regression_result_defaults(observation: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    clicks = [item for item in observation.get("navigation_clicks") or [] if isinstance(item, dict)]
+    clicks = list(observation.get("navigation_clicks") or [])
     click_result = navigation_result(clicks)
     click_pass = click_result == "PASS"
     sports = observation.get("sports_truth") or {}
@@ -789,8 +789,8 @@ def _regression_result_defaults(observation: dict[str, Any]) -> dict[str, dict[s
         and not empty_dashboard_flags
         and sports_above_fold_ratio >= .05
     )
-    mobile_clicks = [item for item in clicks if str(item.get("viewport") or "").startswith("mobile_")]
-    mobile_pass = bool(mobile_clicks) and all(item.get("clicked") and item.get("hit_target") for item in mobile_clicks)
+    mobile_clicks = [item for item in clicks if isinstance(item, dict) and str(item.get("viewport") or "").startswith("mobile_")]
+    mobile_result = navigation_result(mobile_clicks)
     journeys = {str(item.get("journey")): item for item in observation.get("journeys") or [] if isinstance(item, dict)}
     knowledge = observation.get("sports_knowledge") or {}
     rights_pass = int(knowledge.get("unsafe_media_visible") or 0) == 0
@@ -842,7 +842,7 @@ def _regression_result_defaults(observation: dict[str, Any]) -> dict[str, dict[s
         "MEDIA_RIGHTS_FAIL_CLOSED": {"status": "PASS" if rights_pass else "FAIL", "evidence": f"unsafe_media_visible={knowledge.get('unsafe_media_visible', 0)}"},
         "MOJIBAKE": {"status": "PASS" if not (text_quality.get("mojibake_matches") or []) else "FAIL", "evidence": f"mojibake={len(text_quality.get('mojibake_matches') or [])}"},
         "BROKEN_LINKS": {"status": "FAIL" if click_result == "FAIL" or any(item.get("pass") is False for item in journeys.values()) else "PASS" if click_pass and all(item.get("pass") is True for item in journeys.values()) else "NOT_RUN", "evidence": f"journeys={len(journeys)}; js_errors={len(runtime.get('js_errors') or [])}"},
-        "MOBILE_BOTTOM_NAV": {"status": "PASS" if mobile_pass else "FAIL", "evidence": f"mobile_taps={len(mobile_clicks)}"},
+        "MOBILE_BOTTOM_NAV": {"status": mobile_result, "evidence": f"mobile_taps={len(mobile_clicks)}"},
         "NO_TEXT_BORDER_COLLISION": {
             "status": "PASS" if layout_observed and not (collision_types & text_collision_types) else "FAIL" if layout_observed else "NOT_RUN",
             "evidence": f"captures={int(layout.get('captures') or 0)}; collisions={int(layout.get('collisions') or 0)}; types={sorted(collision_types)}",

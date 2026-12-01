@@ -17,6 +17,7 @@ def assert_consumers(click,success):
     assert bool([item for item in detect_product_qa_issues(observation) if item['category']=='NAVIGATION']) is (verdict=='FAIL')
     defaults=_regression_result_defaults(observation)
     assert defaults['TOPBAR_REAL_NAVIGATION']['status']==verdict
+    assert defaults['MOBILE_BOTTOM_NAV']['status']==verdict
     assert _mobile_navigation_journey([click],'mobile_390x844')['pass'] is (None if verdict=='NOT_RUN' else success)
 
 

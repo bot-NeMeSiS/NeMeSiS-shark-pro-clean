@@ -42,3 +42,4 @@ def test_aggregate_preserves_observed_failures_without_filling_gaps(statuses,exp
 def test_invalid_record_does_not_disappear_beside_a_success(invalid):
     from engines.autonomous_product_qa_engine import navigation_result
     assert navigation_result([recorded_click(),invalid])=="NOT_RUN"
+    assert _regression_result_defaults({"navigation_clicks":[recorded_click(),invalid]})["TOPBAR_REAL_NAVIGATION"]["status"]=="NOT_RUN"
