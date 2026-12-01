@@ -14,5 +14,6 @@ body.ns-app .v933-filter-tabs[data-picks-workspace-nav] > a { min-height: 45px; 
 .ns-market-quotes>summary small{display:block;color:#c1d3df}
 .ns-market-quotes{margin-top:8px;border-top:1px solid #304a60}
 .ns-market-search .ns-market-filters{margin-bottom:12px}
+.ns-combis>.ns-market-intro{margin-block:0;padding-block:0}
 
 .ns-market-catalogue>.ns-combi-warning{margin-block:0;padding-block:6px}
