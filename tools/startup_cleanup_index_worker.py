@@ -239,12 +239,14 @@ def _observe_main_lock_candidates():
         return None
     result = set()
     try:
-        # Keep the directory iterator alive while inspecting its own entry.
+        # Exhausting scandir closes its descriptor even inside a with-block.
+        # Inspect while iterating; do not materialize names and then read a
+        # now-closed iterator's own fdinfo. Genuine missing input stays UNKNOWN.
         with os.scandir("/proc/self/fdinfo") as entries:
-            names = [entry.name for entry in entries]
-            if len(names) > 32:
-                return None
-            for name in names:
+            for index, entry in enumerate(entries):
+                if index >= 32:
+                    return None
+                name = entry.name
                 if not name.isdecimal():
                     return None
                 with open("/proc/self/fdinfo/" + name, "r", encoding="ascii") as handle:

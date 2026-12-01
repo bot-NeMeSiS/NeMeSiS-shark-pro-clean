@@ -459,3 +459,41 @@ def test_owned_wal_kernel_observation_keeps_distinct_open_objects_separate(tmp_p
     finally:
         if other is not None: other.close()
         c.close()
+
+
+@pytest.mark.parametrize("missing_real_fd",[False,True])
+def test_kernel_reader_inspects_iterator_before_auto_close(monkeypatch,missing_real_fd):
+    import builtins
+    import io
+    from types import SimpleNamespace
+    import tools.startup_cleanup_index_worker as worker
+    class AutoClosingIterator:
+        closed=False
+        index=0
+        def __enter__(self): return self
+        def __exit__(self,*args): self.closed=True
+        def __iter__(self): return self
+        def __next__(self):
+            if self.index==3:
+                self.closed=True
+                raise StopIteration
+            name=("0","1","5")[self.index];self.index+=1
+            return SimpleNamespace(name=name)
+    iterator=AutoClosingIterator()
+    original_scandir=worker.os.scandir
+    original_open=builtins.open
+    def entries(path):
+        return iterator if path=="/proc/self/fdinfo" else original_scandir(path)
+    def opened(path,*args,**kwargs):
+        if not str(path).startswith("/proc/self/fdinfo/"):
+            return original_open(path,*args,**kwargs)
+        name=str(path).rsplit("/",1)[-1]
+        if (name=="5" and iterator.closed) or (name=="1" and missing_real_fd):
+            raise FileNotFoundError("controlled fdinfo closure")
+        text=("lock: 1: POSIX ADVISORY READ %d 00:13:11691 1073741826 1073742335" % os.getpid()) if name=="0" else "pos: 0"
+        return io.StringIO(text)
+    monkeypatch.setattr(worker.sys,"platform","linux")
+    monkeypatch.setattr(worker.os,"scandir",entries)
+    monkeypatch.setattr(builtins,"open",opened)
+    assert worker._observe_main_lock_candidates()==(None if missing_real_fd else {(0,19,11691)})
+    assert iterator.closed
