@@ -4607,6 +4607,15 @@ def _seed_core_unlocked():
     _startup_step("startup_database", init_db)
     catalog_started = time.monotonic()
     conn = db()
+    try:
+        _seed_catalog_on_connection(conn)
+    finally:
+        conn.close()
+
+    _log_sports_stage_duration("startup_seed_catalog", catalog_started)
+
+
+def _seed_catalog_on_connection(conn):
     cur = conn.cursor()
     for key, name, scope, country, region, tier, strategy, tags in COMPETITION_SEEDS:
         cur.execute(
@@ -4714,9 +4723,7 @@ def _seed_core_unlocked():
             ),
         )
     conn.commit()
-    conn.close()
 
-    _log_sports_stage_duration("startup_seed_catalog", catalog_started)
 
 
 def seed_core():
