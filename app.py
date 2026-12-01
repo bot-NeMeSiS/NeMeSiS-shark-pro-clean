@@ -4021,6 +4021,13 @@ def _startup_step(label, callback, *args):
 
 def init_db():
     conn = db()
+    try:
+        _init_db_on_connection(conn)
+    finally:
+        conn.close()
+
+
+def _init_db_on_connection(conn):
     cur = conn.cursor()
     try:
         ensure_crest_logo_schema(conn)
@@ -4501,7 +4508,7 @@ def init_db():
     _startup_step("startup_automation_schema", ensure_automation_schema_conn, conn)
     _startup_step("startup_admin", bootstrap_admin_from_env, conn)
     conn.commit()
-    conn.close()
+
 
 
 COMPETITION_SEEDS = [
