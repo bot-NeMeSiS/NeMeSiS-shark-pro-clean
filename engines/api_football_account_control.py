@@ -342,9 +342,27 @@ class Account:
             if date_ok and status is not None and dr == 0:
                 c.execute("UPDATE af_account_days SET exhausted_at=max(COALESCE(exhausted_at,0),?) WHERE credential_id=? AND day_utc=?",
                           (date,self.identity,day["day_utc"]))
+            # A dated successful response with no quota fields says nothing
+            # new about the last complete numerical cohort. Keep that cohort's
+            # original clock; it still expires and cannot grant a new upgrade.
+            try:
+                quota_names = {"x-ratelimit-requests-limit", "x-ratelimit-requests-remaining",
+                               "x-ratelimit-limit", "x-ratelimit-remaining", "retry-after"}
+                opaque_success = (date_ok and status == 200 and
+                                  not quota_names.intersection(str(k).lower() for k in headers.keys()))
+            except (AttributeError, TypeError, ValueError):
+                opaque_success = False
             complete = (date_ok and status in (200,429) and dl is not None
                         and dr is not None and dr <= dl and ml is not None
                         and mr is not None and mr <= ml)
+            # Zero remaining is an explicit restriction even without the
+            # companion limit fields. An older response cannot replace newer
+            # minute evidence; this clock belongs to the minute restriction.
+            if (date_ok and status is not None and mr == 0 and
+                    date >= max(day["minute_at"] or 0, day["header_at"] or 0, day["ceiling_guard_at"] or 0)):
+                c.execute("UPDATE af_account_days SET minute_remaining=0,minute_at=?,minute_anchor=? "
+                          "WHERE credential_id=? AND day_utc=?",
+                          (date,day["admitted"]-day["refunded"],self.identity,day["day_utc"]))
             restriction_at = date if date_ok else now+1
             authority_at = max(day["header_at"] or 0,day["ceiling_guard_at"] or 0)
             if not complete and status is not None and restriction_at >= authority_at:
@@ -355,7 +373,7 @@ class Account:
                 if lower_day or lower_minute:
                     c.execute("UPDATE af_account_days SET daily_limit=?,minute_limit=?,last_complete=0,ceiling_guard_at=? WHERE credential_id=? AND day_utc=?",
                               (dl if lower_day else day["daily_limit"], ml if lower_minute else day["minute_limit"], max(day["ceiling_guard_at"] or 0,restriction_at), self.identity,day["day_utc"]))
-            if not complete and (day["header_at"] is None or row["at"] >= day["header_at"]):
+            if not complete and not opaque_success and (day["header_at"] is None or row["at"] >= day["header_at"]):
                 c.execute("UPDATE af_account_days SET last_complete=0 WHERE credential_id=? AND day_utc=?",
                           (self.identity,day["day_utc"]))
                 return safe
@@ -386,11 +404,12 @@ class Account:
                 minute_limit = ml if newer and status != 429 or day["minute_limit"] is None else min(day["minute_limit"],ml)
                 coherent = day_limit == dl and minute_limit == ml
                 minute_upgrade = newer and status == 200 and day["minute_limit"] is not None and ml > day["minute_limit"]
+                minute_upgrade = minute_upgrade and (day["minute_at"] is None or date > day["minute_at"])
                 minute_remaining = max(0,mr-unproven) if minute_upgrade or day["minute_at"] is None or day["minute_at"] <= now-60 else min(max(0,day["minute_remaining"]-(day["admitted"]-day["refunded"]-day["minute_anchor"])),max(0,mr-unproven))
                 c.execute("UPDATE af_account_days SET upper_used=?,daily_limit=?,minute_limit=?,"
                           "header_at=?,last_complete=?,minute_remaining=?,minute_at=?,minute_anchor=?,capture_anchor=? "
                           "WHERE credential_id=? AND day_utc=?",
-                          (upper,day_limit,minute_limit,date,int(coherent),minute_remaining,date if newer else day["minute_at"],day["admitted"]-day["refunded"],(day["admitted"]-day["refunded"] if coherent else day["capture_anchor"]),
+                          (upper,day_limit,minute_limit,date,int(coherent),minute_remaining,max(date, day["minute_at"] or date) if newer else day["minute_at"],day["admitted"]-day["refunded"],(day["admitted"]-day["refunded"] if coherent else day["capture_anchor"]),
                            self.identity,day["day_utc"]))
             else:
                 c.execute("UPDATE af_account_days SET upper_used=max(COALESCE(upper_used,0),?) "
