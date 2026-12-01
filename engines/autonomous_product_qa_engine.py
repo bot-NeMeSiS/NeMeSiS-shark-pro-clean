@@ -270,6 +270,21 @@ def _issue(
     }
 
 
+def navigation_click_succeeded(click: dict[str, Any]) -> bool:
+    """An exact navigation requires an observed successful document response."""
+    status = click.get("http_status")
+    expected = click.get("expected_path") or click.get("expected")
+    actual = click.get("actual_path") or click.get("actual")
+    return (
+        type(status) is int and 200 <= status < 300
+        and isinstance(expected, str) and bool(expected)
+        and isinstance(actual, str) and actual == expected
+        and click.get("clicked") is True
+        and click.get("hit_target") is True
+        and click.get("page_ready") is True
+    )
+
+
 def detect_product_qa_issues(observation: dict[str, Any], *, detected_at: str | None = None) -> list[dict[str, Any]]:
     """Turn browser observations into deterministic, explainable issues."""
     at = _now(detected_at)
@@ -284,8 +299,8 @@ def detect_product_qa_issues(observation: dict[str, Any], *, detected_at: str | 
         clicked = bool(click.get("clicked"))
         ready = bool(click.get("page_ready", True))
         hit_target = bool(click.get("hit_target", True))
-        status = int(click.get("http_status") or 0)
-        if clicked and hit_target and ready and actual == expected and status < 500:
+        status = click.get("http_status") if type(click.get("http_status")) is int else None
+        if navigation_click_succeeded(click):
             continue
         label = str(click.get("element") or click.get("label") or "navigation")
         issues.append(_issue(
@@ -731,12 +746,7 @@ def _evidence_authority(origin: str) -> tuple[str, int]:
 
 def _regression_result_defaults(observation: dict[str, Any]) -> dict[str, dict[str, Any]]:
     clicks = [item for item in observation.get("navigation_clicks") or [] if isinstance(item, dict)]
-    click_pass = bool(clicks) and all(
-        item.get("clicked") and item.get("hit_target") and item.get("page_ready")
-        and int(item.get("http_status") or 0) < 500
-        and str(item.get("actual_path") or "").startswith(str(item.get("expected_path") or ""))
-        for item in clicks
-    )
+    click_pass = bool(clicks) and all(navigation_click_succeeded(item) for item in clicks)
     sports = observation.get("sports_truth") or {}
     sports_pass = int(sports.get("confirmed_live_count") or 0) == int(sports.get("displayed_live_count") or 0)
     ft_pass = int(sports.get("ft_rendered_live") or 0) == 0
