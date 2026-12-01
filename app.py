@@ -26855,6 +26855,7 @@ def admin_sentinel_codex_outbox_page():
 
 def v915_admin_workforce_status() -> dict:
     """Build the admin-safe V915 workforce status without exposing secrets."""
+    from engines.automation_orchestrator_engine import workforce_visual_evidence_view
     summary = v915_automated_workforce_runtime_summary()
     full_run = v917_workforce_full_run_runtime_summary()
     post_deploy = v918_post_deploy_runtime_summary()
@@ -26895,6 +26896,7 @@ def v915_admin_workforce_status() -> dict:
         "browser_gate": browser_gate,
         "artifact_gate": artifact_gate,
         "v921_gate": v921_gate,
+        "visual_evidence": workforce_visual_evidence_view(v921_gate),
         "v933_state": v933_state,
         "latest_run": latest_run,
         "workers": workers,
@@ -30080,15 +30082,20 @@ def v919_browser_qa_results_gate_runtime_summary() -> dict:
         comparison = json.loads(comparison_path.read_text(encoding="utf-8-sig", errors="replace")) if comparison_path.exists() else {}
     except Exception:
         comparison = {}
+    queue_readable = False
     try:
-        queue_payload = json.loads(queue_path.read_text(encoding="utf-8-sig", errors="replace")) if queue_path.exists() else []
+        queue_present = queue_path.exists()
+        queue_payload = json.loads(queue_path.read_text(encoding="utf-8-sig", errors="replace")) if queue_present else []
+        queue_readable = queue_present and (isinstance(queue_payload, list) or (isinstance(queue_payload, dict) and isinstance(queue_payload.get("items"), list)))
     except Exception:
         queue_payload = []
     queue_items = queue_payload.get("items") if isinstance(queue_payload, dict) else queue_payload
     if not isinstance(queue_items, list):
         queue_items = []
-    desktop_count = len([p for p in (results_dir / "desktop").glob("*") if p.is_file() and p.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"} and p.stat().st_size > 0]) if (results_dir / "desktop").exists() else 0
-    mobile_count = len([p for p in (results_dir / "mobile").glob("*") if p.is_file() and p.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"} and p.stat().st_size > 0]) if (results_dir / "mobile").exists() else 0
+    desktop_present = (results_dir / "desktop").exists()
+    mobile_present = (results_dir / "mobile").exists()
+    desktop_count = len([p for p in (results_dir / "desktop").glob("*") if p.is_file() and p.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"} and p.stat().st_size > 0]) if desktop_present else 0
+    mobile_count = len([p for p in (results_dir / "mobile").glob("*") if p.is_file() and p.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"} and p.stat().st_size > 0]) if mobile_present else 0
     valid_screenshots = desktop_count + mobile_count
     results_json_found = (results_dir / "browser_qa_result.json").exists()
     comparison_found = (results_dir / "reference_comparison.json").exists() or (results_dir / "browser_reference_comparison.json").exists() or comparison_path.exists()
@@ -30115,6 +30122,7 @@ def v919_browser_qa_results_gate_runtime_summary() -> dict:
         "v919_mobile_screenshots_count": mobile_count,
         "v919_valid_screenshots_count": valid_screenshots,
         "v919_import_status": import_status,
+        "v919_count_availability": {"queue": queue_readable, "screenshots": desktop_present and mobile_present},
         "v919_visual_queue_total": len(queue_items),
         "v919_visual_queue_blocked": blocked,
         "v919_visual_queue_ready": ready,
@@ -30156,6 +30164,7 @@ def v920_browser_qa_artifacts_runtime_summary() -> dict:
     return {
         "v920_browser_qa_execution_status": execution_status,
         "v920_artifacts_found": artifacts_found,
+        "v920_count_availability": v919.get("v919_count_availability"),
         "v920_valid_screenshots_count": valid_screenshots,
         "v920_desktop_screenshots_count": int(v919.get("v919_desktop_screenshots_count") or 0),
         "v920_mobile_screenshots_count": int(v919.get("v919_mobile_screenshots_count") or 0),
@@ -30205,6 +30214,7 @@ def v921_browser_qa_artifact_run_runtime_summary() -> dict:
         "v921_github_action_attempted": bool(github_attempted),
         "v921_github_action_status": "GITHUB_ACTION_READY" if github_action_available else "GITHUB_ACTION_MISSING",
         "v921_artifacts_found": bool(v920.get("v920_artifacts_found")),
+        "v921_count_availability": v920.get("v920_count_availability"),
         "v921_valid_screenshots_count": valid_screenshots,
         "v921_desktop_screenshots_count": desktop_count,
         "v921_mobile_screenshots_count": mobile_count,

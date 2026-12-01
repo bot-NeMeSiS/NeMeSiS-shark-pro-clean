@@ -10,17 +10,20 @@
 {% set v921_gate = workforce.v921_gate or {} %}
 {% set v933_state = workforce.v933_state or {} %}
 {% set latest_run = workforce.latest_run if workforce.latest_run is mapping else {} %}
-{% set queue_total = v921_gate.v921_visual_queue_total or artifact_gate.v920_visual_queue_total or browser_gate.v919_visual_queue_total or 0 %}
-{% set queue_blocked = v921_gate.v921_visual_queue_blocked or artifact_gate.v920_visual_queue_blocked or browser_gate.v919_visual_queue_blocked or 0 %}
-{% set queue_ready = v921_gate.v921_visual_queue_ready or artifact_gate.v920_visual_queue_ready or browser_gate.v919_visual_queue_ready or 0 %}
-{% set screenshots = v933_state.v933_browser_screenshots or v921_gate.v921_valid_screenshots_count or artifact_gate.v920_valid_screenshots_count or browser_gate.v919_valid_screenshots_count or 0 %}
-{% set browser_status = v921_gate.v921_browser_qa_environment_status or artifact_gate.v920_browser_qa_execution_status or browser_gate.v919_browser_qa_discovery_status or 'PACKAGE_MISSING' %}
+{% set visual = workforce.visual_evidence if workforce.visual_evidence is mapping else {} %}
+{% set queue_total = visual.get('queue_total') %}
+{% set queue_blocked = visual.get('queue_blocked') %}
+{% set queue_ready = visual.get('queue_ready') %}
+{% set screenshots = visual.get('screenshots') %}
+{% set browser_status = visual.get('browser_status') or 'Evidencia por comprobar' %}
 {% set next_step = v921_gate.v921_next_required_action or artifact_gate.v920_next_required_action or browser_gate.v919_next_required_action or post_deploy.v918_next_required_action or workforce.next_action or 'run_browser_qa_or_upload_artifacts' %}
 
 <div class="v933-page v933-admin-command-center v933-admin-workforce" data-v933-template="admin_automation_workforce" data-v933-reference="canonical-admin-automation">
   {{ page_header(ui('Herramientas de comprobación'), ui('Disponibilidad de componentes y resultados guardados. Este inventario no acredita vigilancia continua.'), 'automation', [{'label':'Sentinel','href':'/admin/autonomous-company-sentinel','icon':'shield'},{'label':'Navegación','href':'/admin/navigation-integrity','primary':true,'icon':'routes'}]) }}
 
-  {% if not screenshots %}
+  {% if visual.get('state') != 'RECORDED' %}
+    {{ executive_focus(ui('Evidencia por comprobar'), ui('Los recuentos de la cola no permiten una lectura conjunta fiable. No se completan con datos de otras revisiones.'), 'Revisar Browser QA', '#v936-browser-qa', ui('Pendiente de comprobación'), 'warning', 'Abrir Sentinel', '/admin/autonomous-company-sentinel') }}
+  {% elif screenshots == 0 %}
     {{ executive_focus('Obtener evidencia visual antes de certificar', 'Los workers pueden estar instalados y los checks en verde, pero la decisión de release necesita capturas reales revisables.', 'Revisar Browser QA', '#v936-browser-qa', 'Evidencia pendiente', 'warning', 'Abrir Sentinel', '/admin/autonomous-company-sentinel') }}
   {% elif queue_blocked %}
     {{ executive_focus('Convertir capturas en una cola accionable', 'Asocia evidencia válida a cada gap y mantén bloqueado cualquier item sin screenshot.', 'Revisar cola visual', '#v936-browser-qa', 'Acción requerida', 'warning', 'Abrir Sentinel', '/admin/autonomous-company-sentinel') }}
@@ -33,9 +36,9 @@
   <section class="v933-kpi-grid is-six">
     {{ kpi_card(ui('Componentes base'), ui('Disponibles') if summary.v916_workforce_core_ready is sameas true else ui('Disponibilidad por comprobar'), ui('{count} componentes listados', count=workforce.workers|length), 'blue' if summary.v916_workforce_core_ready is sameas true else 'warning', 'automation') }}
     {{ kpi_card('Deploy hook', 'Configurado' if summary.v916_deploy_hook_configured else 'Pendiente', 'Solo desde entorno seguro', 'success' if summary.v916_deploy_hook_configured else 'warning', 'rocket') }}
-    {{ kpi_card('Browser QA', browser_status, (screenshots|string) ~ ' capturas válidas', 'success' if screenshots else 'warning', 'image') }}
-    {{ kpi_card('Cola visual', queue_blocked, 'bloqueados de ' ~ queue_total, 'warning' if queue_blocked else 'success', 'target') }}
-    {{ kpi_card('Listo para Codex', queue_ready, 'Con evidencia asociada', 'cyan', 'check') }}
+    {{ kpi_card('Browser QA', browser_status, ((screenshots|string) if screenshots is not none else '—') ~ ' archivos registrados', 'warning', 'image') }}
+    {{ kpi_card('Cola visual', queue_blocked if queue_blocked is not none else '—', 'bloqueados de ' ~ ((queue_total|string) if queue_total is not none else '—'), 'warning', 'target') }}
+    {{ kpi_card(ui('Marcados para revisión'), queue_ready if queue_ready is not none else '—', ui('Estado registrado; pendiente de comprobar'), 'warning', 'check') }}
     {{ kpi_card('Secret Guard', ui('Disponible') if summary.v916_secret_guard_ready is sameas true else ui('Disponibilidad por comprobar'), ui('La presencia del componente no acredita una revisión.'), 'blue' if summary.v916_secret_guard_ready is sameas true else 'warning', 'shield') }}
   </section>
 
@@ -88,7 +91,7 @@
     </div>
 
     <aside class="v933-side-stack">
-      <section class="v933-admin-panel"><header><div><h2>Browser QA</h2><p>Evidencia visual real.</p></div>{{ status_chip(browser_status,'success' if screenshots else 'warning') }}</header><div class="v933-admin-panel-body"><div class="v933-truth-list"><div>{{ icon('image') }}<span><strong>Capturas válidas</strong><small>{{ screenshots }}</small></span></div><div>{{ icon('target') }}<span><strong>Cola total</strong><small>{{ queue_total }} items</small></span></div><div>{{ icon('alert') }}<span><strong>Bloqueados</strong><small>{{ queue_blocked }} sin evidencia</small></span></div><div>{{ icon('check') }}<span><strong>Listos</strong><small>{{ queue_ready }} con screenshot</small></span></div></div><p class="v933-safe-copy">Pixel-perfect permanece bloqueado hasta tener capturas reales, comparación humana y cero gaps corregibles.</p></div></section>
+      <section class="v933-admin-panel"><header><div><h2>Browser QA</h2><p>Evidencia visual real.</p></div>{{ status_chip(browser_status,'warning') }}</header><div class="v933-admin-panel-body"><div class="v933-truth-list"><div>{{ icon('image') }}<span><strong>Archivos de captura</strong><small>{{ screenshots if screenshots is not none else "—" }}</small></span></div><div>{{ icon('target') }}<span><strong>Cola total</strong><small>{{ queue_total if queue_total is not none else "—" }} items</small></span></div><div>{{ icon('alert') }}<span><strong>Bloqueados</strong><small>{{ queue_blocked if queue_blocked is not none else "—" }} sin evidencia</small></span></div><div>{{ icon('check') }}<span><strong>Marcados para revisión</strong><small>{{ queue_ready if queue_ready is not none else "—" }}</small></span></div></div><p class="v933-safe-copy">{{ ui("Pertenencia y fecha por comprobar") }}. {{ ui("Un resumen numérico no acredita capturas de la misma ejecución ni el estado actual.") }}</p><p class="v933-safe-copy">Pixel-perfect permanece bloqueado hasta tener capturas reales, comparación humana y cero gaps corregibles.</p></div></section>
 
       <section class="v933-admin-panel"><header><div><h2>Deploy y seguridad</h2><p>Estados separados.</p></div></header><div class="v933-admin-panel-body"><div class="v933-truth-list"><div>{{ icon('rocket') }}<span><strong>Deploy automático</strong><small>{{ 'Habilitado' if summary.v915_automated_deploy_enabled else 'Desactivado' }}</small></span>{{ status_chip('Activo' if summary.v915_automated_deploy_enabled else 'Seguro','warning' if summary.v915_automated_deploy_enabled else 'success') }}</div><div>{{ icon('lock') }}<span><strong>Deploy hook</strong><small>{{ 'Configurado' if summary.v916_deploy_hook_configured else 'Pendiente' }}</small></span></div><div>{{ icon('shield') }}<span><strong>Secret Guard</strong><small>{{ ui('Disponible') if summary.v916_secret_guard_ready is sameas true else ui('Disponibilidad por comprobar') }}</small></span></div><div>{{ icon('shield') }}<span><strong>Post-deploy Sentinel</strong><small>{{ ui('Disponible') if summary.v916_post_deploy_sentinel_ready is sameas true else ui('Disponibilidad por comprobar') }}</small></span></div></div></div></section>
 

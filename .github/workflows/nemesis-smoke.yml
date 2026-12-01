@@ -177,6 +177,7 @@ jobs:
             tests/test_pick_assessment_once.py \
             tests/test_picks_render_only_context.py \
             tests/test_picks_navigation_truth.py \
+            tests/test_workforce_visual_evidence.py \
             tests/test_match_field_availability.py \
             tests/test_browser_network_diagnostics.py \
             tests/test_companyos_scheduler_lock.py \
