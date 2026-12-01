@@ -196,3 +196,34 @@ def test_catalogue_clock_label_uses_its_own_scope(app_module,scope,stamp,label):
         assert 'Hora de cuota confirmada por proveedor' not in html
     assert '<script>clock</script>' not in html
     if stamp:assert '&lt;script&gt;clock&lt;/script&gt;' in html
+
+@pytest.mark.parametrize('width,height',[(320,844),(1345,638)])
+def test_actual_partial_catalogue_is_honest_and_first_fixture_discoverable(browser,compact_cohort,width,height):
+    p=compact_cohort;fixed=datetime.fromisoformat(p['fixed']);past=fixed-timedelta(days=1)
+    filler=[p['query']+'-past-'+str(i) for i in range(1994)]
+    try:
+        with sqlite3.connect(p['a'].DB_PATH) as conn:
+            conn.executemany('INSERT INTO matches(id,external_id,sport_key,match_date,kickoff_iso,home_team,away_team,status,source,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)',[
+                (mid,str(920000000+i),'soccer',past.date().isoformat(),past.isoformat(),
+                 p['query']+' Earlier '+str(i),'Owned earlier opponent','FT','api_football_live',fixed.isoformat())
+                for i,mid in enumerate(filler)])
+        center=store.read_center(p['a'].DB_PATH,p['user'],catalogue_filters={'q':p['query']},now=fixed)
+        assert center['catalogue']['truncated'] is True
+        assert center['catalogue']['scan_limit']==2000 and center['catalogue']['total']==8
+        context=browser.new_context(viewport={'width':width,'height':height},java_script_enabled=False)
+        context.add_cookies([{'name':p['cookie_name'],'value':p['cookie'],'url':p['base'],'httpOnly':True}])
+        context.route('**/*',lambda route:route.continue_() if route.request.method=='GET' and route.request.url.startswith(p['base']+'/') else route.abort())
+        try:
+            page=context.new_page();assert page.goto(p['base']+'/combinadas?q='+p['query'],wait_until='networkidle').status==200
+            catalogue=page.locator('[data-combi-catalogue]')
+            assert re.search(r'(?:límite|parcial).{0,80}2000',catalogue.inner_text())
+            assert page.locator('[data-market-match]').count()==8
+            assert page.locator('input[data-market-choice]').count()==192
+            first=page.locator('[data-market-match] h3').first.bounding_box()
+            assert first['y']+first['height']<height
+            search=page.locator('.ns-market-search>summary');search.focus();page.keyboard.press('Enter')
+            assert 'este total no representa todo el catálogo' in catalogue.inner_text()
+        finally:context.close()
+    finally:
+        with sqlite3.connect(p['a'].DB_PATH) as conn:
+            conn.executemany('DELETE FROM matches WHERE id=?',[(mid,) for mid in filler])
