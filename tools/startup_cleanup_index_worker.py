@@ -3,15 +3,110 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import stat
 import subprocess
 import sys
 import time
+import threading
 
 INDEX = "idx_matches_startup_cleanup"
 DDL = "CREATE INDEX IF NOT EXISTS idx_matches_startup_cleanup ON matches(id, home_team, away_team, source)"
 ADDRESS_BYTES = 48 * 1024 * 1024
 RESERVE_BYTES = 32 * 1024 * 1024
 MAX_SECONDS = 2.0
+
+# Local mutex plus an inherited OS lease; neither is a bound on OS latency.
+_launch_lock = threading.Lock()
+_pending_children = []
+
+
+def _lease_path():
+    # One host/UID-wide slot, not one slot per database or web process.
+    # This file is never unlinked: replacing its inode would split exclusion.
+    return Path("/tmp") / ("nemesis-startup-index-%d.lock" % os.getuid())
+
+
+class _ProcessLease:
+    def __init__(self, fd):
+        self.fd = fd
+
+    def close(self):
+        if self.fd is not None:
+            fd, self.fd = self.fd, None
+            # Do NOT LOCK_UN: the inherited open-file description must continue
+            # to hold the lease if a live child outlasts its parent.
+            os.close(fd)
+
+
+def _acquire_process_lease():
+    import fcntl
+    path = _lease_path()
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
+    try:
+        opened = os.fstat(fd)
+        if not (stat.S_ISREG(opened.st_mode) and opened.st_uid == os.getuid()
+                and opened.st_nlink == 1):
+            raise OSError("Invalid startup admission file")
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(fd)
+            return None
+        current = path.stat(follow_symlinks=False)
+        if (opened.st_dev, opened.st_ino) != (current.st_dev, current.st_ino):
+            raise OSError("Startup admission file replaced")
+        return _ProcessLease(fd)
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _release_child_lease(child):
+    lease = getattr(child, "_startup_index_lease", None)
+    if lease is not None:
+        lease.close()
+        child._startup_index_lease = None
+
+
+def _poll(child):
+    try:
+        return child.poll()
+    except OSError:
+        return None
+
+
+def _close_reaped_pipes(child):
+    for name in ("stdin", "stdout", "stderr"):
+        pipe = getattr(child, name, None)
+        if pipe is not None:
+            try:
+                pipe.close()
+            except OSError:
+                pass
+
+
+def _reap_pending():
+    """Poll only: retain ownership/admission until exit is actually observed."""
+    for child in list(_pending_children):
+        if _poll(child) is not None:
+            _close_reaped_pipes(child)
+            _release_child_lease(child)
+            _pending_children.remove(child)
+    return not _pending_children
+
+
+def _stop_or_retain(child):
+    if _poll(child) is None:
+        try:
+            child.kill()
+        except OSError:
+            pass
+    if _poll(child) is None:
+        # Never wait past the deadline or pretend kill means reaped/rolled back.
+        _pending_children.append(child)
+    else:
+        _close_reaped_pipes(child)
+        _release_child_lease(child)
 
 
 def admit(*, caller_in_transaction, memory_limit, memory_current, free_bytes, remaining):
@@ -29,7 +124,21 @@ def admit(*, caller_in_transaction, memory_limit, memory_current, free_bytes, re
 
 
 def run_owned(path, *, caller, memory_limit, memory_current, free_bytes, remaining):
-    """Caller owns lifecycle and supplies current bounded admission observations."""
+    """Prototype: no caller mutation; unresolved children retain local admission."""
+    started = time.monotonic()
+    if not _launch_lock.acquire(blocking=False):
+        return {"status": "DEFER_LOCAL_WORKER_BUSY"}
+    try:
+        if not _reap_pending():
+            return {"status": "DEFER_UNREAPED_CHILD"}
+        return _run_owned(path, caller=caller, memory_limit=memory_limit,
+                          memory_current=memory_current, free_bytes=free_bytes,
+                          remaining=remaining, started=started)
+    finally:
+        _launch_lock.release()
+
+
+def _run_owned(path, *, caller, memory_limit, memory_current, free_bytes, remaining, started):
     reason = admit(caller_in_transaction=caller.in_transaction,
                    memory_limit=memory_limit, memory_current=memory_current,
                    free_bytes=free_bytes, remaining=remaining)
@@ -37,32 +146,49 @@ def run_owned(path, *, caller, memory_limit, memory_current, free_bytes, remaini
         return {"status": reason}
     if sys.platform != "linux":
         return {"status": "UNSUPPORTED_CONTAINMENT"}
-    database = Path(path).resolve(strict=True)
-    if not database.is_file():
-        return {"status": "INVALID_DATABASE"}
-    deadline = time.monotonic() + remaining
-    command = [sys.executable, "-I", "-S", str(Path(__file__).resolve()), "--child"]
-    request = json.dumps({"path": str(database), "deadline": deadline}) + "\n"
+    deadline = started + remaining
     child = None
+    lease = None
     try:
+        lease = _acquire_process_lease()
+        if lease is None:
+            return {"status": "DEFER_PROCESS_WORKER_BUSY"}
+        database = Path(path).resolve(strict=True)
+        if not database.is_file():
+            return {"status": "INVALID_DATABASE"}
+        # Necessary path check only: PRAGMA does NOT expose the inode opened by
+        # SQLite. Replacement/opened-handle binding remains a release gate.
+        main_paths = [row[2] for row in caller.execute("PRAGMA database_list")
+                      if row[1] == "main"]
+        if len(main_paths) != 1 or not main_paths[0]:
+            return {"status": "CALLER_IDENTITY_UNKNOWN"}
+        if Path(main_paths[0]).resolve(strict=True) != database:
+            return {"status": "CALLER_TARGET_MISMATCH"}
+        command = [sys.executable, "-I", "-S", str(Path(__file__).resolve()), "--child"]
+        request = json.dumps({"path": str(database), "deadline": deadline,
+                              "admission_fd": lease.fd, "admission_path": str(_lease_path())}) + "\n"
+        if time.monotonic() >= deadline:
+            # OS resolution may itself overrun; do not launch or claim a hard bound.
+            return {"status": "DEFER_DEADLINE_BEFORE_LAUNCH"}
         # No inherited credentials, application initialization, shell or network.
         child = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                 stderr=subprocess.DEVNULL, env={}, close_fds=True)
+                                 stderr=subprocess.DEVNULL, env={}, close_fds=True,
+                                 pass_fds=(lease.fd,))
+        child._startup_index_lease = lease
         out, _ = child.communicate(request.encode(), timeout=max(.001, deadline-time.monotonic()))
         if child.returncode != 0 or len(out) > 1024:
-            return {"status": "CHILD_FAILED"}
+            return {"status": "OUTCOME_UNKNOWN"}
         result = json.loads(out)
-        return result if result in ({"status": "READY"}, {"status": "FALLBACK"}) else {"status": "INVALID_RECEIPT"}
+        return result if result in ({"status": "READY"}, {"status": "FALLBACK"}, {"status": "OUTCOME_UNKNOWN"}) else {"status": "OUTCOME_UNKNOWN"}
     except subprocess.TimeoutExpired:
-        child.kill()
-        child.communicate()
-        return {"status": "DEADLINE"}
-    except (OSError, ValueError):
-        return {"status": "CHILD_FAILED"}
+        return {"status": "OUTCOME_UNKNOWN"}
+    except (OSError, ValueError, sqlite3.Error):
+        return {"status": "OUTCOME_UNKNOWN" if child is not None else "CHILD_NOT_STARTED"}
     finally:
-        if child is not None and child.poll() is None:
-            child.kill()
-            child.communicate()
+        if child is not None:
+            _stop_or_retain(child)
+        elif lease is not None:
+            lease.close()
 
 
 def child_main():
@@ -77,23 +203,37 @@ def child_main():
     if len(raw) > 8192:
         return {"status": "FALLBACK"}
     request = json.loads(raw)
+    admission_fd = request.get("admission_fd")
+    if type(admission_fd) is not int or admission_fd < 0:
+        return {"status": "FALLBACK"}
+    # The inherited descriptor is intentionally kept open until process exit.
+    import fcntl
+    lease_stat = os.fstat(admission_fd)
+    named_stat = Path(request["admission_path"]).stat(follow_symlinks=False)
+    if (not stat.S_ISREG(lease_stat.st_mode) or lease_stat.st_uid != os.getuid()
+            or lease_stat.st_nlink != 1
+            or (lease_stat.st_dev, lease_stat.st_ino) != (named_stat.st_dev, named_stat.st_ino)):
+        return {"status": "FALLBACK"}
+    fcntl.flock(admission_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     deadline = request["deadline"]
     if not time.monotonic() < deadline <= time.monotonic() + MAX_SECONDS:
         return {"status": "FALLBACK"}
     path = Path(request["path"]).resolve(strict=True)
     conn = None
+    commit_started = False
     try:
         conn = sqlite3.connect(path.as_uri()+"?mode=rw", uri=True, timeout=.05, isolation_level=None)
         conn.execute("PRAGMA temp_store=MEMORY")
         conn.set_progress_handler(lambda: int(time.monotonic() >= deadline), 100)
         conn.execute("BEGIN IMMEDIATE")
         conn.execute(DDL)
+        commit_started = True
         conn.execute("COMMIT")
         return {"status": "READY"}
     except (sqlite3.Error, MemoryError, OSError):
         if conn is not None and conn.in_transaction:
             conn.rollback()
-        return {"status": "FALLBACK"}
+        return {"status": "OUTCOME_UNKNOWN" if commit_started else "FALLBACK"}
     finally:
         if conn is not None:
             conn.close()
@@ -103,5 +243,5 @@ if __name__ == "__main__" and sys.argv[1:] == ["--child"]:
     try:
         result = child_main()
     except Exception:
-        result = {"status": "FALLBACK"}
+        result = {"status": "OUTCOME_UNKNOWN"}
     print(json.dumps(result), flush=True)
