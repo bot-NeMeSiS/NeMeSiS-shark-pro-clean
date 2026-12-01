@@ -1062,6 +1062,48 @@ def _calibrate_workers(memory: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+def _has_pertinent_retest(issue: dict[str, Any], observation: dict[str, Any]) -> bool:
+    """Only admitted positive evidence may advance an existing incident."""
+    category = issue.get("category")
+    if category == "NAVIGATION":
+        return any(
+            isinstance(click, dict) and navigation_click_succeeded(click)
+            and str(click.get("screen") or "/") == issue.get("screen")
+            and str(click.get("viewport") or "unknown") == issue.get("viewport")
+            and issue.get("viewport") not in {None, "", "unknown"}
+            and str(click.get("element") or click.get("label") or "navigation") == issue.get("element")
+            and issue.get("expected") == f"Clic real navega a {click.get('expected_path') or click.get('expected')} y la pagina queda lista."
+            for click in observation.get("navigation_clicks") or []
+        )
+    field = {"SPORTS_TRUTH": "sports_truth", "CLIENT_COPY": "client_copy", "MOBILE_LAYOUT": "mobile"}.get(category)
+    if field:
+        state = observation.get(field)
+        if not isinstance(state, dict) or state.get("screen") != issue.get("screen"):
+            return False
+        viewport = "all" if category == "SPORTS_TRUTH" else state.get("viewport")
+        if viewport in {None, "", "unknown"} or viewport != issue.get("viewport"):
+            return False
+        if category == "SPORTS_TRUTH":
+            values = [state.get(key) for key in ("confirmed_live_count", "displayed_live_count", "ft_rendered_live")]
+            return all(type(value) is int and value >= 0 for value in values) and values[0] == values[1] and values[2] == 0
+        if category == "CLIENT_COPY":
+            text = state.get("visible_text")
+            matches = state.get("technical_matches", [])
+            return isinstance(text, str) and bool(text.strip()) and isinstance(matches, list) and not matches and not any(marker in text.lower() for marker in TECHNICAL_COPY_MARKERS)
+        return state.get("overflow") is False
+    if category in {"VISUAL_SHARK", "VISUAL_BACKGROUND"}:
+        visual = observation.get("visual")
+        state = visual.get("shark" if category == "VISUAL_SHARK" else "background") if isinstance(visual, dict) else None
+        return (isinstance(state, dict) and state.get("observed") is not False
+                and state.get("screen") == issue.get("screen")
+                and state.get("viewport") == issue.get("viewport")
+                and bool(state.get("evidence"))
+                and state.get("classification") in {"MATCH", "MINOR_GAP", "FOUNDER_REVIEW_REQUIRED"})
+    # Other domains lack an admitted incident-specific positive retest here.
+    # Missing observations never substitute for that evidence.
+    return False
+
+
 def record_product_qa_run(
     observation: dict[str, Any],
     *,
@@ -1082,6 +1124,7 @@ def record_product_qa_run(
         not isinstance(click, dict) or navigation_click_result(click) == "NOT_RUN"
         for click in observation.get("navigation_clicks") or []
     )
+    evidence_complete = observation.get("evidence_complete") is True and not navigation_evidence_unknown
     previous = memory.setdefault("issues", {})
     active_ids: set[str] = set()
     for issue in detected:
@@ -1102,7 +1145,9 @@ def record_product_qa_run(
     for issue_id, issue in previous.items():
         if issue_id in active_ids or issue.get("status") in TERMINAL_ISSUE_STATUSES:
             continue
-        if scope != "full" or navigation_evidence_unknown:
+        if scope != "full" or not evidence_complete:
+            continue
+        if not _has_pertinent_retest(issue, observation):
             continue
         history = issue.get("history") or []
         prior_clean_retest = bool(history and history[-1].get("event") == "NOT_REPRODUCED")
@@ -1118,7 +1163,6 @@ def record_product_qa_run(
         issue["last_checked"] = at
         issue["history"] = [*history, {"at_madrid": at, "event": event}][-40:]
 
-    evidence_complete = bool(observation.get("evidence_complete")) and not navigation_evidence_unknown
     blocking = [item for item in detected if item.get("severity") in {"P0", "P1"}]
     result = "PASS" if evidence_complete and not detected else "FAIL" if blocking else "WARNING"
     run_id = str(observation.get("run_id") or "PQA-" + datetime.fromisoformat(at).strftime("%Y%m%d%H%M%S"))
@@ -1130,7 +1174,10 @@ def record_product_qa_run(
         supplemental_evidence=observation.get("quality_evidence") or {},
     )
     production_sentinel = evaluate_production_sentinel(observation, quality_director)
-    workers_executed = list(observation.get("workers_executed") or WORKERS.keys())
+    reported_workers = observation.get("workers_executed")
+    workers_executed = list(dict.fromkeys(
+        item for item in reported_workers if isinstance(item, str) and item in WORKERS
+    )) if isinstance(reported_workers, list) else []
     run = {
         "contract": AUTONOMOUS_PRODUCT_QA_CONTRACT,
         "run_id": run_id,

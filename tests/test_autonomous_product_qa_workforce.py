@@ -470,6 +470,7 @@ def failing_observation() -> dict:
         },
         "client_copy": {
             "screen": "/live",
+            "viewport": "desktop_1366x768",
             "visible_text": "Provider cache hit. Próxima revisión en 180 s.",
         },
         "visual": {
@@ -504,7 +505,7 @@ def clean_observation() -> dict:
         "sports_truth": {"screen": "/", "confirmed_live_count": 0, "displayed_live_count": 0, "ft_rendered_live": 0, "cross_surface_live_truth": True, "cross_surface_live_mismatches": []},
         "temporal_context": {"screen": "match surfaces", "checked_cards": 9, "missing_cards": 0, "ambiguous_cards": 0, "cross_surface_consistent": True, "madrid_time": True},
         "sports_knowledge": {"screen": "/match/m-1", "lineup_confirmed": True, "lineup_player_links": 1, "summary_ai_calls": 0, "summary_unsupported_claims": 0, "unsafe_media_visible": 0},
-        "client_copy": {"screen": "/live", "visible_text": "No hay partidos en directo."},
+        "client_copy": {"screen": "/live", "viewport": "desktop_1366x768", "visible_text": "No hay partidos en directo."},
         "visual": {
             "shark": {"screen": "/app", "viewport": "desktop_1366x768", "classification": "MINOR_GAP", "evidence": "official shark rendered"},
             "background": {"screen": "/app", "viewport": "desktop_1366x768", "classification": "MINOR_GAP", "evidence": "official ocean composition"},
