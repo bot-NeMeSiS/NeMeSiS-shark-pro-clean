@@ -156,3 +156,43 @@ def build_automation_center_summary(db_path: str, app_version: str = "", env: di
             "Highlights y postmatch pertenecen al Cron maestro; QA visual, navegador y control de despliegue son controles separados.",
         ],
     }
+
+
+
+def workforce_visual_evidence_view(record):
+    """Present one existing projection, never merge revisions or certify a run.
+
+    This is numeric consistency only: the source exposes no common generation,
+    timestamp or artifact binding. Even consistent counts remain unverified.
+    No I/O, clock, query, mutation or automatic action is performed here.
+    """
+    source = record if isinstance(record, dict) else {}
+    fields = {
+        "queue_total": "v921_visual_queue_total",
+        "queue_blocked": "v921_visual_queue_blocked",
+        "queue_ready": "v921_visual_queue_ready",
+        "screenshots": "v921_valid_screenshots_count",
+    }
+    values = {
+        name: source.get(key) if type(source.get(key)) is int and source[key] >= 0 else None
+        for name, key in fields.items()
+    }
+    availability = source.get("v921_count_availability")
+    availability = availability if isinstance(availability, dict) else {}
+    if availability.get("queue") is not True:
+        for name in ("queue_total", "queue_blocked", "queue_ready"):
+            values[name] = None
+    if availability.get("screenshots") is not True:
+        values["screenshots"] = None
+    state = "UNKNOWN" if any(value is None for value in values.values()) else "RECORDED"
+    if state == "RECORDED":
+        total, blocked, ready, shots = (values[name] for name in fields)
+        if blocked > total or ready > total or blocked + ready > total or (ready > 0 and shots == 0):
+            state = "INCONSISTENT"
+            values = {name: None for name in fields}
+    status = source.get("v921_browser_qa_environment_status")
+    return dict(
+        values, state=state, cohort_verified=False, freshness="UNKNOWN",
+        observed_at=None, source="V921_DERIVED_PROJECTION",
+        browser_status=status if isinstance(status, str) and status.strip() else None,
+    )
