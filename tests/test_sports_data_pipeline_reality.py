@@ -278,7 +278,7 @@ def test_sports_scheduler_invokes_due_gated_deep_cycle(app_module, monkeypatch):
     monkeypatch.setattr(app_module, "sports_sync_window_state", lambda: {"live_refresh_required": False})
     monkeypatch.setattr(app_module, "has_request_context", lambda: False)
     monkeypatch.setattr(app_module, "sync_api_football_match_window", lambda *_args, **_kwargs: {"ok": True, "fixtures_count": 1, "external_calls": 1})
-    monkeypatch.setattr(app_module, "_api_football_deep_enrichment_candidates", lambda limit=1: ["9001"])
+    monkeypatch.setattr(app_module, "_api_football_deep_enrichment_candidates", lambda limit=1, with_prediction_roles=False: {"primary": {"match_id": "af-9001", "fixture_id": "9001"}} if with_prediction_roles else ["9001"])
     monkeypatch.setattr(app_module, "run_api_exploitation_if_due", lambda *_args, **kwargs: deep_calls.append(kwargs) or {"ok": True, "status": "SKIPPED_NOT_DUE", "external_calls": 0})
     monkeypatch.setattr(app_module, "sync_odds_events", lambda **_kwargs: {"ok": True, "skipped": True})
     monkeypatch.setattr(app_module, "run_pick_grading", lambda *_args, **_kwargs: {"ok": True, "picks_checked": 0})
@@ -288,7 +288,7 @@ def test_sports_scheduler_invokes_due_gated_deep_cycle(app_module, monkeypatch):
     result = app_module.run_sports_sync_cycle()
 
     assert result["deep_status"] == "SKIPPED_NOT_DUE"
-    assert deep_calls == [{"fixture_ids": ["9001"], "deep_limit": 1}]
+    assert deep_calls == [{"fixture_ids": ["9001"], "deep_limit": 1, "selection_roles": {"primary": {"match_id": "af-9001", "fixture_id": "9001"}}}]
 
 
 def test_sports_lane_exposes_only_sanitized_pipeline_evidence(app_module, monkeypatch):

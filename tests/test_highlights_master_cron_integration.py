@@ -25,7 +25,7 @@ def test_sports_cycle_does_not_run_highlights_inline(monkeypatch):
 
     monkeypatch.setattr(app_module, "_safe_sports_sync_call", safe_call)
     monkeypatch.setattr(app_module, "sports_sync_window_state", lambda: {"live_refresh_required": False})
-    monkeypatch.setattr(app_module, "_api_football_deep_enrichment_candidates", lambda limit=1: [])
+    monkeypatch.setattr(app_module, "_api_football_deep_enrichment_candidates", lambda limit=1, with_prediction_roles=False: {} if with_prediction_roles else [])
     monkeypatch.setattr(app_module, "invalidate_v934_realtime_cache", lambda *_a, **_k: None)
     monkeypatch.setattr(app_module, "automation_safe_set", lambda *_a, **_k: {"ok": True})
     monkeypatch.setattr(app_module, "has_request_context", lambda: False)
