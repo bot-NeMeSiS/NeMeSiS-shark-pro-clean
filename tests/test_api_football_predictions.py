@@ -155,7 +155,7 @@ def test_uncertain_transport_retains_consumption_and_lease(subject):
         assert conn.execute('SELECT lease_token FROM '+prediction.TABLE).fetchone()[0]
 
 
-@pytest.mark.parametrize('cap,expected',[(1,False),(4,False),(6,True),(7,True)])
+@pytest.mark.parametrize('cap,expected',[(1,False),(4,True),(6,True),(7,True)])
 def test_real_deep_runner_replaces_h2h_without_adding_a_slot(subject,monkeypatch,cap,expected):
     path,row=subject;calls=[]
     monkeypatch.setattr(deep,'_api_football_enabled',lambda:True)

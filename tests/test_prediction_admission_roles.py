@@ -1,0 +1,305 @@
+"""Real App/cache selection and deep runner; owned SQLite and simulated transport."""
+from contextlib import closing
+import sqlite3
+import pytest
+from engines import api_exploitation_engine as base
+from datetime import datetime,timedelta,timezone
+import json
+from engines import api_football_live_tracker_engine as live
+from engines import api_football_prediction_engine as prediction
+from test_statistics_refresh_integration import statistics_db,fixture_payload,offline
+
+def seed(path,include_live=True):
+    now=datetime.now(timezone.utc)
+    with closing(sqlite3.connect(path)) as conn,conn:
+        conn.row_factory=sqlite3.Row
+        if include_live:
+            assert live._upsert_fixture(conn,fixture_payload(99001,status="1H"))==1
+        item=fixture_payload(99002,status="NS")
+        item["fixture"].update(date=(now+timedelta(days=1)).isoformat(),status={"short":"NS","elapsed":None})
+        item["goals"]={"home":None,"away":None}
+        item["teams"]["home"].update(id=30)
+        item["teams"]["away"].update(id=40)
+        assert live._upsert_fixture(conn,item)==1
+        row=dict(conn.execute("SELECT * FROM matches WHERE id='af-99002'").fetchone())
+    assert prediction.native_match(row,now)["fixture_id"]=="99002"
+    return now
+
+
+def transport(monkeypatch):
+    calls=[]
+    def get(endpoint,params=None,timeout=18):
+        calls.append((endpoint,params))
+        if endpoint=="status":
+            return {"ok":True,"response":{"subscription":{"plan":"Pro"},"requests":{}},"quota":{}}
+        if endpoint=="predictions":
+            assert params=={"fixture":"99002"}
+            item={"league":{"id":140,"season":datetime.now(timezone.utc).year},
+                  "teams":{"home":{"id":30},"away":{"id":40}},
+                  "predictions":{"winner":{"id":40},"win_or_draw":False,
+                  "percent":{"home":"10%","draw":"20%","away":"70%"},"advice":"Owned synthetic forecast"}}
+            raw={"get":"predictions","parameters":params,"errors":[],"response":[item]}
+            return {"ok":True,"http_status":200,"response":[item],"raw":raw}
+        return {"ok":True,"http_status":200,"response":[]}
+    monkeypatch.setattr(base,"_api_get",get)
+    return calls
+
+
+
+@pytest.fixture
+def canonical_admission(app_module):
+    return base,app_module._api_football_deep_enrichment_candidates
+
+
+def fake(monkeypatch,module):
+    # Reuse the same simulated response as the unmodified-runner counterexample.
+    calls=transport(monkeypatch)
+    monkeypatch.setattr(module,"_api_get",base._api_get)
+    return calls
+
+
+@pytest.mark.parametrize("cap",[1,2,4,7])
+def test_two_identity_roles_share_the_original_cap(statistics_db,app_module,canonical_admission,monkeypatch,cap):
+    seed(statistics_db)
+    module,selection=canonical_admission
+    assert app_module._api_football_deep_enrichment_candidates(limit=1)==["99001"]
+    candidates=selection(limit=1,with_prediction_roles=True)
+    assert candidates=={"primary":{"match_id":"af-99001","fixture_id":"99001"},"forecast":{"match_id":"af-99002","fixture_id":"99002"}}
+    calls=fake(monkeypatch,module)
+    result=module.run_api_exploitation_cycle(statistics_db,fixture_ids=[v["fixture_id"] for v in candidates.values()],selection_roles=candidates,deep_limit=1,
+                                           max_external_calls=cap)
+    assert len(calls)==result["metrics"]["external_calls"]<=cap
+    assert result["selected_fixture_ids"]==["99001"]
+    assert ("predictions",{"fixture":"99002"}) in calls if cap>=2 else len(calls)==1
+    assert result["metrics"]["predictions_inserted"]==int(cap>=2)
+    assert "fixtures/headtohead" not in [p for p,_ in calls]
+    if cap>=2:assert calls[:2]==[("status",None),("predictions",{"fixture":"99002"})]
+    for endpoint,params in calls:
+        if endpoint.startswith("fixtures/") or endpoint=="injuries":
+            assert params["fixture"]=="99001"
+    if cap==7:assert len(calls)==7
+
+
+def test_existing_due_window_does_not_get_an_extra_attempt(statistics_db,canonical_admission,monkeypatch):
+    seed(statistics_db)
+    module,selection=canonical_admission
+    calls=fake(monkeypatch,module)
+    roles=selection(limit=1,with_prediction_roles=True)
+    args=dict(fixture_ids=[v["fixture_id"] for v in roles.values()],selection_roles=roles,deep_limit=1)
+    first=module.run_api_exploitation_if_due(statistics_db,**args)
+    assert first["metrics"]["predictions_inserted"]==1 and len(calls)==7
+    previous=list(calls)
+    second=module.run_api_exploitation_if_due(statistics_db,**args)
+    assert second["status"]=="SKIPPED_NOT_DUE" and second["external_calls"]==0
+    assert calls==previous
+
+
+def test_foreign_forecast_role_cannot_enter_the_selected_set(statistics_db,canonical_admission,monkeypatch):
+    seed(statistics_db)
+    module,_=canonical_admission
+    calls=fake(monkeypatch,module)
+    result=module.run_api_exploitation_cycle(statistics_db,fixture_ids=["99001"],selection_roles={"primary":{"match_id":"af-99001","fixture_id":"99001"},"forecast":{"match_id":"af-99002","fixture_id":"99002"}},deep_limit=1,
+                                           max_external_calls=7)
+    assert "predictions" not in [p for p,_ in calls]
+    assert "fixtures/headtohead" in [p for p,_ in calls]
+    assert len(calls)==result["metrics"]["external_calls"]==7
+
+
+def test_current_identity_is_revalidated_before_forecast_admission(statistics_db,canonical_admission,monkeypatch):
+    seed(statistics_db)
+    module,selection=canonical_admission
+    candidates=selection(limit=1,with_prediction_roles=True)
+    with sqlite3.connect(statistics_db) as conn:
+        conn.execute("UPDATE matches SET home_team_id='999' WHERE id='af-99002'")
+    calls=fake(monkeypatch,module)
+    module.run_api_exploitation_cycle(statistics_db,fixture_ids=[v["fixture_id"] for v in candidates.values()],selection_roles=candidates,deep_limit=1,
+                                     max_external_calls=7)
+    assert "predictions" not in [p for p,_ in calls]
+
+
+def test_single_prematch_keeps_one_candidate(statistics_db,canonical_admission,monkeypatch):
+    seed(statistics_db,include_live=False)
+    module,selection=canonical_admission
+    candidates=selection(limit=1,with_prediction_roles=True)
+    assert candidates=={"primary":{"match_id":"af-99002","fixture_id":"99002"},"forecast":{"match_id":"af-99002","fixture_id":"99002"}}
+    calls=fake(monkeypatch,module)
+    result=module.run_api_exploitation_if_due(statistics_db,fixture_ids=[v["fixture_id"] for v in candidates.values()],selection_roles=candidates,deep_limit=1)
+    assert result["metrics"]["predictions_inserted"]==1 and len(calls)==7
+
+
+def test_missing_primary_h2h_identity_does_not_add_a_call(statistics_db,canonical_admission,monkeypatch):
+    seed(statistics_db)
+    module,_=canonical_admission
+    with sqlite3.connect(statistics_db) as conn:
+        conn.execute("UPDATE matches SET home_team_id=NULL WHERE id='af-99001'")
+        conn.execute("UPDATE api_football_live_snapshots SET home_team_id=NULL WHERE fixture_id='99001'")
+    calls=fake(monkeypatch,module)
+    result=module.run_api_exploitation_cycle(statistics_db,fixture_ids=["99001","99002"],selection_roles={"primary":{"match_id":"af-99001","fixture_id":"99001"},"forecast":{"match_id":"af-99002","fixture_id":"99002"}},deep_limit=1,
+                                           max_external_calls=7)
+    assert "predictions" not in [p for p,_ in calls]
+    assert "fixtures/headtohead" not in [p for p,_ in calls]
+    assert len(calls)==result["metrics"]["external_calls"]==6
+
+
+
+def test_two_upcoming_roles_cannot_reorder_the_existing_primary(statistics_db,app_module,canonical_admission,monkeypatch):
+    from datetime import datetime,timedelta,timezone
+    import json
+    from engines import api_football_live_tracker_engine as tracker
+    seed(statistics_db)
+    now=datetime.now(timezone.utc)
+    with sqlite3.connect(statistics_db) as conn:
+        for fid,days,league in [("99001",2,140),("99002",1,999999)]:
+            raw=json.loads(conn.execute("SELECT raw_json FROM matches WHERE external_id=?",(fid,)).fetchone()[0])
+            raw["fixture"].update(date=(now+timedelta(days=days)).isoformat(),status={"short":"NS","elapsed":None})
+            raw["goals"]={"home":None,"away":None}
+            raw["league"].update(id=league,name="LaLiga" if league==140 else "Owned QA League")
+            if fid=="99001":raw["teams"]["home"]["id"]=None
+            conn.row_factory=sqlite3.Row;tracker._upsert_fixture(conn,raw)
+        # The producer preserves old known IDs when a later payload omits them.
+        # Model the inherited genuinely incomplete primary in this owned fixture.
+        conn.execute("UPDATE matches SET home_team_id=NULL WHERE id='af-99001'")
+        conn.execute("UPDATE api_football_live_snapshots SET home_team_id=NULL WHERE fixture_id='99001'")
+    assert app_module._api_football_deep_enrichment_candidates(limit=1)==["99001"]
+    module,selection=canonical_admission
+    candidates=selection(limit=1,with_prediction_roles=True)
+    assert candidates=={"primary":{"match_id":"af-99001","fixture_id":"99001"},"forecast":{"match_id":"af-99002","fixture_id":"99002"}}
+    calls=fake(monkeypatch,module)
+    result=module.run_api_exploitation_if_due(statistics_db,fixture_ids=[v["fixture_id"] for v in candidates.values()],selection_roles=candidates,deep_limit=1)
+    assert result["selected_fixture_ids"]==["99001"],result["selected_fixture_ids"]
+    assert "predictions" not in [p for p,_ in calls]
+    assert "fixtures/headtohead" not in [p for p,_ in calls]
+    assert ("fixtures/lineups",{"fixture":"99001"}) in calls
+    assert len(calls)==6
+
+
+def test_explicit_forecast_survives_more_than_forty_other_rows(statistics_db,app_module,canonical_admission,monkeypatch):
+    from datetime import datetime,timedelta,timezone
+    import json
+    from engines import api_football_live_tracker_engine as tracker
+    from test_statistics_refresh_integration import fixture_payload
+    now=datetime.now(timezone.utc)
+    monkeypatch.setattr(tracker,"_now_iso",lambda:(now-timedelta(seconds=180)).isoformat())
+    seed(statistics_db)
+    with sqlite3.connect(statistics_db) as conn:
+        conn.row_factory=sqlite3.Row
+        primary=json.loads(conn.execute("SELECT raw_json FROM matches WHERE id='af-99001'").fetchone()[0])
+        for fid in range(99100,99145):
+            raw=fixture_payload(fid,status="NS")
+            raw["fixture"].update(date=(now+timedelta(days=2)).isoformat(),status={"short":"NS"})
+            raw["league"].update(id=999999,name="Owned QA League",coverage={"predictions":False})
+            monkeypatch.setattr(tracker,"_now_iso",lambda fid=fid:(now-timedelta(seconds=60)+timedelta(milliseconds=fid-99100)).isoformat())
+            tracker._upsert_fixture(conn,raw)
+        monkeypatch.setattr(tracker,"_now_iso",lambda:now.isoformat())
+        tracker._upsert_fixture(conn,primary)
+    module,selection=canonical_admission
+    candidates=selection(limit=1,with_prediction_roles=True)
+    assert candidates=={"primary":{"match_id":"af-99001","fixture_id":"99001"},"forecast":{"match_id":"af-99002","fixture_id":"99002"}}
+    calls=fake(monkeypatch,module)
+    result=module.run_api_exploitation_if_due(statistics_db,fixture_ids=[v["fixture_id"] for v in candidates.values()],selection_roles=candidates,deep_limit=1)
+    assert result["selected_fixture_ids"]==["99001"]
+    assert ("predictions",{"fixture":"99002"}) in calls,calls
+    assert result["metrics"]["predictions_inserted"]==1
+    assert len(calls)==7
+
+
+def test_due_forecast_receipt_does_not_backfill_h2h(statistics_db,canonical_admission,monkeypatch):
+    from engines import api_football_prediction_engine as prediction
+    from datetime import datetime,timezone
+    seed(statistics_db)
+    module,selection=canonical_admission
+    candidates=selection(limit=1,with_prediction_roles=True)
+    calls=fake(monkeypatch,module)
+    module.ensure_api_exploitation_schema(statistics_db)
+    with closing(sqlite3.connect(statistics_db)) as conn:
+        conn.row_factory=sqlite3.Row
+        row=dict(conn.execute("SELECT * FROM matches WHERE id='af-99002'").fetchone())
+        assert prediction.sync_prediction(conn,row,module._api_get,datetime.now(timezone.utc))[0]==1
+        conn.commit()
+    calls.clear()
+    result=module.run_api_exploitation_cycle(statistics_db,selection_roles=candidates,
+        fixture_ids=[v["fixture_id"] for v in candidates.values()],deep_limit=1,max_external_calls=7)
+    assert len(calls)==result["metrics"]["external_calls"]==6
+    assert "predictions" not in [p for p,_ in calls]
+    assert "fixtures/headtohead" not in [p for p,_ in calls]
+    assert result["capabilities"]["predictions"]["reason"]=="not_due_or_leased"
+
+
+def test_missing_bound_primary_defers_without_replacing_it(statistics_db,canonical_admission,monkeypatch):
+    seed(statistics_db)
+    module,selection=canonical_admission
+    candidates=selection(limit=1,with_prediction_roles=True)
+    with sqlite3.connect(statistics_db) as conn:conn.execute("DELETE FROM matches WHERE id='af-99001'")
+    calls=fake(monkeypatch,module)
+    result=module.run_api_exploitation_if_due(statistics_db,selection_roles=candidates,
+        fixture_ids=[v["fixture_id"] for v in candidates.values()],deep_limit=1)
+    assert result["status"]=="SKIPPED_NO_API_FOOTBALL_FIXTURE"
+    assert result["external_calls"]==0 and calls==[]
+
+
+@pytest.mark.parametrize("exhausted",[False,True])
+def test_full_app_sports_hook_carries_bound_roles_only(statistics_db,app_module,canonical_admission,monkeypatch,exhausted):
+    from engines.cron_request_budget import CronRequestBudget
+    seed(statistics_db)
+    module,_=canonical_admission
+    calls=fake(monkeypatch,module)
+    original_safe=app_module._safe_sports_sync_call
+    seen=[]
+    def stage(label,callback,*args,**kwargs):
+        if label=="api_football_deep_enrichment":
+            seen.append(kwargs)
+            return original_safe(label,callback,*args,**kwargs)
+        return {"ok":True,"status":"OWNED_OTHER_STAGE","processed":0,"external_calls":0}
+    monkeypatch.setattr(app_module,"_safe_sports_sync_call",stage)
+    with CronRequestBudget(0 if exhausted else 16):
+        result=app_module.run_sports_sync_cycle(include_odds=False)
+    assert seen and seen[0]["deep_limit"]==1
+    if exhausted:
+        assert seen[0]["selection_roles"]=={} and calls==[]
+        assert result["deep_enrichment"]["status"]=="TIME_BUDGET"
+    else:
+        assert seen[0]["selection_roles"]=={"primary":{"match_id":"af-99001","fixture_id":"99001"},"forecast":{"match_id":"af-99002","fixture_id":"99002"}}
+        assert result["deep_fixture_ids"]==["99001"]
+        assert result["deep_enrichment"]["metrics"]["predictions_inserted"]==1
+        assert len(calls)==result["deep_external_calls"]==7
+
+
+def test_failed_cache_selection_is_typed_and_does_not_expand_scope(statistics_db,app_module,monkeypatch):
+    def unavailable(*a,**k):raise sqlite3.OperationalError("owned read unavailable")
+    monkeypatch.setattr(app_module,"rows",unavailable)
+    select=app_module._api_football_deep_enrichment_candidates
+    assert select(limit=1,with_prediction_roles=True)=={}
+    assert select(limit=1)==[]
+
+
+def test_malformed_forecast_role_never_replaces_primary(statistics_db,canonical_admission,monkeypatch):
+    seed(statistics_db)
+    module,_=canonical_admission
+    calls=fake(monkeypatch,module)
+    result=module.run_api_exploitation_cycle(statistics_db,selection_roles={"primary":{"match_id":"af-99001","fixture_id":"99001"},"forecast":"invalid"},
+        fixture_ids=["99001","99002"],deep_limit=1,max_external_calls=7)
+    assert result["selected_fixture_ids"]==["99001"]
+    assert "predictions" not in [p for p,_ in calls]
+    assert ("fixtures/lineups",{"fixture":"99001"}) in calls
+    assert len(calls)==7
+
+
+def test_same_ceiling_is_not_claimed_to_mean_identical_actual_consumption(statistics_db,canonical_admission,monkeypatch):
+    seed(statistics_db)
+    module,selection=canonical_admission
+    roles=selection(limit=1,with_prediction_roles=True)
+    old_calls=transport(monkeypatch)
+    ordinary=base._api_get
+    def h2h_pre_network_deferred(endpoint,params=None,timeout=18):
+        if endpoint=="fixtures/headtohead":
+            return {"ok":False,"response":[],"external_calls":0,"reason_code":"LOCAL_ACCOUNT_TIME_BUDGET"}
+        return ordinary(endpoint,params,timeout)
+    monkeypatch.setattr(base,"_api_get",h2h_pre_network_deferred)
+    old=base.run_api_exploitation_cycle(statistics_db,fixture_ids=["99001"],deep_limit=1,max_external_calls=7)
+    assert old["metrics"]["external_calls"]==len(old_calls)==6
+    new_calls=fake(monkeypatch,module)
+    new=module.run_api_exploitation_cycle(statistics_db,selection_roles=roles,
+        fixture_ids=[v["fixture_id"] for v in roles.values()],deep_limit=1,max_external_calls=7)
+    assert new["metrics"]["external_calls"]==len(new_calls)==7
+    # A simulated H2H-specific pre-network deferral is not a productive policy
+    # claim. It proves that a seven-call ceiling alone cannot imply equal use.
