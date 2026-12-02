@@ -54,7 +54,10 @@ def test_persisted_not_due_survives_actual_admin_get(owned_receipt):
     assert receipt["deep"]["external_calls"] == 0
     assert receipt["deep"]["last_run_at"] == "2026-12-01T10:00:00+00:00"
     assert receipt["deep"]["next_due_in_seconds_observed"] == 7
-    assert receipt["deep"]["due_observed_at"] == detail["finished_at"]
+    assert receipt["deep"]["due_observed_at"] is None
+    assert receipt["deep"]["due_observation_scope"] == "CYCLE_INTERVAL"
+    assert receipt["deep"]["due_observation_interval"] == {
+        "called_at": detail["called_at"], "finished_at": detail["finished_at"]}
     assert "next_due_at" not in receipt["deep"]
     assert receipt["deep"]["forecast"]["requested"] is None
 
@@ -89,7 +92,9 @@ def test_explicit_false_zero_and_archived_clocks_survive_without_current_due():
     deep = result["deep"]
     assert deep["external_calls"] == 0
     assert deep["next_due_in_seconds_observed"] == 0
-    assert deep["due_observed_at"] == detail["finished_at"]
+    assert deep["due_observed_at"] is None
+    assert deep["due_observation_interval"] == {
+        "called_at": detail["called_at"], "finished_at": detail["finished_at"]}
     assert deep["last_run_at"] == "2025-12-31T12:00:00Z"
     assert deep["forecast"]["requested"] is False
     assert deep["forecast"]["persisted"] == 0
@@ -170,3 +175,165 @@ def test_actual_non_admin_cannot_read_archived_sports_detail(owned_receipt, monk
     monkeypatch.setattr(a, "v945_provider_health_snapshot", no_read)
     monkeypatch.setattr(a, "automation_get_bounded", no_read)
     assert client.get("/api/admin/provider-health").status_code == 403
+
+
+# Review counterexamples use the canonical due wrapper, prediction producer and
+# deep runner, then the actual existing persistence/Admin GET path.
+from test_api_football_predictions import subject, sync, response as provider_response, NOW
+from test_match_record_ingestion import db
+
+
+def test_due_timing_retains_interval_when_actual_runner_precedes_tail(owned_receipt, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    import sqlite3
+    from engines import api_exploitation_engine as deep
+    a, database, users, password = owned_receipt
+    client = _login(a, users, password)
+    started = datetime(2026, 12, 2, 10, 0, tzinfo=timezone.utc)
+    checked = started + timedelta(seconds=3)
+    finished = started + timedelta(seconds=20)
+    previous = checked - timedelta(hours=6) + timedelta(seconds=7)
+    deep.ensure_api_exploitation_schema(str(database))
+    with sqlite3.connect(database) as conn:
+        conn.execute("INSERT INTO api_exploitation_runs(started_at,finished_at,status) VALUES(?,?,?)",
+                     (previous.isoformat(), previous.isoformat(), "OK"))
+    class CheckedClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return checked if tz else checked.replace(tzinfo=None)
+    monkeypatch.setattr(deep, "datetime", CheckedClock)
+    tail = {"done": False}
+    monkeypatch.setattr(a, "now_iso", lambda: (finished if tail["done"] else started).isoformat())
+    def no_provider(*args, **kwargs):
+        pytest.fail("Not-due history must not request the provider")
+    monkeypatch.setattr(deep, "_api_get", no_provider)
+    def runner(force=False):
+        result = deep.run_api_exploitation_if_due(str(database), refresh_hours=6)
+        assert result["status"] == "SKIPPED_NOT_DUE"
+        assert result["next_due_in_seconds"] == 7
+        tail["done"] = True
+        return {"ok": True, "status": "PARTIAL", "deep_enrichment": result}
+    with a.app.test_request_context("/api/automation/sports/sync", method="POST"):
+        a.automation_cron_result("sports_sync", ["owned_due_clock_call"], runner)
+    reply = client.get("/api/admin/provider-health")
+    assert reply.status_code == 200
+    receipt = reply.get_json()["sports_deep_receipt"]
+    assert receipt["called_at"] == started.isoformat()
+    assert receipt["finished_at"] == finished.isoformat()
+    detail = receipt["deep"]
+    assert detail["next_due_in_seconds_observed"] == 7
+    assert detail["due_observed_at"] is None
+    assert detail["due_observation_scope"] == "CYCLE_INTERVAL"
+    assert detail["due_observation_interval"] == {"called_at": started.isoformat(), "finished_at": finished.isoformat()}
+    assert "next_due_at" not in detail
+
+
+@pytest.mark.parametrize("mode,expected", [
+    ("unavailable", "PROVIDER_UNAVAILABLE"),
+    ("deferred_zero", "PROVIDER_UNAVAILABLE"),
+    ("wrong_identity", "INVALID_IDENTITY"),
+    ("invalid_response", "INVALID_RESPONSE"),
+    ("no_data", "NO_DATA"),
+    ("available", "AVAILABLE"),
+])
+def test_actual_producer_failure_states_survive_persistence_and_get(owned_receipt, subject, mode, expected):
+    a, _database, users, password = owned_receipt
+    client = _login(a, users, password)
+    payload = provider_response()
+    if mode in {"unavailable", "deferred_zero"}:
+        payload = {"ok": False, "external_calls": int(mode != "deferred_zero")}
+    elif mode == "wrong_identity":
+        payload["raw"]["parameters"]["fixture"] = "999"
+    elif mode == "invalid_response":
+        payload["response"][0]["predictions"]["win_or_draw"] = "true"
+    elif mode == "no_data":
+        payload["response"] = []; payload["raw"]["response"] = []
+    inserted, error, trace = sync(subject, lambda *args, **kwargs: payload)
+    assert trace["state"] == expected and error is None
+    _persist(a, {"status": "OK", "metrics": {"external_calls": trace["external_calls"]},
+        "capabilities": {"predictions": trace}})
+    reply = client.get("/api/admin/provider-health")
+    assert reply.status_code == 200
+    receipt = reply.get_json()["sports_deep_receipt"]
+    forecast = receipt["deep"]["forecast"]
+    assert forecast["state"] == expected
+    assert forecast["persisted"] == inserted
+    assert receipt["current_observation"] is False
+    if mode == "deferred_zero":
+        assert forecast["requested"] is False and forecast["external_calls"] == 0
+        assert forecast["received_at"] is None
+        assert receipt["deep"]["attempted_forecast_fixture_ids"] == []
+
+
+@pytest.mark.parametrize("missing_primary", [False, True])
+def test_actual_producer_deferrals_survive_persistence_and_get(owned_receipt, subject, monkeypatch, missing_primary):
+    from engines import api_exploitation_engine as deep
+    a, _database, users, password = owned_receipt
+    client = _login(a, users, password)
+    path, _row = subject
+    def no_transport(*args, **kwargs):
+        pytest.fail("A local deferral must not issue transport")
+    monkeypatch.setattr(deep, "_api_get", no_transport)
+    monkeypatch.setattr(deep, "_api_football_enabled", lambda: True)
+    monkeypatch.setattr(deep, "probe_api_football_account", lambda: {
+        "ok": False, "external_calls": 0, "reason_code": "LOCAL_ACCOUNT_DAILY_BUDGET"})
+    roles = {"primary": {"match_id": "af-999", "fixture_id": "999"}} if missing_primary else None
+    result = deep.run_api_exploitation_cycle(str(path), fixture_ids=["999" if missing_primary else "123"],
+        selection_roles=roles, deep_limit=1, max_external_calls=7)
+    expected = "SKIPPED_NO_BOUND_PRIMARY" if missing_primary else "LOCAL_ACCOUNT_DEFERRED"
+    assert result["status"] == expected and result["metrics"]["external_calls"] == 0
+    _persist(a, result)
+    reply = client.get("/api/admin/provider-health")
+    assert reply.status_code == 200
+    receipt = reply.get_json()["sports_deep_receipt"]
+    assert receipt["deep"]["status"] == expected
+    assert receipt["deep"]["external_calls"] == 0
+    assert receipt["deep"]["forecast"]["requested"] is None
+    assert receipt["current_observation"] is False
+
+
+@pytest.mark.parametrize("fixture_id", ["0", "0001", "01"])
+def test_native_fixture_zero_and_leading_zero_never_become_attempts(fixture_id):
+    from engines import api_football_prediction_engine as producer
+    from engines.prediction_receipt_projection import project_sports_deep_receipt
+    assert producer.ident(fixture_id) is None
+    result = project_sports_deep_receipt({"result": {"deep_enrichment": {"status": "OK",
+        "selected_fixture_ids": [fixture_id], "capabilities": {"predictions": {
+            "fixture_id": fixture_id, "requested": True, "external_calls": 1}}}}})
+    assert result["deep"]["forecast"]["fixture_id"] is None
+    assert result["deep"]["planned_detail_fixture_ids"] == []
+    assert result["deep"]["attempted_forecast_fixture_ids"] == []
+
+
+def test_foreign_producer_state_is_not_promoted():
+    from engines.prediction_receipt_projection import project_sports_deep_receipt
+    result = project_sports_deep_receipt({"result": {"deep_enrichment": {"status": "OK",
+        "capabilities": {"predictions": {"state": "PROVIDER_FAILURE"}}}}})
+    assert result["deep"]["forecast"]["state"] == "UNKNOWN"
+
+
+@pytest.mark.parametrize("fixture_id", ["1", "9" * 24])
+def test_native_fixture_positive_boundaries_remain_supported(fixture_id):
+    from engines import api_football_prediction_engine as producer
+    from engines.prediction_receipt_projection import project_sports_deep_receipt
+    assert producer.ident(fixture_id) == fixture_id
+    result = project_sports_deep_receipt({"result": {"deep_enrichment": {"status": "OK",
+        "selected_fixture_ids": [fixture_id], "capabilities": {"predictions": {
+            "fixture_id": fixture_id, "requested": True, "external_calls": 1}}}}})
+    assert result["deep"]["forecast"]["fixture_id"] == fixture_id
+    assert result["deep"]["planned_detail_fixture_ids"] == [fixture_id]
+    assert result["deep"]["attempted_forecast_fixture_ids"] == [fixture_id]
+
+
+@pytest.mark.parametrize("called,finished", [(None, "2026-12-02T10:00:20Z"),
+    ("2026-12-02T10:00:20Z", "2026-12-02T10:00:00Z")])
+def test_missing_or_inverted_cycle_clock_cannot_anchor_archived_duration(called, finished):
+    from engines.prediction_receipt_projection import project_sports_deep_receipt
+    result = project_sports_deep_receipt({"called_at": called, "finished_at": finished,
+        "result": {"deep_enrichment": {"status": "SKIPPED_NOT_DUE", "next_due_in_seconds": 7}}})
+    deep = result["deep"]
+    assert deep["next_due_in_seconds_observed"] == 7
+    assert deep["due_observed_at"] is None
+    assert deep["due_observation_scope"] == "UNKNOWN"
+    assert deep["due_observation_interval"] is None
+    assert "next_due_at" not in deep

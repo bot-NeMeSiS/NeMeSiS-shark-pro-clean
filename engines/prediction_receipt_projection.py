@@ -4,9 +4,10 @@ import re
 
 _STATUSES = frozenset({"OK", "PARTIAL", "ERROR", "SKIPPED_QUOTA_GUARD",
     "SKIPPED_NOT_DUE", "SKIPPED_NO_API_FOOTBALL_FIXTURE", "TIME_BUDGET",
-    "REQUEST_BUDGET", "DAILY_BUDGET", "CONTROLLED_ERROR", "INVALID_RESPONSE"})
+    "REQUEST_BUDGET", "DAILY_BUDGET", "CONTROLLED_ERROR", "INVALID_RESPONSE",
+    "LOCAL_ACCOUNT_DEFERRED", "SKIPPED_NO_BOUND_PRIMARY"})
 _FORECAST_STATES = frozenset({"AVAILABLE", "NO_DATA", "INVALID_RESPONSE",
-    "PROVIDER_FAILURE", "UNKNOWN"})
+    "PROVIDER_UNAVAILABLE", "INVALID_IDENTITY"})
 _REASONS = frozenset({"missing_canonical_identity", "per_run_call_cap",
     "unverified_prematch_identity", "not_due_or_leased", "store_capacity",
     "shared_budget", "TIME_BUDGET", "REQUEST_BUDGET", "DAILY_BUDGET"})
@@ -35,7 +36,7 @@ def _enum(value, admitted):
 
 
 def _fixture(value):
-    return value if type(value) is str and re.fullmatch(r"[0-9]{1,24}", value) else None
+    return value if type(value) is str and re.fullmatch(r"[1-9][0-9]{0,23}", value) else None
 
 
 def _fixtures(value):
@@ -56,6 +57,11 @@ def project_sports_deep_receipt(value):
     calls = _count(trace.get("external_calls"))
     fixture = _fixture(trace.get("fixture_id"))
     duration = _count(deep.get("next_due_in_seconds"))
+    interval = None
+    if (duration is not None and called is not None and finished is not None
+            and datetime.fromisoformat(called.replace("Z", "+00:00"))
+                <= datetime.fromisoformat(finished.replace("Z", "+00:00"))):
+        interval = {"called_at": called, "finished_at": finished}
     metrics = _mapping(deep.get("metrics"))
     return {
         "source": "sports_sync_last_detail",
@@ -73,10 +79,13 @@ def project_sports_deep_receipt(value):
             "attempted_forecast_fixture_ids": ([fixture] if fixture is not None
                 and requested is True and calls is not None and calls > 0 else []),
             "last_run_at": _stamp(deep.get("last_run_at")),
-            # This duration was observed at cycle completion. Never rebase it on
-            # last_run_at, subtract today's clock or claim an exact current due.
+            # The wrapper calculated this duration somewhere within the cycle.
+            # Completion is NOT its exact observation time. No exact anchor was
+            # persisted: retain the interval without deriving a current due.
             "next_due_in_seconds_observed": duration,
-            "due_observed_at": finished if duration is not None else None,
+            "due_observed_at": None,
+            "due_observation_scope": "CYCLE_INTERVAL" if interval is not None else "UNKNOWN",
+            "due_observation_interval": interval,
             "forecast": {
                 "state": _enum(trace.get("state"), _FORECAST_STATES),
                 "reason": _enum(trace.get("reason"), _REASONS),
