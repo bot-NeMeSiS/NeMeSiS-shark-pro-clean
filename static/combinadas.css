@@ -15,7 +15,9 @@ body.ns-app .v933-filter-tabs[data-picks-workspace-nav] > a { min-height: 45px; 
 .ns-market-quotes{margin-top:8px;border-top:1px solid #304a60}
 .ns-market-search .ns-market-filters{margin-bottom:12px}
 .ns-combis>.ns-market-intro{margin-block:0;padding-block:0}
-.v933-page.ns-combis{row-gap:8px}
+.v933-page.ns-combis{row-gap:4px}
 .ns-combis>.ns-combi-panel,.ns-combis>.v933-filter-tabs{margin-block:0}
 
 .ns-market-catalogue>.ns-combi-warning{margin-block:0;padding-block:6px}
+
+.ns-combis>section.ns-combi-panel{padding-block:8px}
