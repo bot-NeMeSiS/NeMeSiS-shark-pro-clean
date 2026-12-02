@@ -303,26 +303,29 @@ def read_competition_references(db_path, keys):
         return read_competition_references_from_connection(conn, keys)
 
 
-def table_names(db_path: str | Path) -> list[str]:
+def table_names(db_path: str | Path) -> list[str] | None:
     if not Path(db_path).exists():
-        return []
+        return None
     conn = None
     try:
         conn = connect_readonly(db_path)
         return [r["name"] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")]
     except Exception:
-        return []
+        return None
     finally:
         if conn is not None:
             conn.close()
 
 
-def table_count(conn: sqlite3.Connection, table: str) -> int:
+def table_count(conn: sqlite3.Connection, table: str) -> int | None:
+    """Zero is an observed empty table; a failed read has no numeric count."""
     try:
-        row = conn.execute(f"SELECT COUNT(*) AS total FROM {table}").fetchone()
-        return int(row["total"] or 0)
+        identifier = '"' + table.replace('"', '""') + '"'
+        row = conn.execute(f"SELECT COUNT(*) AS total FROM {identifier}").fetchone()
+        total = row["total"] if row is not None else None
+        return total if type(total) is int and total >= 0 else None
     except Exception:
-        return 0
+        return None
 
 
 def db_vault_status(db_path: str | Path, root: str | Path, app_version: str = "") -> dict:
@@ -333,7 +336,8 @@ def db_vault_status(db_path: str | Path, root: str | Path, app_version: str = ""
     empty = []
     present = []
     missing = []
-    if exists:
+    unknown = list(CRITICAL_TABLES) if tables is None else []
+    if exists and tables is not None:
         conn = None
         try:
             conn = connect_readonly(path)
@@ -342,12 +346,17 @@ def db_vault_status(db_path: str | Path, root: str | Path, app_version: str = ""
                     count = table_count(conn, table)
                     counts[table] = count
                     present.append(table)
-                    if count == 0:
+                    if count is None:
+                        unknown.append(table)
+                    elif count == 0:
                         empty.append(table)
                 else:
                     missing.append(table)
-        except Exception as exc:
-            return {"ok": False, "error": str(exc)[:300], "db_path": str(path), "exists": exists}
+        except Exception:
+            for table in CRITICAL_TABLES:
+                if table in tables and table not in counts:
+                    counts[table] = None
+                    unknown.append(table)
         finally:
             if conn is not None:
                 conn.close()
@@ -360,8 +369,13 @@ def db_vault_status(db_path: str | Path, root: str | Path, app_version: str = ""
         risk.append("La base de datos parece nueva o pequeña; revisar persistent disk antes de vender.")
     if not backups:
         risk.append("No hay backups válidos detectados.")
+    if unknown:
+        risk.append("Lectura incompleta: hay recuentos de tablas sin verificar; no equivalen a cero registros.")
+    if missing:
+        risk.append("Hay tablas del inventario crítico que no se han encontrado en esta lectura.")
     return {
-        "ok": exists,
+        "ok": exists and tables is not None and not unknown,
+        "read_state": "UNKNOWN" if tables is None else "PARTIAL" if unknown else "AVAILABLE",
         "version": app_version,
         "db_path": str(path),
         "db_path_masked": str(path).replace(str(Path.home()), "~"),
@@ -372,6 +386,7 @@ def db_vault_status(db_path: str | Path, root: str | Path, app_version: str = ""
         "critical_present": present,
         "critical_missing": missing,
         "critical_empty": empty,
+        "critical_unknown": unknown,
         "counts": counts,
         "backup_dir": str(bdir),
         "backups": backups[:20],

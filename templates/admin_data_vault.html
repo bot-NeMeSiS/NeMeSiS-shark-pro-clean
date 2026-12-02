@@ -15,8 +15,8 @@
     </div>
   </div>
   <div class="scoreboard-kpis">
-    <div><strong>{{ 'OK' if dv.exists else 'NO' }}</strong><span>DB</span></div>
-    <div><strong>{{ dv.tables|length if dv.tables else 0 }}</strong><span>Tablas</span></div>
+    <div><strong>{{ 'Leída' if dv.ok else 'Lectura incompleta' if dv.exists else 'No disponible' }}</strong><span>DB</span></div>
+    <div><strong>{{ dv.tables|length if dv.tables is defined and dv.tables is not none else '—' }}</strong><span>Tablas</span></div>
     <div><strong>{{ vault.backups|length if vault.backups else 0 }}</strong><span>Backups</span></div>
     <div><strong>{{ policies.backup_retention or 30 }}</strong><span>Retención</span></div>
   </div>
@@ -40,7 +40,7 @@
         {% for item in dv.risk or [] %}
         <div class="list-row"><span>{{ item }}</span><strong>Revisar</strong></div>
         {% else %}
-        <div class="list-row"><span>Sin incidencias críticas detectadas</span><strong>OK</strong></div>
+        <div class="list-row"><span>{{ 'Sin incidencias críticas detectadas en esta lectura' if dv.ok else 'Estado pendiente de comprobar' }}</span><strong>{{ 'Leído' if dv.ok else 'Pendiente' }}</strong></div>
         {% endfor %}
       </div>
     </article>
@@ -84,7 +84,7 @@
     <article class="card">
       <span class="pill">{{ kind }}</span>
       <h3>{{ table }}</h3>
-      <p class="small">{{ dv.counts.get(table, 0) if dv.counts else 0 }} registros protegidos.</p>
+      <p class="small">{% if table in (dv.critical_missing or []) %}Tabla no encontrada en esta lectura.{% elif dv.counts and dv.counts.get(table) is not none %}{{ dv.counts.get(table) }} registros leídos.{% else %}Recuento no disponible.{% endif %}</p>
     </article>
     {% endfor %}
   </div>
