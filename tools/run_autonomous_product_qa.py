@@ -27,7 +27,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from engines.autonomous_product_qa_engine import record_product_qa_run  # noqa: E402
+from engines.autonomous_product_qa_engine import navigation_click_succeeded, navigation_result, record_product_qa_run  # noqa: E402
 from engines.pick_grading_engine import ensure_pick_grading_schema  # noqa: E402
 from tools.run_action_platform_browser_qa import seed_action_data  # noqa: E402
 from tools.run_competition_center_browser_qa import (  # noqa: E402
@@ -842,8 +842,9 @@ def _exact_click(page, *, zone: str, label: str, expected_path: str, screen: str
               };
             }"""
         )
-        locator.click(timeout=6000)
-        page.wait_for_load_state("domcontentloaded", timeout=8000)
+        with page.expect_navigation(wait_until="domcontentloaded", timeout=8000) as navigation:
+            locator.click(timeout=6000)
+        response = navigation.value
         actual = urlparse(page.url).path
         return {
             "screen": screen,
@@ -853,7 +854,7 @@ def _exact_click(page, *, zone: str, label: str, expected_path: str, screen: str
             "actual_path": actual,
             "clicked": True,
             "hit_target": bool(hit.get("ok")),
-            "http_status": 200,
+            "http_status": response.status if response else 0,
             "page_ready": bool(page.locator("main").count()),
             "screenshot": screenshot,
             "evidence": f"Clic exacto validado con elementFromPoint: target={hit.get('target')}; top={hit.get('top')}.",
@@ -1023,9 +1024,13 @@ def _mobile_navigation_journey(navigation_clicks: list[dict], viewport: str) -> 
             "step": f"bottom_nav_{click.get('element')}",
             "expected": expected,
             "actual": actual,
-            "pass": bool(click.get("clicked") and click.get("hit_target") and actual.startswith(expected)),
+            "pass": navigation_click_succeeded(click),
         })
     result = _golden_journey("golden_mobile", steps)
+    verdict = navigation_result([click for click in navigation_clicks if click.get("viewport") == viewport])
+    if verdict == "NOT_RUN":
+        result.update({"pass": None, "actual": "NOT_OBSERVED"})
+    result["status"] = verdict
     result["viewport"] = viewport
     return result
 
@@ -2120,7 +2125,7 @@ def main() -> int:
             "evidence": f"Browser sample ligero: max_dom_ready_ms={performance_max}; samples={len(page_ready_samples)}.",
         },
         "quality_evidence": {
-            "NAVIGATION": {"status": "PASS" if navigation_clicks and all(item.get("clicked") and item.get("hit_target") and item.get("page_ready") for item in navigation_clicks) else "FAIL"},
+            "NAVIGATION": {"status": navigation_result(navigation_clicks)},
             "VISUAL": {
                 "status": "NOT_OBSERVED" if not home_observed else (
                     "WARNING"

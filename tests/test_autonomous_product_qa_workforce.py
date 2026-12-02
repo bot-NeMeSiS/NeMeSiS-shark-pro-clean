@@ -50,6 +50,8 @@ def test_mobile_navigation_journey_uses_the_selected_mobile_viewport():
             "actual_path": "/app",
             "clicked": True,
             "hit_target": True,
+            "page_ready": True,
+            "http_status": 200,
         },
         {
             "viewport": "mobile_430x932",
@@ -58,6 +60,8 @@ def test_mobile_navigation_journey_uses_the_selected_mobile_viewport():
             "actual_path": "/calendar",
             "clicked": True,
             "hit_target": True,
+            "page_ready": True,
+            "http_status": 200,
         },
     ]
 
