@@ -24685,6 +24685,10 @@ def match_detail_page(match_id):
     # a pick or performs a provider request while rendering the page.
     recommendation_projection = v565_recommendation_for_match(detail.get("match") or {})
     match_context["market_forecast"] = recommendation_projection.get("market_forecast") or {}
+    user = current_session_user() or {}
+    if user.get("id") and prediction_membership_allows(get_user_membership(user), "PRO"):
+        from engines.api_football_prediction_engine import read_predictions
+        match_context["provider_predictions"] = read_predictions(DB_PATH, match_id=match_id)
     # The match-center builder validates and normalizes recent results. Attach
     # catalogue videos afterwards so that this presentation-only data survives
     # the domain projection without changing its factual result contract.
@@ -28001,6 +28005,11 @@ def picks_page():
         active_count=len(data["v925_picks"].get("picks") or []),
         locked_count=data["locked_pick_count"],
     )
+    if user.get("id") and prediction_membership_allows(get_user_membership(user), "PRO"):
+        from engines.api_football_prediction_engine import read_predictions
+        provider_predictions = read_predictions(DB_PATH)
+        if provider_predictions:
+            data["provider_predictions"] = provider_predictions
     return render_template("picks.html", data=data)
 
 

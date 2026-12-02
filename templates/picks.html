@@ -19,6 +19,7 @@
   {{ page_header('Pronósticos SHARK', 'Selecciones reales con mercado, cuota y riesgo visibles.', 'target', [{'label':'Historial','href':'/historico','icon':'history'},{'label':'Consultar SHARK','href':'/shark','primary':true,'icon':'shark'}]) }}
 
   {% include 'components/picks_workspace_nav.html' %}
+  {% with provider_predictions = data.get('provider_predictions') %}{% include 'components/api_football_prediction.html' %}{% endwith %}
 
   {% if picks %}<section class="v933-kpi-grid">
     {{ kpi_card('Pronósticos completos', sports_metrics.get('picks_ready', 0), 'Partido, mercado, selección y cuota', 'cyan', 'target', '/picks') }}
