@@ -373,6 +373,34 @@ def _pacing_admission(now, budget, used):
     return available, released, next_due
 
 
+def _select_due_fairly(due, count, feature_used, now):
+    """Share admitted slots between revisits and discovery, without new state.
+
+    A stream of unattempted fixtures must not hide a due previous attempt.
+    Revisits retain their existing urgency/oldest-claim ordering; discovery
+    still starts with the nearest fixture. The existing UTC reservation count makes
+    a one-slot allowance alternate across committed claims/processes too.
+    """
+    groups = ([], [])
+    for item in due:
+        previous = _parse_stamp(item.get("last_attempt_at"))
+        groups[0 if previous is not None and previous <= now else 1].append(item)
+    groups[0].sort(key=lambda item: (item["kickoff_at"] > now + timedelta(hours=24),
+                                     item["last_attempt_at"], item["kickoff_at"], item["fixture_id"]))
+    groups[1].sort(key=lambda item: (item["kickoff_at"], item["fixture_id"]))
+    positions = [0, 0]
+    selected = []
+    for slot in range(count):
+        group = (feature_used + slot) % 2
+        if positions[group] == len(groups[group]):
+            group = 1 - group
+        if positions[group] == len(groups[group]):
+            break
+        selected.append(groups[group][positions[group]])
+        positions[group] += 1
+    return selected
+
+
 def _claim(conn, candidates, cfg, env, now, *, allocation_evidence=None):
     if isinstance(allocation_evidence, dict):
         allocation_evidence.clear()
@@ -400,8 +428,6 @@ def _claim(conn, candidates, cfg, env, now, *, allocation_evidence=None):
         if next_due and next_due > now:
             continue
         due.append({**item, "last_attempt_at": state.get("last_attempt_at") or ""})
-    due.sort(key=lambda item: (item["kickoff_at"] > now + timedelta(hours=24),
-                               item["last_attempt_at"], item["kickoff_at"], item["fixture_id"]))
     if not due:
         conn.rollback()
         return [], None, None, 0, 0, ""
@@ -444,7 +470,7 @@ def _claim(conn, candidates, cfg, env, now, *, allocation_evidence=None):
                           "next_due_at": _stamp(paced_due) if paced_due else "",
                           "provider_quota_consulted": False}, len(due), 0, ""
 
-    selected = due[:count]
+    selected = _select_due_fairly(due, count, feature_used, now)
     lease_until = _stamp(now + timedelta(seconds=90))
     for item in selected:
         item["lease_token"] = uuid.uuid4().hex
