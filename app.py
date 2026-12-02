@@ -28005,10 +28005,11 @@ def picks_page():
         active_count=len(data["v925_picks"].get("picks") or []),
         locked_count=data["locked_pick_count"],
     )
-    data["provider_predictions"] = []
     if user.get("id") and prediction_membership_allows(get_user_membership(user), "PRO"):
         from engines.api_football_prediction_engine import read_predictions
-        data["provider_predictions"] = read_predictions(DB_PATH)
+        provider_predictions = read_predictions(DB_PATH)
+        if provider_predictions:
+            data["provider_predictions"] = provider_predictions
     return render_template("picks.html", data=data)
 
 
