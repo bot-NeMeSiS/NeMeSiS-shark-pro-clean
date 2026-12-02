@@ -1695,7 +1695,7 @@ def _safe_sports_sync_call(label, callback, *args, **kwargs):
         _log_sports_stage_duration(label, stage_started)
 
 
-def _api_football_deep_enrichment_candidates(limit=1):
+def _api_football_deep_enrichment_candidates(limit=1, with_prediction_roles=False):
     """Choose relevant, proven API-Football fixtures from cache only."""
     try:
         start_date = today_iso(-2)
@@ -1713,7 +1713,7 @@ def _api_football_deep_enrichment_candidates(limit=1):
             (start_date, end_date),
         )
     except Exception:
-        return []
+        return {} if with_prediction_roles else []
     ranked = []
     for item in candidates:
         try:
@@ -1733,8 +1733,21 @@ def _api_football_deep_enrichment_candidates(limit=1):
             fixture_ids.append(fixture_id)
         if len(fixture_ids) >= max(1, int(limit)):
             break
-    return fixture_ids
-
+    if not with_prediction_roles:
+        return fixture_ids
+    if not fixture_ids:
+        return {}
+    primary=next(item for _tier,_lifecycle,_rank,item in ranked
+                 if str(item.get("external_id") or "").strip()==fixture_ids[0])
+    roles={"primary":{"match_id":str(primary.get("id") or ""),"fixture_id":fixture_ids[0]}}
+    from engines.api_football_prediction_engine import native_match
+    from datetime import datetime,timezone
+    for _tier,_lifecycle,_rank,item in ranked:
+        subject=native_match(item,datetime.now(timezone.utc))
+        if subject:
+            roles["forecast"]={"match_id":subject["match_id"],"fixture_id":subject["fixture_id"]}
+            break
+    return roles
 
 def run_sports_sync_cycle(force=False, trigger_type="sports_cron", include_odds=True):
     """Refresh sports cache without Telegram, payments or render-time provider calls."""
@@ -1791,13 +1804,15 @@ def run_sports_sync_cycle(force=False, trigger_type="sports_cron", include_odds=
     statistics = _safe_sports_sync_call(
         "api_football_statistics", refresh_api_football_statistics_if_due, DB_PATH,
     )
-    deep_candidates = [] if exhausted() else _api_football_deep_enrichment_candidates(limit=1)
+    deep_roles = {} if exhausted() else _api_football_deep_enrichment_candidates(limit=1, with_prediction_roles=True)
+    deep_candidates = list(dict.fromkeys(value["fixture_id"] for value in deep_roles.values()))
     deep = _safe_sports_sync_call(
         "api_football_deep_enrichment",
         run_api_exploitation_if_due,
         DB_PATH,
         fixture_ids=deep_candidates or None,
         deep_limit=1,
+        selection_roles=deep_roles,
     )
     api_football_odds = (_safe_sports_sync_call(
         "api_football_odds", refresh_api_football_odds_if_due, DB_PATH, limit=2,
