@@ -44,6 +44,9 @@ def test_browser_control_submits_selection_and_amount_to_same_handler(browser, w
         page.set_content(html)
         assert page.locator('#'+FORM).count() == 1
         page.locator('[name=stake]').first.fill('19,37')
+        quotes_summary=page.locator('.ns-market-quotes>summary').first
+        quotes_summary.focus();page.keyboard.press('Enter')
+        assert page.locator('.ns-market-quotes[open]').count()==1
         chosen = page.locator('[data-market-choice]').first
         chosen.check()
         chosen_id = chosen.get_attribute('value')
@@ -53,6 +56,9 @@ def test_browser_control_submits_selection_and_amount_to_same_handler(browser, w
         button = page.locator(selector)
         assert button.evaluate('(b)=>b.form && b.form.id') == FORM
         if control == 'search':
+            search=page.locator('.ns-market-search>summary')
+            search.focus();page.keyboard.press('Enter')
+            assert page.locator('input[name=q]').is_visible()
             page.locator('input[name=q]').fill('Local 17')
         # FormData with the submitter reproduces the native successful controls,
         # including csrf, all selected IDs and the specific paging/search action.
