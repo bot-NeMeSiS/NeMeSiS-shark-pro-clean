@@ -26599,7 +26599,15 @@ def admin_data_center_page():
 def api_admin_provider_health():
     if not is_admin_session():
         return admin_json_forbidden()
-    return jsonify(v945_provider_health_snapshot())
+    from engines.prediction_receipt_projection import project_sports_deep_receipt
+    from engines.cron_request_budget import CronRequestBudget
+    snapshot = v945_provider_health_snapshot()
+    # One bounded archived metadata read; no provider/schema/count fallback.
+    with CronRequestBudget(seconds=.5) as budget:
+        detail = (automation_get_bounded("sports_sync_last_detail", None, max_bytes=64 * 1024)
+                  if budget.remaining() >= .25 else None)
+    snapshot["sports_deep_receipt"] = project_sports_deep_receipt(detail)
+    return jsonify(snapshot)
 
 
 @app.route("/api/admin/provider-health/check", methods=["POST"])
