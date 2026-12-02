@@ -77,7 +77,8 @@ def test_fixture_truth_and_statistic_clocks_stay_independent(statistics_db,app_m
     html=client.get('/match/af-99001').get_data(as_text=True)
     assert 'data-canonical-live="'+str(expected['is_live']).lower()+'"' in html
     with sqlite3.connect(statistics_db) as conn:assert '\n'.join(conn.iterdump())==before
-    result=statistics.refresh_api_football_statistics_if_due(statistics_db)
+    result=statistics.refresh_api_football_statistics_if_due(statistics_db,
+        env={'API_FOOTBALL_KEY':'synthetic-key','NEMESIS_OFFLINE_MODE':'1'})
     assert result['status']=='OFFLINE_SAFE' and result['external_calls']==0
 
 
