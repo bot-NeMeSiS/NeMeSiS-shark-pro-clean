@@ -74,7 +74,7 @@ def test_actual_admin_template_separates_unknown_zero_and_missing_table():
     env=Environment(loader=ChoiceLoader([DictLoader({"base.html":"<main>{% block content %}{% endblock %}</main>"}),FileSystemLoader(root/"templates")]),autoescape=select_autoescape())
     dv={"exists":True,"ok":False,"tables":None,"risk":[],"counts":{"users":None,"matches":0},"critical_missing":["picks"],"ownership":{"users":"owned","matches":"owned","picks":"owned"}}
     html=env.get_template("admin_data_vault.html").render(data={"data_vault_admin":{"data_vault":dv,"backups":[],"policies":{}}})
-    assert "Lectura incompleta" in html and "Recuento no disponible." in html
+    assert "DB · lectura pendiente" in html and "Recuento no disponible." in html
     assert "0 registros leídos." in html and "Tabla no encontrada en esta lectura." in html
     assert "Estado pendiente de comprobar" in html
     assert "registros protegidos" not in html

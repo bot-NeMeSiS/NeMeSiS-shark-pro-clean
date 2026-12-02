@@ -15,7 +15,7 @@
     </div>
   </div>
   <div class="scoreboard-kpis">
-    <div><strong>{{ 'Leída' if dv.ok else 'Lectura incompleta' if dv.exists else 'No disponible' }}</strong><span>DB</span></div>
+    <div><strong>{{ 'Leída' if dv.ok else '—' }}</strong><span>DB{% if not dv.ok %} · {{ 'lectura pendiente' if dv.exists else 'no disponible' }}{% endif %}</span></div>
     <div><strong>{{ dv.tables|length if dv.tables is defined and dv.tables is not none else '—' }}</strong><span>Tablas</span></div>
     <div><strong>{{ vault.backups|length if vault.backups else 0 }}</strong><span>Backups</span></div>
     <div><strong>{{ policies.backup_retention or 30 }}</strong><span>Retención</span></div>
