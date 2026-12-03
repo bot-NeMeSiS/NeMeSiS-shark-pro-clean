@@ -1541,7 +1541,7 @@ def _sports_sync_match_datetime(match):
         return None
 
 
-def sports_sync_window_state():
+def sports_sync_window_state(*, minute_profile=False):
     """Read relevant live/near-kickoff rows without sorting the whole matches table."""
     now_madrid = datetime.now(TZ)
     window_start = now_madrid - timedelta(hours=3)
@@ -1622,12 +1622,17 @@ def sports_sync_window_state():
     near_kickoff_count = 0
     complete_count = 0
     live_refresh_priority = False
+    minute_start = False
     from engines.live_refresh_priority import cached_live_window
+    if minute_profile is True:
+        from engines.live_minute_cadence import native_start_opportunity
     for match in matches:
         if not v935_is_match_complete(match):
             continue
         complete_count += 1
         live_refresh_priority = live_refresh_priority or cached_live_window(match, now=now_madrid)
+        if minute_profile is True and not minute_start:
+            minute_start = native_start_opportunity(match, now=now_madrid)
         status = str(match.get("status") or match.get("status_short") or "").strip().lower()
         if status in SPORTS_SYNC_LIVE_STATUSES:
             live_count += 1
@@ -1641,6 +1646,7 @@ def sports_sync_window_state():
         "near_kickoff_matches": near_kickoff_count,
         "live_refresh_required": bool(live_count or near_kickoff_count),
         "live_refresh_priority": live_refresh_priority,
+        **({"minute_start_opportunity": minute_start} if minute_profile is True else {}),
         "checked_at_madrid": now_madrid.isoformat(timespec="seconds"),
         "no_external_calls": True,
     }
@@ -1753,7 +1759,7 @@ def _api_football_deep_enrichment_candidates(limit=1, with_prediction_roles=Fals
             break
     return roles
 
-def run_sports_sync_cycle(force=False, trigger_type="sports_cron", include_odds=True):
+def run_sports_sync_cycle(force=False, trigger_type="sports_cron", include_odds=True, scheduled_minute=False):
     """Refresh sports cache without Telegram, payments or render-time provider calls."""
     started_at = now_iso()
     window_started = time.monotonic()
@@ -1768,6 +1774,7 @@ def run_sports_sync_cycle(force=False, trigger_type="sports_cron", include_odds=
         live = _safe_sports_sync_call(
             "api_football_live_tracker", sync_api_football_live_tracker,
             DB_PATH, force=force, deep_limit=0,
+            **({"scheduled_minute": True} if scheduled_minute else {}),
         )
     fixtures = _safe_sports_sync_call(
         "api_football_match_window",
@@ -1801,6 +1808,7 @@ def run_sports_sync_cycle(force=False, trigger_type="sports_cron", include_odds=
             live = _safe_sports_sync_call(
                 "api_football_live_tracker", sync_api_football_live_tracker,
                 DB_PATH, force=force, deep_limit=0,
+                **({"scheduled_minute": True} if scheduled_minute else {}),
             )
         else:
             live = {
@@ -2719,9 +2727,48 @@ def telegram_cron_delivery_tick(force=False):
     return result
 
 
-def bounded_sports_sync(force=False):
+def _run_live_minute_cycle():
+    """Only the existing bounded window and one protected tracker.
+
+    This does not discover fixtures or claim the rest of Sports is current.
+    Unknown/raw LIVE alone never authorizes a minute provider attempt.
+    """
+    before = sports_sync_window_state(minute_profile=True)
+    if has_request_context():
+        close_request_read_db()
+    deferred = {"ok": True, "status": "NOT_DUE_MINUTE_PROFILE",
+                "skipped": True, "external_calls": 0}
+    live = {"ok": True, "status": "NO_PROVEN_LIVE_WINDOW", "skipped": True,
+            "external_calls": 0, "fixtures_count": 0}
+    if (before.get("live_refresh_priority") is True
+            or before.get("minute_start_opportunity") is True):
+        live = _safe_sports_sync_call(
+            "api_football_live_tracker", sync_api_football_live_tracker,
+            DB_PATH, force=False, deep_limit=0, scheduled_minute=True,
+        )
+        with timed_phase("sports_sync", "realtime_invalidation"):
+            invalidate_v934_realtime_cache("v934:sports:")
+    calls = as_int(live.get("external_calls"), 0)
+    return {
+        "ok": live.get("ok") is True,
+        "status": "PARTIAL" if live.get("status") == "TIME_BUDGET" else
+                  "OK" if live.get("ok") is True else "PROVIDER_UNAVAILABLE",
+        "processed": as_int(live.get("fixtures_count"), 0),
+        "external_calls": calls, "live": live,
+        "fixtures": dict(deferred), "fallback": dict(deferred),
+        "statistics": dict(deferred), "deep_enrichment": dict(deferred),
+        "grading": dict(deferred), "odds": dict(deferred),
+        "window_before": before, "window_after": before,
+        "no_telegram": True, "no_payments": True, "no_fake_data": True,
+        "unattempted_domains": ["calendar", "statistics", "deep_enrichment", "grading", "odds"],
+    }
+
+
+def bounded_sports_sync(force=False, cadence_profile=None):
     from engines.cron_request_budget import CronRequestBudget, exhausted
     request_started = getattr(g, "sports_request_started", None) if has_request_context() else None
+    if cadence_profile is not None:
+        from engines.live_minute_cadence import claim_sports_minute, sanitize_cadence, unavailable
     with CronRequestBudget(started_at=request_started) as budget:
         # Initialization and lock waiting are part of this HTTP request. Do not
         # start another provider window after they consumed the work deadline.
@@ -2733,8 +2780,30 @@ def bounded_sports_sync(force=False):
                 "controlled_deferrals": ["TIME_BUDGET"],
                 "next_action": "wait_for_next_cron_tick",
                 "no_telegram": True, "no_payments": True, "no_fake_data": True,
+                **({"sports_cadence": unavailable("TIME_BUDGET")} if cadence_profile is not None else {}),
             }
-        result = run_sports_sync_cycle(force=force, include_odds=False)
+        cadence = None
+        light = False
+        if cadence_profile is not None:
+            # Closed profile; it cannot force a refresh or revive a cached clock.
+            if cadence_profile != "minute_v1" or force is not False:
+                return {"ok": False, "status": "INVALID_CADENCE_PROFILE", "external_calls": 0,
+                        "sports_cadence": unavailable()}
+            cadence = claim_sports_minute(DB_PATH)
+            admitted = sanitize_cadence(cadence)
+            if admitted is None or admitted["minute_claimed"] is not True:
+                timed_out = cadence.get("state") == "TIME_BUDGET"
+                return {"ok": admitted is not None or timed_out, "skipped": True,
+                        "status": "PARTIAL" if timed_out else
+                                  "CADENCE_ALREADY_CLAIMED" if admitted is not None else "CADENCE_UNAVAILABLE",
+                        "processed": 0, "external_calls": 0, "sports_cadence": cadence,
+                        "controlled_deferrals": ["TIME_BUDGET"] if timed_out else []}
+            light = admitted["full_round_claimed"] is not True
+        result = (_run_live_minute_cycle() if light else
+                  run_sports_sync_cycle(force=force, include_odds=False,
+                                        **({"scheduled_minute": True} if cadence is not None else {})))
+        if cadence is not None:
+            result["sports_cadence"] = cadence
         controlled, technical = [], []
         restricted = {"FREE_PLAN_RESTRICTED", "FREE_PLAN_SEASON_RESTRICTED", "SEASON_UNAVAILABLE",
                       "ENDPOINT_RESTRICTED", "COVERAGE_UNAVAILABLE", "SUBSCRIPTION_RESTRICTED",
@@ -2781,7 +2850,7 @@ def bounded_sports_sync(force=False):
             result["ok"] = not technical
             if budget.deferred and "TIME_BUDGET" not in controlled:
                 result["controlled_deferrals"].append("TIME_BUDGET")
-        if budget.remaining() >= 1:
+        if not light and budget.remaining() >= 1:
             deep = result.get("deep_enrichment") or {}
             history = {}
             if not deep.get("account") or not deep.get("capabilities"):
@@ -2876,6 +2945,9 @@ def _cron_compact_payload(endpoint, result, called_at, finished_at, force=False)
         "called_at": called_at,
         "finished_at": finished_at,
     }
+    if endpoint == "sports_sync" and "sports_cadence" in result:
+        from engines.live_minute_cadence import sanitize_cadence, unavailable
+        compact["sports_cadence"] = sanitize_cadence(result["sports_cadence"]) or unavailable()
     if endpoint in {"telegram_tick", "sports_sync"} and isinstance(result.get("sports_pipeline"), dict):
         raw_pipeline = result["sports_pipeline"]
         raw_quota = raw_pipeline.get("quota") if isinstance(raw_pipeline.get("quota"), dict) else {}
@@ -33775,11 +33847,18 @@ def api_automation_daily_run():
 def api_automation_sports_sync():
     if not automation_header_secret_status().get("ok"):
         return automation_header_json_forbidden()
+    body = request.get_json(silent=True)
+    profile = body.get("cadence_profile") if isinstance(body, dict) else None
+    force = cron_force_requested()
+    if profile is not None and (profile != "minute_v1" or force):
+        return jsonify({"ok": False, "status": "INVALID_CADENCE_PROFILE", "external_calls": 0}), 400
+    runner = (lambda force=False: bounded_sports_sync(force=force, cadence_profile=profile)
+              ) if profile is not None else bounded_sports_sync
     return automation_cron_result(
         "sports_sync",
         ("last_cron_sports_call", "cron_sports_sync_last_call"),
-        bounded_sports_sync,
-        force=cron_force_requested(),
+        runner,
+        force=force,
     )
 
 

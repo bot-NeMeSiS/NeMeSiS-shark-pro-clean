@@ -487,9 +487,10 @@ def test_invalid_base_url_is_rejected_before_http(monkeypatch, capsys):
 
 def test_master_runner_is_stateless_and_uses_only_approved_configuration():
     source = MODULE_PATH.read_text(encoding="utf-8")
-    assert source.count("os.environ.get(") == 2
+    assert source.count("os.environ.get(") == 3
     assert 'os.environ.get("PUBLIC_BASE_URL")' in source
     assert 'os.environ.get("AUTOMATION_SECRET")' in source
+    assert 'os.environ.get("LIVE_MINUTE_TICKS_ENABLED")' in source
     for forbidden in (
         "sqlite3",
         "DB_PATH",

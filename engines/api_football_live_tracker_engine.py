@@ -715,11 +715,17 @@ def _last_sync_age(conn: sqlite3.Connection) -> int:
     return _last_sync_age_for_key(conn, "live")
 
 
-def sync_api_football_live_tracker(db_path: str, force: bool = False, deep_limit: Optional[int] = None) -> dict[str, Any]:
+def sync_api_football_live_tracker(db_path: str, force: bool = False, deep_limit: Optional[int] = None, *, scheduled_minute: bool = False) -> dict[str, Any]:
     ensure_live_tracker_schema(db_path)
     conn = _connect(db_path)
     try:
+        # The scheduled profile already owns its durable minute slot.
+        # Never force through plan/rate/account failures or add deep calls.
+        if scheduled_minute is True:
+            force, deep_limit = False, 0
         cache_seconds = _as_int(os.getenv("API_FOOTBALL_LIVE_CACHE_SECONDS", "55"), 55)
+        if scheduled_minute is True:
+            cache_seconds = min(cache_seconds, 5)
         age = _last_sync_age(conn)
         if not tracker_enabled():
             state = {"ok": False, "configured": api_key_configured(), "enabled": tracker_enabled(), "status": "pendiente_api_football", "message": "API-Football live tracker no configurado o desactivado."}
