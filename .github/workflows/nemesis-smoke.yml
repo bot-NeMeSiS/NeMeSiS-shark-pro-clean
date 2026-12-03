@@ -124,6 +124,7 @@ jobs:
             --ignore=tests/test_catalog_caller_lifecycle.py
             --ignore=tests/test_admin_login_recovery.py
             --ignore=tests/test_auth_return_context.py
+            --ignore=tests/test_picks_scope_forecast_presentation.py
             --ignore=tests/test_v1000_actual_admin_navigation.py
             --ignore=tests/test_v1000_home_motion_browser.py
             --ignore=tests/test_marine_visual_polish_browser.py
@@ -211,6 +212,7 @@ jobs:
             tests/test_catalog_caller_lifecycle.py \
             tests/test_admin_login_recovery.py \
             tests/test_auth_return_context.py \
+            tests/test_picks_scope_forecast_presentation.py \
             tests/test_v1000_actual_admin_navigation.py \
             tests/test_v1000_home_motion_browser.py \
             tests/test_marine_visual_polish_browser.py \
