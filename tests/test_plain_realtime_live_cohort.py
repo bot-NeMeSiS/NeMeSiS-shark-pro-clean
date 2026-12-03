@@ -191,8 +191,8 @@ def test_build_crossing_freshness_boundary_does_not_reclassify_its_emission(
     frame_instant_metrics = a._v991_legacy_sports_metrics_contract(source)
     assert frame_instant_metrics["live_confirmed"] == 1
     original = a.build_v934_realtime_snapshot
-    def finish_after_boundary(summary):
-        result = original(summary)
+    def finish_after_boundary(summary, *, fixture_snapshot=None):
+        result = original(summary, fixture_snapshot=fixture_snapshot)
         clock[0] += timedelta(seconds=2)
         return result
     monkeypatch.setattr(a, "build_v934_realtime_snapshot", finish_after_boundary)
@@ -234,7 +234,7 @@ def test_cached_frame_metrics_remain_together_without_renewing_provider_time(
     assert later_hit["sports_metrics"]["live_confirmed"] == later_hit["counts"]["live"] == 1
     monotonic[0] = 116.0
     original = a.build_v934_realtime_snapshot
-    def fail(_summary):
+    def fail(_summary, *, fixture_snapshot=None):
         raise RuntimeError("owned builder unavailable")
     monkeypatch.setattr(a, "build_v934_realtime_snapshot", fail)
     fallback = a._v991_legacy_get_v934_realtime_context(source)
