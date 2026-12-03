@@ -1621,10 +1621,13 @@ def sports_sync_window_state():
     live_count = 0
     near_kickoff_count = 0
     complete_count = 0
+    live_refresh_priority = False
+    from engines.live_refresh_priority import cached_live_window
     for match in matches:
         if not v935_is_match_complete(match):
             continue
         complete_count += 1
+        live_refresh_priority = live_refresh_priority or cached_live_window(match, now=now_madrid)
         status = str(match.get("status") or match.get("status_short") or "").strip().lower()
         if status in SPORTS_SYNC_LIVE_STATUSES:
             live_count += 1
@@ -1637,6 +1640,7 @@ def sports_sync_window_state():
         "live_cached_matches": live_count,
         "near_kickoff_matches": near_kickoff_count,
         "live_refresh_required": bool(live_count or near_kickoff_count),
+        "live_refresh_priority": live_refresh_priority,
         "checked_at_madrid": now_madrid.isoformat(timespec="seconds"),
         "no_external_calls": True,
     }
@@ -1757,6 +1761,14 @@ def run_sports_sync_cycle(force=False, trigger_type="sports_cron", include_odds=
     _log_sports_stage_duration("window_before", window_started)
     if has_request_context():
         close_request_read_db()
+    # An already-proven local window must not lose LIVE to calendar work.
+    # None means not attempted; even a guarded skip/error counts as our one try.
+    live = None
+    if before.get("live_refresh_priority") is True:
+        live = _safe_sports_sync_call(
+            "api_football_live_tracker", sync_api_football_live_tracker,
+            DB_PATH, force=force, deep_limit=0,
+        )
     fixtures = _safe_sports_sync_call(
         "api_football_match_window",
         sync_api_football_match_window,
@@ -1784,23 +1796,21 @@ def run_sports_sync_cycle(force=False, trigger_type="sports_cron", include_odds=
     _log_sports_stage_duration("window_after", window_started)
     if has_request_context():
         close_request_read_db()
-    if after_fixtures.get("live_refresh_required"):
-        live = _safe_sports_sync_call(
-            "api_football_live_tracker",
-            sync_api_football_live_tracker,
-            DB_PATH,
-            force=force,
-            deep_limit=0,
-        )
-    else:
-        live = {
-            "ok": True,
-            "status": "SAFE_SKIP_NO_LIVE_WINDOW",
-            "skipped": True,
-            "external_calls": 0,
-            "fixtures_count": 0,
-            "safe_message": "Sin live ni kickoff cercano: no se consumen creditos.",
-        }
+    if live is None:
+        if after_fixtures.get("live_refresh_required"):
+            live = _safe_sports_sync_call(
+                "api_football_live_tracker", sync_api_football_live_tracker,
+                DB_PATH, force=force, deep_limit=0,
+            )
+        else:
+            live = {
+                "ok": True,
+                "status": "SAFE_SKIP_NO_LIVE_WINDOW",
+                "skipped": True,
+                "external_calls": 0,
+                "fixtures_count": 0,
+                "safe_message": "Sin live ni kickoff cercano: no se consumen creditos.",
+            }
     statistics = _safe_sports_sync_call(
         "api_football_statistics", refresh_api_football_statistics_if_due, DB_PATH,
     )
@@ -1851,6 +1861,9 @@ def run_sports_sync_cycle(force=False, trigger_type="sports_cron", include_odds=
         for result in (fixtures, fallback, live, statistics, api_football_odds, deep, odds)
     )
     status = "OK" if primary_ok and not errors else "PARTIAL" if primary_ok else "PROVIDER_UNAVAILABLE"
+    if status == "OK" and any(stage.get("status") == "TIME_BUDGET" for stage in (
+            fixtures, fallback, live, statistics, api_football_odds, deep, odds, grading)):
+        status = "PARTIAL"
     finished_at = now_iso()
     result = {
         "ok": primary_ok,
