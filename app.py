@@ -12119,25 +12119,46 @@ def _same_canonical_competition(expected, candidate):
 
 @contextmanager
 def _recent_team_form_candidates(team_name):
-    """Stream one team's ordered rows; eligibility, not a pre-filter cap, ends the sample."""
+    """Sort stable row keys, then read candidate payloads one at a time."""
     conn = request_read_db()
     owns_connection = conn is None
     if owns_connection:
         conn = db()
-    cursor = None
+    schema_cursor = cursor = payload_cursor = None
     try:
+        schema_cursor = conn.cursor()
+        columns = schema_cursor.execute("PRAGMA table_info(matches)").fetchall()
+        primary = sorted((column for column in columns if column[5]), key=lambda column: column[5])
+        if primary and all(column[3] for column in primary):
+            keys = [str(column[1]) for column in primary]
+        else:
+            names = {str(column[1]).casefold() for column in columns}
+            alias = next((name for name in ("_rowid_", "rowid", "oid") if name not in names), None)
+            if alias is None:
+                raise sqlite3.DatabaseError("Recent form requires an unambiguous row key")
+            keys = [alias]
+        quoted = ['"' + name.replace('"', '""') + '"' for name in keys]
         cursor = conn.cursor()
         cursor.execute(
-            """SELECT * FROM matches
-               WHERE lower(home_team)=lower(?) OR lower(away_team)=lower(?)
-               ORDER BY match_date DESC, kickoff_time DESC""",
+            "SELECT " + ",".join(quoted) + " FROM matches "
+            "WHERE lower(home_team)=lower(?) OR lower(away_team)=lower(?) "
+            "ORDER BY match_date DESC, kickoff_time DESC",
             (team_name, team_name),
         )
-        yield (dict(row) for row in cursor)
+        payload_cursor = conn.cursor()
+        lookup = "SELECT * FROM matches WHERE " + " AND ".join(name + " IS ?" for name in quoted)
+        def candidates():
+            for key in cursor:
+                payload_cursor.execute(lookup, tuple(key))
+                row = payload_cursor.fetchone()
+                if row is not None:
+                    yield dict(row)
+        yield candidates()
     finally:
         try:
-            if cursor is not None:
-                cursor.close()
+            for reader in (payload_cursor, cursor, schema_cursor):
+                if reader is not None:
+                    reader.close()
         finally:
             if owns_connection:
                 conn.close()

@@ -131,11 +131,45 @@ def test_form_cursor_and_connection_ownership_survive_all_exits(form_store, monk
         else:
             with a._recent_team_form_candidates('Owned Home Club') as candidates:
                 assert next(candidates)['home_team'] == 'Owned Home Club'
-        assert len(cursors) == 1 and cursors[0].closed
+        assert cursors and all(cursor.closed for cursor in cursors)
         assert conn.closed is owns_connection
         if not owns_connection:
             conn.set_progress_handler(None, 0)
             assert conn.in_transaction
             assert conn.execute('SELECT 1').fetchone()[0] == 1
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize('definition, keys, values', [
+    ('id TEXT PRIMARY KEY', 'id', [(None,), (None,)]),
+    ('id TEXT PRIMARY KEY NOT NULL', 'id', [('a',), ('b',)]),
+    ('id TEXT PRIMARY KEY', 'id', [('a',), ('b',)]),
+    ('tenant TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(tenant,id)', 'tenant,id', [('one','same'), ('two','same')]),
+])
+def test_key_reader_preserves_nullable_and_without_rowid_records(app_module, monkeypatch, tmp_path, definition, keys, values):
+    path = tmp_path / 'owned-form-keys.sqlite'
+    without = ' WITHOUT ROWID' if 'NOT NULL' in definition else ''
+    with closing(sqlite3.connect(path)) as setup:
+        fields = 'home_team TEXT, away_team TEXT, match_date TEXT, kickoff_time TEXT, raw_json BLOB, '+definition
+        setup.execute('CREATE TABLE matches ('+fields+')'+without)
+        for number, row_keys in enumerate(values):
+            names = 'home_team,away_team,match_date,kickoff_time,raw_json,'+keys
+            row = ('Owned Home Club','Owned Away Club','2026-01-0'+str(number+1),'12:00',b'wide\x00'+b'x'*32768)+row_keys
+            setup.execute('INSERT INTO matches ('+names+') VALUES ('+','.join('?' for _ in row)+')', row)
+        setup.commit()
+    conn = sqlite3.connect(path); conn.row_factory = sqlite3.Row
+    monkeypatch.setattr(app_module, 'request_read_db', lambda: conn)
+    queries = []; conn.set_trace_callback(queries.append)
+    try:
+        with app_module._recent_team_form_candidates('Owned Home Club') as records:
+            actual = list(records)
+        assert len(actual) == 2
+        assert [tuple(row[k] for k in keys.split(',')) for row in actual] == list(reversed(values))
+        assert all(row['raw_json'] == b'wide\x00'+b'x'*32768 for row in actual)
+        data_queries = [query for query in queries if query.startswith('SELECT')]
+        assert len(data_queries) == 3
+        assert not data_queries[0].startswith('SELECT *') and 'ORDER BY' in data_queries[0]
+        assert all(query.startswith('SELECT * FROM matches WHERE') and 'ORDER BY' not in query for query in data_queries[1:])
     finally:
         conn.close()
