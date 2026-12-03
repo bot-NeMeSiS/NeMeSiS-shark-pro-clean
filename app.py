@@ -3660,6 +3660,11 @@ def cleanup_fake_matches(cur):
     return len(delete_ids)
 
 
+def _startup_cleanup_with_generation(cur):
+    from engines.startup_cleanup_generation import run_startup_cleanup
+    return run_startup_cleanup(cur, cleanup_fake_matches, normalized_label, FAKE_TEAM_NAMES)
+
+
 def table_columns(conn, table):
     try:
         return {row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
@@ -4503,7 +4508,7 @@ def _init_db_on_connection(conn):
         )"""
     )
     _startup_step("startup_schema", run_schema_migrations, conn)
-    _startup_step("startup_cleanup", cleanup_fake_matches, cur)
+    _startup_step("startup_cleanup", _startup_cleanup_with_generation, cur)
     _startup_step("startup_time_normalization", normalize_existing_match_times_to_madrid, conn)
     cur.execute(
         """INSERT OR IGNORE INTO telegram_settings
