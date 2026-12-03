@@ -18015,15 +18015,16 @@ def automation_get_bounded(key, default=None, max_bytes=64 * 1024):
 
 def automation_set(key, value):
     conn = db()
-    cur = conn.cursor()
-    cur.execute(
-        """INSERT OR REPLACE INTO automation_state(key,value_json,updated_at)
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            """INSERT OR REPLACE INTO automation_state(key,value_json,updated_at)
            VALUES (?,?,?)""",
-        (key, json.dumps(value, ensure_ascii=False), now_iso()),
-    )
-    conn.commit()
-    conn.close()
-
+            (key, json.dumps(value, ensure_ascii=False), now_iso()),
+        )
+        conn.commit()
+    finally:
+        conn.close()
 
 def telegram_triggers():
     briefing = shark_briefing()
