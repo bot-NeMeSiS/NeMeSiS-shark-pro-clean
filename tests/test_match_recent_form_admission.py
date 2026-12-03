@@ -173,3 +173,37 @@ def test_key_reader_preserves_nullable_and_without_rowid_records(app_module, mon
         assert all(query.startswith('SELECT * FROM matches WHERE') and 'ORDER BY' not in query for query in data_queries[1:])
     finally:
         conn.close()
+
+
+@pytest.mark.parametrize('ownership', ['borrowed_idle', 'borrowed_transaction', 'owned'])
+def test_key_to_payload_read_retains_one_snapshot_during_concurrent_replacement(app_module, monkeypatch, tmp_path, ownership):
+    path = tmp_path / 'owned-form-snapshot.sqlite'
+    with closing(sqlite3.connect(path)) as setup:
+        setup.execute('PRAGMA journal_mode=WAL')
+        setup.execute('CREATE TABLE matches(id TEXT PRIMARY KEY,home_team TEXT,away_team TEXT,match_date TEXT,kickoff_time TEXT)')
+        setup.execute("INSERT INTO matches VALUES ('original','Owned Home','Owned Away','2026-01-01','12:00')")
+        setup.commit()
+    reader = sqlite3.connect(path); reader.row_factory = sqlite3.Row
+    writer = sqlite3.connect(path)
+    if ownership == 'borrowed_transaction':
+        reader.execute('BEGIN')
+    monkeypatch.setattr(app_module, 'request_read_db', lambda: None if ownership == 'owned' else reader)
+    monkeypatch.setattr(app_module, 'db', lambda: reader)
+    changes = []
+    def replace_before_payload(query):
+        if query.startswith('SELECT * FROM matches WHERE') and not changes:
+            writer.execute("DELETE FROM matches WHERE id='original'")
+            writer.execute("INSERT INTO matches VALUES ('replacement','Owned Home','Owned Away','2026-01-02','12:00')")
+            writer.commit()
+            changes.append(True)
+    reader.set_trace_callback(replace_before_payload)
+    try:
+        with app_module._recent_team_form_candidates('Owned Home') as rows:
+            result = list(rows)
+        assert changes == [True]
+        assert [row['id'] for row in result] == ['original']
+        assert writer.execute('SELECT id FROM matches').fetchone()[0] == 'replacement'
+        if ownership != 'owned':
+            assert reader.in_transaction is (ownership == 'borrowed_transaction')
+    finally:
+        reader.close(); writer.close()

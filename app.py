@@ -12124,8 +12124,13 @@ def _recent_team_form_candidates(team_name):
     owns_connection = conn is None
     if owns_connection:
         conn = db()
-    schema_cursor = cursor = payload_cursor = None
+    transaction_cursor = schema_cursor = cursor = payload_cursor = None
+    owns_snapshot = not conn.in_transaction
     try:
+        if owns_snapshot:
+            transaction_cursor = conn.cursor()
+            transaction_cursor.execute("BEGIN")
+            transaction_cursor.close()
         schema_cursor = conn.cursor()
         columns = schema_cursor.execute("PRAGMA table_info(matches)").fetchall()
         primary = sorted((column for column in columns if column[5]), key=lambda column: column[5])
@@ -12156,9 +12161,13 @@ def _recent_team_form_candidates(team_name):
         yield candidates()
     finally:
         try:
-            for reader in (payload_cursor, cursor, schema_cursor):
-                if reader is not None:
-                    reader.close()
+            try:
+                for reader in (payload_cursor, cursor, schema_cursor, transaction_cursor):
+                    if reader is not None:
+                        reader.close()
+            finally:
+                if owns_snapshot and conn.in_transaction:
+                    conn.rollback()
         finally:
             if owns_connection:
                 conn.close()
