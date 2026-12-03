@@ -265,3 +265,145 @@ def test_an_invoked_inner_without_a_receipt_does_not_prove_nonpublication(own,mo
     result=vault.create_sqlite_backup(source,root,"OWNED",backup_type="auto")
     assert result["ok"] is False and result["backup_created"] is None
     assert result["failure_stage"]=="UNKNOWN"
+
+
+def _force_compact_capacity(monkeypatch):
+    monkeypatch.setattr(vault, "ensure_backup_capacity", lambda *a, **k: {
+        "ok": False, "error": "backup_storage_insufficient", "snapshot_bytes": 2**30,
+        "required_bytes": 2**30 + 64 * 1024**2, "free_after": 64 * 1024**2,
+    })
+
+
+def test_compact_capacity_stops_at_the_original_cap_between_sqlite_reads(own, monkeypatch):
+    source, root = own
+    now = clock(monkeypatch)
+    original = vault.connect_readonly
+    queries, closed, disk_calls = [], [], []
+    class OwnedRead:
+        def __init__(self): self.conn = original(source)
+        def execute(self, sql, *args):
+            cursor = self.conn.execute(sql, *args)
+            if sql in ("PRAGMA page_count", "PRAGMA freelist_count", "PRAGMA page_size"):
+                queries.append(sql)
+            if sql == "PRAGMA page_count": now[0] += 16
+            return cursor
+        def set_progress_handler(self, *args): return self.conn.set_progress_handler(*args)
+        def close(self): self.conn.close(); closed.append(True)
+    monkeypatch.setattr(vault, "connect_readonly", lambda *a: OwnedRead())
+    monkeypatch.setattr(vault.shutil, "disk_usage", lambda *a: (disk_calls.append(True), type("OwnedDisk", (), {"free": 2**31})())[1])
+    _force_compact_capacity(monkeypatch)
+    result = vault.create_sqlite_backup(source, root, "OWNED", backup_type="auto")
+    assert result["error"] == "backup_snapshot_timeout"
+    assert result["failure_stage"] == "CAPACITY" and result["backup_created"] is False
+    assert queries == ["PRAGMA page_count"] and closed == [True] and disk_calls == []
+    assert not list((root / "backups").glob("database_*"))
+
+
+def test_compact_capacity_carries_original_cap_through_disk_check(own, monkeypatch):
+    from types import SimpleNamespace
+    source, root = own
+    now = clock(monkeypatch)
+    original = vault._compact_snapshot_capacity
+    seen = []
+    def observe(*args, **kwargs):
+        seen.append(kwargs.get("deadline"))
+        return original(*args, **kwargs)
+    def slow_disk(*args):
+        now[0] += 16
+        return SimpleNamespace(free=2**31, total=2**32)
+    monkeypatch.setattr(vault, "_compact_snapshot_capacity", observe)
+    monkeypatch.setattr(vault.shutil, "disk_usage", slow_disk)
+    _force_compact_capacity(monkeypatch)
+    result = vault.create_sqlite_backup(source, root, "OWNED", backup_type="auto")
+    assert result["error"] == "backup_snapshot_timeout" and result["backup_created"] is False
+    assert result["failure_stage"] == "CAPACITY" and seen == [115.0]
+    assert not list((root / "backups").glob("database_*"))
+
+
+@pytest.mark.parametrize("invalid", [True, 0, -1, "115", float("nan"), float("inf")])
+def test_compact_capacity_rejects_invalid_cap_before_open(own, monkeypatch, invalid):
+    source, root = own
+    monkeypatch.setattr(vault, "connect_readonly", lambda *a: pytest.fail("invalid cap cannot open"))
+    with pytest.raises(ValueError, match="invalid_absolute_backup_deadline"):
+        vault._compact_snapshot_capacity(source, root, deadline=invalid)
+
+
+def test_compact_capacity_expired_entry_cannot_open_sqlite(own, monkeypatch):
+    source, root = own
+    clock(monkeypatch)
+    monkeypatch.setattr(vault, "connect_readonly", lambda *a: pytest.fail("expired cap cannot open"))
+    with pytest.raises(sqlite3.OperationalError, match="backup_snapshot_timeout"):
+        vault._compact_snapshot_capacity(source, root, deadline=99.0)
+
+
+def test_compact_capacity_clamps_sqlite_wait_to_remaining_time_and_closes(own, monkeypatch):
+    source, root = own
+    clock(monkeypatch)
+    original = vault.connect_readonly
+    waits, progress, closed = [], [], []
+    class OwnedRead:
+        def __init__(self): self.conn = original(source)
+        def execute(self, sql, *args):
+            result = self.conn.execute(sql, *args)
+            if sql.startswith("PRAGMA busy_timeout="):
+                waits.append(self.conn.execute("PRAGMA busy_timeout").fetchone()[0])
+            return result
+        def set_progress_handler(self, callback, count):
+            progress.append((callback(), count))
+            return self.conn.set_progress_handler(callback, count)
+        def close(self): self.conn.close(); closed.append(True)
+    monkeypatch.setattr(vault, "connect_readonly", lambda *a: OwnedRead())
+    result = vault._compact_snapshot_capacity(source, root, deadline=100.020)
+    assert result["reason_code"] == "NO_REUSABLE_PAGES"
+    assert len(waits) == 1 and 1 <= waits[0] <= 20
+    assert progress == [(0, 1000)] and closed == [True]
+
+
+def test_compact_capacity_sqlite_error_preserves_timeout_classification(own, monkeypatch):
+    source, root = own
+    now = clock(monkeypatch)
+    original = vault.connect_readonly
+    closed = []
+    class OwnedRead:
+        def __init__(self): self.conn = original(source)
+        def execute(self, sql, *args):
+            if sql == "PRAGMA page_count":
+                now[0] = 116.0
+                raise sqlite3.OperationalError("interrupted")
+            return self.conn.execute(sql, *args)
+        def set_progress_handler(self, *args): return self.conn.set_progress_handler(*args)
+        def close(self): self.conn.close(); closed.append(True)
+    monkeypatch.setattr(vault, "connect_readonly", lambda *a: OwnedRead())
+    with pytest.raises(sqlite3.OperationalError, match="backup_snapshot_timeout"):
+        vault._compact_snapshot_capacity(source, root, deadline=115.0)
+    assert closed == [True]
+
+
+def test_compact_capacity_real_error_before_cap_stays_a_failed_check(own, monkeypatch):
+    source, root = own
+    clock(monkeypatch)
+    def fail(*args): raise sqlite3.OperationalError("owned unreadable")
+    monkeypatch.setattr(vault, "connect_readonly", fail)
+    result = vault._compact_snapshot_capacity(source, root, deadline=115.0)
+    assert result == {"ok": False, "reason_code": "CAPACITY_CHECK_FAILED", "method": "vacuum_into"}
+
+
+def test_legitimate_fast_compact_copy_and_legacy_no_cap_preserve_source(own, monkeypatch):
+    from types import SimpleNamespace
+    source, root = own
+    with sqlite3.connect(source) as conn:
+        conn.execute("CREATE TABLE spare(payload)")
+        conn.executemany("INSERT INTO spare VALUES(?)", [("x" * 4096,)] * 100)
+        conn.execute("DROP TABLE spare")
+    clock(monkeypatch)
+    monkeypatch.setattr(vault.shutil, "disk_usage", lambda *a: SimpleNamespace(free=2**31, total=2**32))
+    legacy = vault._compact_snapshot_capacity(source, root)
+    bounded = vault._compact_snapshot_capacity(source, root, deadline=115.0)
+    assert legacy == bounded and legacy["reason_code"] == "READY"
+    _force_compact_capacity(monkeypatch)
+    result = vault.create_sqlite_backup(source, root, "OWNED", backup_type="auto")
+    assert result["ok"] is True and result["backup_created"] is True
+    assert result["storage"]["method"] == "vacuum_into"
+    assert vault.validate_backup(root, result["backup_file"])["ok"] is True
+    with sqlite3.connect(source) as conn:
+        assert conn.execute("SELECT name FROM users").fetchall() == [("Owned",)]
