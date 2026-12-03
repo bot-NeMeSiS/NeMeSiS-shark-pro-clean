@@ -207,3 +207,40 @@ def test_key_to_payload_read_retains_one_snapshot_during_concurrent_replacement(
             assert reader.in_transaction is (ownership == 'borrowed_transaction')
     finally:
         reader.close(); writer.close()
+
+
+@pytest.mark.parametrize('existing_caller_transaction', [False, True])
+def test_late_payload_interrupt_cannot_leave_a_self_owned_snapshot_cached(app_module, monkeypatch, tmp_path, existing_caller_transaction):
+    path = tmp_path / 'owned-late-form-interrupt.sqlite'
+    with closing(sqlite3.connect(path)) as setup:
+        setup.execute('CREATE TABLE matches(id TEXT PRIMARY KEY,home_team TEXT,away_team TEXT,match_date TEXT,kickoff_time TEXT)')
+        setup.execute("INSERT INTO matches VALUES ('owned','Owned Home','Owned Away','2026-01-01','12:00')")
+        setup.commit()
+    monkeypatch.setattr(app_module, 'DB_PATH', str(path))
+    with app_module.app.test_request_context('/match/owned'):
+        conn = app_module.request_read_db()
+        if existing_caller_transaction:
+            conn.execute('BEGIN')
+        reached = []
+        def late_interrupt(query):
+            if query.startswith('SELECT * FROM matches WHERE'):
+                reached.append(True)
+                conn.set_progress_handler(lambda: 1, 1)
+        conn.set_trace_callback(late_interrupt)
+        with pytest.raises(sqlite3.OperationalError, match='interrupted'):
+            with app_module._recent_team_form_candidates('Owned Home') as rows:
+                list(rows)
+        assert reached == [True]
+        # Never discard the request's guarded connection and silently open a
+        # fresh unguarded one in the same failed request.
+        assert app_module.request_read_db() is conn
+        if existing_caller_transaction:
+            assert conn.in_transaction is True
+            with pytest.raises(sqlite3.OperationalError, match='interrupted'):
+                conn.execute('SELECT 1')
+            conn.set_progress_handler(None, 0)  # Test-owned callback, after proving it remains installed.
+            assert conn.execute('SELECT 1').fetchone()[0] == 1
+            assert conn.in_transaction is True
+        else:
+            with pytest.raises(sqlite3.ProgrammingError, match='closed'):
+                conn.execute('SELECT 1')

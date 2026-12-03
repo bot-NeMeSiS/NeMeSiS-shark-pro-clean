@@ -12167,7 +12167,13 @@ def _recent_team_form_candidates(team_name):
                         reader.close()
             finally:
                 if owns_snapshot and conn.in_transaction:
-                    conn.rollback()
+                    try:
+                        conn.rollback()
+                    except sqlite3.Error:
+                        # A deadline may interrupt ROLLBACK too. Keep any request
+                        # cache fail-closed; never remove its progress handler.
+                        conn.close()
+                        raise
         finally:
             if owns_connection:
                 conn.close()
