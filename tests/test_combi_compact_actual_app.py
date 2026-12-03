@@ -72,6 +72,7 @@ def test_owned_actual_combinadas_initial_read_is_compact(browser,compact_cohort,
     try:
         page=context.new_page();response=page.goto(p['base']+'/combinadas?q='+p['query'],wait_until='networkidle')
         assert response.status==200
+        assert page.get_by_role('region',name='Elige próximos partidos',exact=True).count()==1
         cards=page.locator('[data-market-match]')
         assert cards.count()==8
         choices=cards.locator('input[data-market-choice]')

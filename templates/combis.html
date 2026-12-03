@@ -49,7 +49,7 @@
 </form></section>
 {% endif %}
 {% if cap.can_build %}
-<section class="ns-combi-panel" aria-labelledby="market-catalogue-title">
+<section class="ns-combi-panel">
 <form method="post" action="/combinadas" data-combi-form id="combi-manual-builder">
 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="mode" value="manual">
 {{ match_catalogue(center.catalogue, form_state.selected) }}
