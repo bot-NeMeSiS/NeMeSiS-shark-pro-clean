@@ -270,6 +270,31 @@ def _catalogue_item(match, now, day, league):
         return None
     return match, kickoff, competition, competition_priority(competition)
 
+def _catalogue_order_sql(conn, columns):
+    """Use the final display policy before the unchanged raw-observation bound.
+
+    This is ordering only, not admission. Parse clocks with the same canonical
+    helper, including optional schemas/timezones, rather than a legacy date label.
+    """
+    fields = tuple(field for field in (
+        'kickoff_iso', 'commence_time', 'start_time', 'datetime', 'date_time',
+        'match_date', 'date', 'kickoff_time', 'match_time', 'calendar_time', 'client_time_label',
+    ) if field in columns)
+
+    def kickoff_key(*values):
+        value = match_kickoff_madrid(dict(zip(fields, values)))
+        return value.astimezone(timezone.utc).isoformat(timespec='microseconds') if value else ''
+
+    conn.create_function('ns_combi_catalogue_kickoff', len(fields), kickoff_key, deterministic=True)
+    conn.create_function('ns_combi_catalogue_rank', 2,
+                         lambda competition, league: competition_priority(text(competition or league)),
+                         deterministic=True)
+    competition = '"competition_name"' if 'competition_name' in columns else 'NULL'
+    league = '"league_name"' if 'league_name' in columns else 'NULL'
+    clocks = ','.join('"'+field+'"' for field in fields)
+    return ('ns_combi_catalogue_rank('+competition+','+league+') DESC,'
+            'ns_combi_catalogue_kickoff('+clocks+'),id')
+
 def read_catalogue(conn, user, *, filters=None, selected=None, now=None):
     from engines import client_combi_store as store
     now = clock(now) or datetime.now(timezone.utc)
@@ -311,8 +336,12 @@ def read_catalogue(conn, user, *, filters=None, selected=None, now=None):
         ('matches', cols, store._ADMISSION_MATCH_FIELDS),
     ), lambda match: _catalogue_item(match, now, day, league) is not None)
     sql += ' AND '+store._terminal_status_sql('matches', cols)+' AND '+admission+'=1'
-    order = '"match_date" DESC,' if 'match_date' in cols else ''
-    sql += ' ORDER BY '+order+'id LIMIT ?'
+    target=text(filters.get('target'),180) if not q else ''
+    order = _catalogue_order_sql(conn, cols)
+    if target:
+        order = 'CASE WHEN id=? THEN 0 ELSE 1 END,' + order
+        params.append(target)
+    sql += ' ORDER BY '+order+' LIMIT ?'
     params.append(SCAN_LIMIT+1)
     records = [dict(r) for r in conn.execute(sql,params)]
     result['truncated'] = len(records)>SCAN_LIMIT
@@ -332,7 +361,6 @@ def read_catalogue(conn, user, *, filters=None, selected=None, now=None):
         'unresolved_observations': sum(len(group['members']) for group in fixture_groups if not group['identity_confirmed']),
         'states': sorted({state for group in fixture_groups for state in group['identity_states']}),
     }
-    target=text(filters.get('target'),180) if not q else ''
     fixture_groups.sort(key=lambda group: (
         bool(target) and all(str(item[0]['id']) != target for item in group['members']),
         -group['primary'][3], group['primary'][1], str(group['primary'][0]['id']),
