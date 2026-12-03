@@ -24927,8 +24927,7 @@ def team_page(team_id):
             resource_title="Este equipo no está disponible",
             resource_message="No disponible: no existe información real suficiente para abrir esta ficha. Puedes volver al calendario sin perder el contexto.",
         ), 404
-    data, _summary = v932_safe_dashboard_data(request.path, compact=True)
-    data["team_detail"] = detail
+    data = {"team_detail": detail, "session_user": current_session_user()}
     return render_template("team_detail.html", data=data, detail=detail)
 
 
@@ -24964,8 +24963,7 @@ def competition_center_contract_page(competition_id):
 @app.route("/player/<player_id>")
 def player_center_contract_page(player_id):
     detail = player_page_data(player_id)
-    data, _summary = v932_safe_dashboard_data(request.path, compact=True)
-    data["player_detail"] = detail
+    data = {"player_detail": detail, "session_user": current_session_user()}
     return render_template("player_detail.html", data=data, detail=detail)
 
 
