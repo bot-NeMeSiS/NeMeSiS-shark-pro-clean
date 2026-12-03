@@ -4965,8 +4965,11 @@ def v935_begin_route_budget_measurement():
     """Request-local timing only; it performs no I/O and stores no user data."""
     if request.method == "GET":
         g.v935_route_started = time.perf_counter()
-    elif request.method == "POST" and request.endpoint == "api_automation_sports_sync":
-        g.sports_request_started = time.monotonic()
+    elif request.method == "POST":
+        if request.endpoint == "api_automation_sports_sync":
+            g.sports_request_started = time.monotonic()
+        if request.endpoint in {"api_automation_data_backup_run", "api_v818_automation_master_tick"}:
+            g.backup_request_started = time.monotonic()
 
 
 @app.before_request
@@ -37285,10 +37288,27 @@ def api_admin_data_vault_export():
     return jsonify({"version": APP_VERSION, **result})
 
 
+def _automatic_backup_succeeded(result):
+    """Only explicit producer booleans can authorize a daily success record."""
+    return isinstance(result, dict) and result.get("ok") is True and result.get("backup_created") is True
+
+
+def _automatic_backup_deadline():
+    # Keep one original cooperative 15s cap across initialization and all phases.
+    now = time.monotonic()
+    if not has_request_context():
+        return now + 15.0
+    started = getattr(g, "backup_request_started", None)
+    if type(started) not in (int, float) or not math.isfinite(started) or started > now:
+        return now  # Unknown request origin cannot authorize another full window.
+    return started + 15.0
+
+
 @app.route("/api/automation/data-backup/run", methods=["POST"])
 def api_automation_data_backup_run():
     if not automation_header_secret_status().get("ok"):
         return automation_header_json_forbidden()
+    absolute_deadline = _automatic_backup_deadline()
     now_value = now_iso()
     madrid_day = today_iso()
     last_success = automation_get("last_successful_data_backup_call", {}) or {}
@@ -37317,10 +37337,12 @@ def api_automation_data_backup_run():
         if not claimed:
             result = {"ok": True, "backup_created": False, "status": "SKIPPED_ALREADY_RUNNING", "message": "Otro intento de backup posee el claim temporal."}
         else:
-            result = create_sqlite_backup(DB_PATH, project_root_path(), APP_VERSION, backup_type="auto", created_by="render_cron")
-            if result.get("ok") is not False and result.get("backup_created") is True:
+            result = create_sqlite_backup(DB_PATH, project_root_path(), APP_VERSION, backup_type="auto", created_by="render_cron", absolute_deadline=absolute_deadline)
+            if _automatic_backup_succeeded(result):
                 automation_safe_set("last_successful_data_backup_call", {"time": now_value, "result": result})
-            else:
+            elif result.get("backup_created") is False:
+                # Published or uncertain outcomes keep the existing claim/TTL;
+                # only a proven non-publication is safe to retry naturally.
                 # Release only this completed failed attempt so the next natural
                 # Master Cron tick may retry after storage pressure changes.
                 release_conn = sqlite3.connect(DB_PATH, timeout=2)
@@ -38601,9 +38623,10 @@ def v818_daily_close_previous_day():
 
 
 def v818_backup_maintenance():
+    absolute_deadline = _automatic_backup_deadline()
     cleanup = v818_callback_result("data_memory_cleanup", cleanup_old_memory, DB_PATH)
     if env_bool("DATA_BACKUP_ENABLED", False):
-        backup = v818_callback_result("data_vault_backup", create_sqlite_backup, DB_PATH, project_root_path(), APP_VERSION, backup_type="auto", created_by="v818_master_tick")
+        backup = v818_callback_result("data_vault_backup", create_sqlite_backup, DB_PATH, project_root_path(), APP_VERSION, backup_type="auto", created_by="v818_master_tick", absolute_deadline=absolute_deadline)
     else:
         backup = {"ok": True, "backup_created": False, "status": "DISABLED", "message": "DATA_BACKUP_ENABLED no está activo."}
     return {"ok": cleanup.get("ok", True) and backup.get("ok", True), "cleanup": cleanup, "backup": backup}

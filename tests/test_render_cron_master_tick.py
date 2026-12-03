@@ -92,9 +92,9 @@ def backup_ok(status: str = "PASS", created: bool = True) -> MockResponse:
     ({"ok": True, "status": "SKIPPED_ALREADY_DONE", "backup_created": False}, "PASS", False),
     ({"ok": True, "status": "SKIPPED_ALREADY_RUNNING", "backup_created": False}, "PARTIAL", False),
     ({"ok": False, "backup_created": True, "failure_stage": "CLEANUP"}, "FAIL", True),
-    ({}, "FAIL", False),
+    ({}, "FAIL", None),
     ({"ok": True, "status": "PASS", "backup_created": False}, "FAIL", False),
-    ({"ok": True, "status": "PASS"}, "FAIL", False),
+    ({"ok": True, "status": "PASS"}, "FAIL", None),
     ({"status": "PASS", "backup_created": True}, "FAIL", True),
     ({"ok": True, "status": "SKIPPED_ALREADY_DONE", "backup_created": True}, "FAIL", True),
     ({"ok": True, "status": "SKIPPED_ALREADY_RUNNING", "backup_created": True}, "FAIL", True),
@@ -122,7 +122,7 @@ def test_backup_receipt_rejects_truthy_and_falsey_non_booleans(monkeypatch, fiel
     monkeypatch.setattr(master.urllib.request, "urlopen", lambda *_a, **_kw: MockResponse(receipt))
     result = master.backup_tick("https://example.invalid", "synthetic-secret")
     assert result["backup_status"] == "FAIL"
-    assert result["backup_created"] is (receipt["backup_created"] is True)
+    assert result["backup_created"] is (receipt["backup_created"] if type(receipt["backup_created"]) is bool else None)
 
 
 def test_backup_inflight_keeps_master_partial_without_technical_exit(monkeypatch, capsys):
@@ -1028,3 +1028,13 @@ def test_backup_recovery_telemetry_preserves_failure_and_excludes_paths(monkeypa
     result = master.backup_tick("https://example.invalid", secret)
     assert result["backup_failure_stage"] == ""
     assert result["backup_temporary_cleanup_ok"] is None
+
+
+def test_unknown_publication_remains_unknown_in_the_real_master_consumer(monkeypatch):
+    monkeypatch.setattr(master.urllib.request,"urlopen",lambda *a,**k:MockResponse(
+        {"ok":False,"backup_created":None,"publication_state":"UNKNOWN","failure_stage":"PUBLICATION",
+         "error":"backup_snapshot_timeout"}))
+    result=master.backup_tick("https://owned.invalid","owned-secret")
+    assert result["backup_status"]=="FAIL"
+    assert result["backup_created"] is None
+    assert result["backup_failure_stage"]=="PUBLICATION"

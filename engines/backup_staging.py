@@ -5,6 +5,7 @@ import errno
 import os
 import re
 import stat
+import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
@@ -108,14 +109,18 @@ def remove_workspace(workspace: Path, directory: Path, source: Path) -> dict:
         return {**result, "failed": True}
 
 
-def recover_abandoned_workspaces(directory: Path, source: Path) -> dict:
+def recover_abandoned_workspaces(directory: Path, source: Path, *, deadline=None) -> dict:
     """Called after acquiring the same lock used by every workspace creator."""
     result = {"recovered_count": 0, "recovered_bytes": 0,
               "skipped_count": 0, "failed_count": 0}
     for workspace in directory.glob(".backup-work-*"):
+        if deadline is not None and time.monotonic() >= deadline:
+            return {**result, "deadline_exceeded": True}
         item = remove_workspace(workspace, directory, source)
         result["recovered_count"] += int(item["removed"])
         result["recovered_bytes"] += item["bytes"]
         result["skipped_count"] += int(item["skipped"])
         result["failed_count"] += int(item["failed"])
+    if deadline is not None and time.monotonic() >= deadline:
+        return {**result, "deadline_exceeded": True}
     return result

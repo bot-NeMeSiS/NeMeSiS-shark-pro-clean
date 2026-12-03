@@ -1038,12 +1038,12 @@ def backup_tick(base_url: str, secret: str) -> dict:
             compact = storage.get("compact_candidate") if isinstance(storage.get("compact_candidate"), dict) else {}
             stage = safe_label(payload.get("failure_stage"), secret, "")
             allowed_stages = {"PREPARATION", "RECOVERY", "CAPACITY", "SNAPSHOT", "INTEGRITY",
-                              "METADATA", "HASH", "MANIFEST", "PUBLICATION", "RETENTION", "CLEANUP"}
+                              "METADATA", "HASH", "MANIFEST", "PUBLICATION", "RETENTION", "CLEANUP", "LOCK_RELEASE"}
             result_payload = {
                 "backup_http": http_status,
                 "backup_status": receipt_status,
                 "backup_result": result,
-                "backup_created": created is True,
+                "backup_created": created if type(created) is bool else None,
                 "backup_error_code": backup_error_code(payload.get("error"), secret),
                 "backup_failure_stage": stage if stage in allowed_stages else "",
                 "backup_temporary_recovered_count": safe_count(recovery.get("recovered_count")),
