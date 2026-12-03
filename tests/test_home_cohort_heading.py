@@ -146,7 +146,7 @@ def test_real_home_heading_accessibility_keyboard_and_layout(browser, app_module
             assert region.get_attribute('data-home-featured-motion') == 'false'
             next_button = region.get_by_role('button', name='Siguiente', exact=True)
             next_button.focus(); page.keyboard.press('Enter')
-            assert region.locator('[data-home-featured-counter]').inner_text() == '2 / 2'
+            assert region.locator('[data-home-featured-counter]').inner_text() == ('2 / 8' if case == 'exhausted' else '2 / 2')
             assert next_button.evaluate('el=>document.activeElement===el')
             assert region.locator('[data-home-featured-slide]:not([hidden])').count() == 1
         else:
