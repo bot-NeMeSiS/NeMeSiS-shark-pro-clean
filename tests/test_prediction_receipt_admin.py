@@ -129,10 +129,10 @@ def test_actual_persisted_forecast_trace_stays_separate_from_planned_detail(owne
             "clock_scope": "RECEIPT_ONLY", "raw": "PRIVATE_CANARY"}}}, raw="PRIVATE_CANARY")
     original = a.automation_get_bounded
     reads = []
-    def bounded(key, default=None, max_bytes=64 * 1024):
+    def bounded(key, default=None, max_bytes=64 * 1024, *, read_state=None):
         if key == "sports_sync_last_detail":
             reads.append((max_bytes, _CURRENT.get().remaining()))
-        return original(key, default, max_bytes)
+        return original(key, default, max_bytes, read_state=read_state)
     monkeypatch.setattr(a, "automation_get_bounded", bounded)
     def no_provider(*args, **kwargs):
         pytest.fail("A receipt read attempted acquisition or unbounded summary")
@@ -148,6 +148,8 @@ def test_actual_persisted_forecast_trace_stays_separate_from_planned_detail(owne
     assert receipt["deep"]["forecast"]["clock_scope"] == "RECEIPT_ONLY"
     assert "PRIVATE_CANARY" not in json.dumps(response.get_json())
     assert len(reads) == 1 and reads[0][0] == 64 * 1024
+    assert receipt["archive_read"]["state"] == "DECODED"
+    assert 0 < receipt["archive_read"]["value_bytes"] <= 64 * 1024
     assert 0 < reads[0][1] <= .5
 
 
@@ -164,6 +166,9 @@ def test_missing_or_oversized_existing_detail_stays_unknown(owned_receipt, overs
     assert receipt["deep"]["status"] == "UNKNOWN"
     assert receipt["deep"]["external_calls"] is None
     assert receipt["deep"]["forecast"]["requested"] is None
+    archive = receipt["archive_read"]
+    assert archive["state"] == ("OVERSIZED" if oversized else "MISSING")
+    assert (archive["value_bytes"] > 64 * 1024) if oversized else archive["value_bytes"] is None
 
 
 @pytest.mark.parametrize("principal", ["anonymous", "client"])
@@ -337,3 +342,60 @@ def test_missing_or_inverted_cycle_clock_cannot_anchor_archived_duration(called,
     assert deep["due_observation_scope"] == "UNKNOWN"
     assert deep["due_observation_interval"] is None
     assert "next_due_at" not in deep
+
+
+@pytest.mark.parametrize("raw,expected", [("{", "INVALID_JSON"), ("null", "DECODED"),
+                                           ("[]", "DECODED"), ("", "EMPTY_VALUE")])
+def test_owned_archive_decode_outcome_keeps_unknown_distinct(owned_receipt, raw, expected):
+    a, _database, users, password = owned_receipt
+    client = _login(a, users, password)
+    connection = a.db()
+    try:
+        connection.execute("INSERT OR REPLACE INTO automation_state(key,value_json,updated_at) VALUES (?,?,?)",
+                           ("sports_sync_last_detail", raw, a.now_iso()))
+        connection.commit()
+    finally:
+        connection.close()
+    response = client.get("/api/admin/provider-health")
+    assert response.status_code == 200
+    receipt = response.get_json()["sports_deep_receipt"]
+    assert receipt["archive_read"] == {"state": expected, "value_bytes": len(raw.encode("utf-8"))}
+    assert receipt["state"] == "UNKNOWN" and receipt["current_observation"] is False
+    assert receipt["deep"]["external_calls"] is None
+
+
+def test_owned_archive_sqlite_read_denial_stays_unknown(owned_receipt, monkeypatch):
+    import sqlite3
+    a, _database, users, password = owned_receipt
+    client = _login(a, users, password)
+    _persist(a, {"status": "OK", "external_calls": 0})
+    original = a.one
+    queries = []
+    def denied(query, params=()):
+        if ("length(CAST(value_json AS BLOB))" not in query
+                or params != (64 * 1024, "sports_sync_last_detail")):
+            return original(query, params)
+        queries.append((query, params))
+        connection = a.request_read_db()
+        connection.set_authorizer(lambda action, table, column, *_:
+            sqlite3.SQLITE_DENY if action == sqlite3.SQLITE_READ and table == "automation_state"
+            else sqlite3.SQLITE_OK)
+        try:
+            return original(query, params)
+        finally:
+            connection.set_authorizer(None)
+    monkeypatch.setattr(a, "one", denied)
+    response = client.get("/api/admin/provider-health")
+    assert response.status_code == 200 and len(queries) == 1
+    receipt = response.get_json()["sports_deep_receipt"]
+    assert receipt["archive_read"] == {"state": "READ_UNAVAILABLE", "value_bytes": None}
+    assert receipt["state"] == "UNKNOWN" and receipt["deep"]["external_calls"] is None
+
+
+def test_archive_metadata_cannot_echo_private_values_or_false_counts():
+    import json
+    from engines.prediction_receipt_projection import project_sports_deep_receipt
+    receipt = project_sports_deep_receipt(None, read_state={"state": "PRIVATE_CANARY",
+        "value_bytes": True, "error": "PRIVATE_CANARY", "raw": "PRIVATE_CANARY"})
+    assert receipt["archive_read"] == {"state": "UNKNOWN", "value_bytes": None}
+    assert "PRIVATE_CANARY" not in json.dumps(receipt)

@@ -17995,22 +17995,38 @@ def automation_get(key, default=None):
     except json.JSONDecodeError:
         return default
 
-def automation_get_bounded(key, default=None, max_bytes=64 * 1024):
-    """Read small automation state safely for request-time admin summaries."""
+def automation_get_bounded(key, default=None, max_bytes=64 * 1024, *, read_state=None):
+    """Read small state; optionally expose only the existing read's closed outcome."""
+    def note(state, size=None):
+        if type(read_state) is dict:
+            read_state["state"] = state
+            read_state["value_bytes"] = (size if type(size) is int and 0 <= size <= (1 << 63) - 1 else None)
+    note("UNKNOWN")
     try:
+        limit = max(1024, int(max_bytes))
         item = one(
             "SELECT CASE WHEN length(CAST(value_json AS BLOB))<=? THEN value_json ELSE NULL END AS value_json, "
             "length(CAST(value_json AS BLOB)) AS value_bytes FROM automation_state WHERE key=?",
-            (max(1024, int(max_bytes)), key),
+            (limit, key),
         )
     except Exception:
+        note("READ_UNAVAILABLE")
         return default
-    if not item or item.get("value_json") is None:
+    if not item:
+        note("MISSING")
+        return default
+    size = item.get("value_bytes")
+    raw = item.get("value_json")
+    if raw is None:
+        note("OVERSIZED" if type(size) is int and size > limit else "NULL_VALUE", size)
         return default
     try:
-        return json.loads(item.get("value_json") or "null")
+        value = json.loads(raw or "null")
     except (json.JSONDecodeError, TypeError, ValueError):
+        note("INVALID_JSON", size)
         return default
+    note("EMPTY_VALUE" if raw == "" or raw == b"" else "DECODED", size)
+    return value
 
 
 def automation_set(key, value):
@@ -26715,10 +26731,12 @@ def api_admin_provider_health():
     from engines.cron_request_budget import CronRequestBudget
     snapshot = v945_provider_health_snapshot()
     # One bounded archived metadata read; no provider/schema/count fallback.
+    read_state = {"state": "BUDGET_DEFERRED", "value_bytes": None}
     with CronRequestBudget(seconds=.5) as budget:
-        detail = (automation_get_bounded("sports_sync_last_detail", None, max_bytes=64 * 1024)
+        detail = (automation_get_bounded("sports_sync_last_detail", None, max_bytes=64 * 1024,
+                                         read_state=read_state)
                   if budget.remaining() >= .25 else None)
-    snapshot["sports_deep_receipt"] = project_sports_deep_receipt(detail)
+    snapshot["sports_deep_receipt"] = project_sports_deep_receipt(detail, read_state=read_state)
     return jsonify(snapshot)
 
 
