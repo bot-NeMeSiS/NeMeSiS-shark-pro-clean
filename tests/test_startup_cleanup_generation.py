@@ -49,7 +49,7 @@ def test_first_full_then_skip_and_status_noops_keep_certificate(owned):
 
 
 @pytest.mark.parametrize('field,value', [('id','b'), ('home_team','Equipo A'),
-    ('away_team','Equipo B'), ('source',' SÃƒÆ’Ã¢â‚¬Â°ED\t ESTRUCTURAL '),
+    ('away_team','Equipo B'), ('source',' SÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â°ED\t ESTRUCTURAL '),
     ('home_team',None), ('source',sqlite3.Binary(b'api_football'))])
 def test_predicate_fields_type_and_unicode_invalidate_real_cleanup(owned, field, value):
     conn, app = owned
@@ -363,3 +363,38 @@ def test_attached_schema_keeps_unknown_scope_on_full_path(owned):
     assert run(conn,app)==0
     assert sql.count(generation.FULL_READ)==1
     assert conn.execute("SELECT name FROM main.sqlite_master WHERE name=?",(generation.STATE,)).fetchone() is None
+
+
+def test_readonly_uri_with_query_only_off_does_not_borrow_certificate(app_module,tmp_path):
+    path=tmp_path/'readonly-generation.sqlite'
+    writable=sqlite3.connect(path)
+    try:
+        writable.execute(SCHEMA)
+        writable.execute("INSERT INTO matches VALUES('real','Norte','Sur','api_football','NS','{}')")
+        assert run(writable,app_module)==0
+        assert state(writable)[0]==state(writable)[1]
+        writable.commit()
+    finally:
+        writable.close()
+    readonly=sqlite3.connect(path.as_uri()+'?mode=ro',uri=True)
+    try:
+        readonly.execute('BEGIN')
+        assert readonly.execute('PRAGMA query_only').fetchone()[0]==0
+        sql=[]
+        readonly.set_trace_callback(sql.append)
+        assert run(readonly,app_module)==0
+        assert generation.FULL_READ in sql
+        assert readonly.in_transaction
+    finally:
+        readonly.close()
+
+def test_native_zero_row_admission_changes_neither_rows_nor_total_changes(owned):
+    conn,app=owned
+    run(conn,app)
+    conn.commit()
+    conn.execute('BEGIN')
+    before=conn.total_changes
+    previous=state(conn)
+    assert run(conn,app)==0
+    assert conn.total_changes==before and state(conn)==previous
+    assert conn.execute('SELECT id FROM matches').fetchall()==[('real',)]

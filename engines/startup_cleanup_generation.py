@@ -148,6 +148,11 @@ def _prepare(conn, cleanup, normalizer, fake_names):
     schema = _schema(conn)
     if schema is None:
         return None
+    # query_only=0 is not proof of writable storage (URI mode=ro also has0).
+    # A zero-row native write requires SQLite's real write capability without
+    # changing data, firing row triggers or adding a transaction/commit. The
+    # actual App caller already owns its write transaction from migrations.
+    conn.execute("UPDATE main.matches SET source=source WHERE 0")
     policy = _policy(cleanup, normalizer, fake_names)
     objects = conn.execute("SELECT name FROM main.sqlite_master WHERE name IN (?,?,?,?) LIMIT 4",
                            (STATE, *TRIGGERS)).fetchall()
