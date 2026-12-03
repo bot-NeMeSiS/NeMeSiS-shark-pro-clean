@@ -21,7 +21,7 @@ def attach_archived_sports_details(db_path, detail):
     identity = match.get('canonical_history_id') or match.get('id')
     if not identity:
         return detail
-    entries = cached_match_details(db_path,identity)
+    entries = cached_match_details(db_path,identity,kinds=("events", "lineups", "statistics"))
     events = []
     lineups = []
     statistics = []

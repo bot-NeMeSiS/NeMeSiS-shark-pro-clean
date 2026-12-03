@@ -24895,7 +24895,7 @@ def match_detail_page(match_id):
         match_context.get("recent_form")
     )
     from engines.sports_history_engine import match_history
-    match_context["historical_memory"] = match_history(DB_PATH, match_id)
+    match_context["historical_memory"] = match_history(DB_PATH, match_id, detail_kinds=("broadcasts",))
     from engines.match_broadcast_presentation import broadcast_presentation
     match_context["broadcasts"] = broadcast_presentation(match_context["historical_memory"])
     data = {

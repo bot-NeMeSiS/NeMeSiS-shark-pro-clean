@@ -556,10 +556,21 @@ def sync_standings_coverage(conn):
     return dict(processed=len(scopes),conflicts=conflicts)
 
 
-def match_details(conn, match_id):
-    """Reusable Match Center input; only confirmed lineups are pitch-ready."""
+def match_details(conn, match_id, *, kinds=None):
+    """Read confirmed archive details; None preserves all kinds, () reads none."""
     result = {kind: [] for kind in DETAILS}
-    for kind, source, external_id, payload, captured in conn.execute("SELECT kind,source,external_id,payload,captured_at FROM sports_history_details WHERE match_id=? ORDER BY captured_at", (match_id,)):
+    query = "SELECT kind,source,external_id,payload,captured_at FROM sports_history_details WHERE match_id=?"
+    params = (match_id,)
+    if kinds is not None:
+        selected = tuple(sorted(set(kinds)))
+        if any(kind not in DETAILS for kind in selected):
+            raise ValueError("Unknown detail kind")
+        if not selected:
+            return result
+        query += " AND kind IN (" + ",".join("?" for _ in selected) + ")"
+        params += selected
+    query += " ORDER BY captured_at"
+    for kind, source, external_id, payload, captured in conn.execute(query, params):
         value = json.loads(payload)
         if kind == "lineups" and value.get("confirmed") is not True:
             continue
@@ -571,13 +582,13 @@ def read_connection(db_path):
     return sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True)
 
 
-def cached_match_details(db_path, identifier):
+def cached_match_details(db_path, identifier, *, kinds=None):
     """Read details independently of season/kickoff coverage and without metrics."""
     from engines.sports_history_reconciliation import active_filter, resolve
     try:
         with closing(read_connection(db_path)) as conn:
             candidates = conn.execute("SELECT id FROM sports_history_matches WHERE (id=? OR internal_id=? OR id IN (SELECT canonical_id FROM sports_history_ids WHERE kind='match' AND source='nemesis_internal' AND external_id=?)) AND " + active_filter(conn), (resolve(conn,str(identifier)),str(identifier),str(identifier))).fetchall()
-            return match_details(conn,candidates[0][0]) if len(candidates)==1 else {}
+            return match_details(conn,candidates[0][0],kinds=kinds) if len(candidates)==1 else {}
     except sqlite3.OperationalError:
         return {}
 
@@ -638,7 +649,7 @@ def history_summary(db_path):
         return dict(available=False, sources=[], scopes=[], jobs=[], ids=[], consumption=[], entity_counts=[], relation_counts=[], entity_sync={}, last_sync=None, external_calls=0)
 
 
-def match_history(db_path, internal_id):
+def match_history(db_path, internal_id, *, detail_kinds=None):
     from engines.sports_history_reconciliation import active_filter, resolve
     try:
         with closing(read_connection(db_path)) as conn:
@@ -650,7 +661,7 @@ def match_history(db_path, internal_id):
             if not confirmed_kickoff(kickoff) or not season:
                 return {}
             previous = [r[0] for r in conn.execute("SELECT DISTINCT season FROM sports_history_matches WHERE competition=? AND (home=? OR away=?) AND season<>? AND season<>'' ORDER BY season DESC", (competition,home,away,season))]
-            return dict(home=team_metrics(conn, home, competition, season, before=kickoff), away=team_metrics(conn, away, competition, season, before=kickoff), h2h=team_metrics(conn, home, competition, season, opponent=away, before=kickoff), previous_seasons=[dict(season=s, home=team_metrics(conn,home,competition,s,before=kickoff),away=team_metrics(conn,away,competition,s,before=kickoff)) for s in previous[:10]], details=match_details(conn,match_id), entities=[entity_card(conn,identifier) for identifier in (match_id,competition,home,away)], season=season, competition=competition, external_calls=0)
+            return dict(home=team_metrics(conn, home, competition, season, before=kickoff), away=team_metrics(conn, away, competition, season, before=kickoff), h2h=team_metrics(conn, home, competition, season, opponent=away, before=kickoff), previous_seasons=[dict(season=s, home=team_metrics(conn,home,competition,s,before=kickoff),away=team_metrics(conn,away,competition,s,before=kickoff)) for s in previous[:10]], details=match_details(conn,match_id,kinds=detail_kinds), entities=[entity_card(conn,identifier) for identifier in (match_id,competition,home,away)], season=season, competition=competition, external_calls=0)
     except sqlite3.OperationalError:
         return {}
 
