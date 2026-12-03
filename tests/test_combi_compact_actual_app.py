@@ -201,17 +201,26 @@ def test_catalogue_clock_label_uses_its_own_scope(app_module,scope,stamp,label):
 
 @pytest.mark.parametrize('width,height',[(320,844),(1345,638)])
 def test_actual_partial_catalogue_is_honest_and_first_fixture_discoverable(browser,compact_cohort,width,height):
-    p=compact_cohort;fixed=datetime.fromisoformat(p['fixed']);past=fixed-timedelta(days=1)
-    filler=[p['query']+'-past-'+str(i) for i in range(1994)]
+    p=compact_cohort;fixed=datetime.fromisoformat(p['fixed'])
+    filler=[p['query']+'-future-'+str(i) for i in range(1994)]
     try:
         with sqlite3.connect(p['a'].DB_PATH) as conn:
-            conn.executemany('INSERT INTO matches(id,external_id,sport_key,match_date,kickoff_iso,home_team,away_team,status,source,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)',[
-                (mid,str(920000000+i),'soccer',past.date().isoformat(),past.isoformat(),
-                 p['query']+' Earlier '+str(i),'Owned earlier opponent','FT','api_football_live',fixed.isoformat())
-                for i,mid in enumerate(filler)])
+            # Published admission excludes terminal rows before LIMIT. Use real
+            # owned upcoming identities, keeping the eight quoted fixtures first.
+            fields='id,external_id,sport_key,match_date,kickoff_iso,home_team,away_team,home_team_id,away_team_id,status,competition_name,competition_id,country,source,raw_json,updated_at,last_synced_at'.split(',')
+            original=dict(zip(fields,conn.execute('SELECT '+','.join(fields)+' FROM matches WHERE id=?',(p['ids'][0],)).fetchone()))
+            for i,mid in enumerate(filler):
+                row=dict(original);fid=920000000+i;kickoff=fixed+timedelta(days=2,minutes=i)
+                home=p['query']+' Future '+str(i);away='Owned future opponent '+str(i)
+                native=json.loads(original['raw_json'])
+                native['fixture'].update(id=fid,date=kickoff.isoformat())
+                native['teams']={'home':{'id':70000+i,'name':home},'away':{'id':80000+i,'name':away}}
+                row.update(id=mid,external_id=str(fid),match_date=kickoff.date().isoformat(),kickoff_iso=kickoff.isoformat(),
+                    home_team=home,away_team=away,home_team_id=str(70000+i),away_team_id=str(80000+i),raw_json=json.dumps(native))
+                conn.execute('INSERT INTO matches('+','.join(fields)+') VALUES('+','.join('?' for _ in fields)+')',[row[field] for field in fields])
         center=store.read_center(p['a'].DB_PATH,p['user'],catalogue_filters={'q':p['query']},now=fixed)
         assert center['catalogue']['truncated'] is True
-        assert center['catalogue']['scan_limit']==2000 and center['catalogue']['total']==8
+        assert center['catalogue']['scan_limit']==2000 and center['catalogue']['total']==2000
         context=browser.new_context(viewport={'width':width,'height':height},java_script_enabled=False)
         context.add_cookies([{'name':p['cookie_name'],'value':p['cookie'],'url':p['base'],'httpOnly':True}])
         context.route('**/*',lambda route:route.continue_() if route.request.method=='GET' and route.request.url.startswith(p['base']+'/') else route.abort())
@@ -219,7 +228,8 @@ def test_actual_partial_catalogue_is_honest_and_first_fixture_discoverable(brows
             page=context.new_page();assert page.goto(p['base']+'/combinadas?q='+p['query'],wait_until='networkidle').status==200
             catalogue=page.locator('[data-combi-catalogue]')
             assert re.search(r'(?:límite|parcial).{0,80}2000',catalogue.inner_text())
-            assert page.locator('[data-market-match]').count()==8
+            assert page.locator('[data-market-match]').count()==24
+            assert set(p['ids']).issubset(set(page.locator('[data-market-match]').evaluate_all('(els)=>els.map(el=>el.dataset.marketMatch)')))
             assert page.locator('input[data-market-choice]').count()==192
             first=page.locator('[data-market-match] h3').first.bounding_box()
             nav=page.locator('.v933-mobile-bottom-nav')
