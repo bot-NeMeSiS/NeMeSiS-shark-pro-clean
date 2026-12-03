@@ -45,7 +45,8 @@ def _fixtures(value):
     return list(dict.fromkeys(item for item in value if _fixture(item) is not None))
 
 
-def project_sports_deep_receipt(value):
+def project_sports_deep_receipt(value, *, read_state=None):
+    archive = _mapping(read_state)
     detail = _mapping(value)
     result = _mapping(detail.get("result"))
     deep = _mapping(result.get("deep_enrichment"))
@@ -65,6 +66,11 @@ def project_sports_deep_receipt(value):
     metrics = _mapping(deep.get("metrics"))
     return {
         "source": "sports_sync_last_detail",
+        "archive_read": {
+            "state": _enum(archive.get("state"), {"DECODED", "MISSING", "OVERSIZED",
+                "NULL_VALUE", "INVALID_JSON", "EMPTY_VALUE", "READ_UNAVAILABLE", "BUDGET_DEFERRED"}),
+            "value_bytes": _count(archive.get("value_bytes")),
+        },
         "state": "OBSERVED" if deep and status != "UNKNOWN" else "UNKNOWN",
         "observation_scope": "ARCHIVED_CYCLE" if deep else "UNKNOWN",
         "current_observation": False,
