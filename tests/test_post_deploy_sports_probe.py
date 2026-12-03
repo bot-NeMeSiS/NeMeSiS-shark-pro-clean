@@ -274,3 +274,24 @@ def test_out_of_range_timezone_timestamp_preserves_the_diagnostic(probe, timesta
     assert result["errors"] == ["sports_last_sync_missing"]
     assert result["sync_age_seconds"] is None
     assert len(result["routes"]) == len(cert.PUBLIC_ROUTES)
+
+
+@pytest.mark.parametrize("flag,stale_count,poll,expected",[
+    (True,1,45,None),
+    (False,1,180,None),
+    (True,0,45,"invalid_local_recovery_poll"),
+    ("true",1,45,"invalid_local_recovery_poll"),
+    (False,1,45,"polling_interval_mismatch"),
+])
+def test_local_recovery_poll_is_an_explicit_local_claim_not_live(probe,flag,stale_count,poll,expected):
+    result,_=probe(sports_changes={"counts":{"live":0,"stale_live":stale_count},
+        "local_recovery_pending":flag,"poll_after_seconds":poll})
+    if expected:
+        assert expected in result["errors"] and result["status"]=="FAIL"
+    else:
+        assert result["status"]=="PASS" and result["errors"]==[]
+    assert result["false_live"]==0
+    assert result["certification_scope"]=="public_runtime_and_routes_only"
+    assert result["local_recovery_poll_observed"]==flag
+    if flag is True:
+        assert "local_recovery_poll_is_public_declaration_not_end_to_end_verification" in result["warnings"]

@@ -21774,6 +21774,9 @@ def _v991_realtime_projection(summary, *, lane=None, query=None):
             # Keep ownership only. Polling does not emit these observations;
             # the retained-view consumer computes its own state after callbacks.
             observation_pairs.append((row,None))
+    from engines.live_recovery_poll import local_recovery_poll_rows
+    recovery_pending=bool(operation and local_recovery_poll_rows(
+        [row for row,frame in observation_pairs],now=evaluated,fixture_snapshot=operation.snapshot))
     rows=[row for row,frame in pairs];frames=[frame for row,frame in pairs]
     measures=_v991_measure_members(summary,rows,frames)
     view=_v991_view_members(summary,rows,frames,scope)
@@ -21798,7 +21801,8 @@ def _v991_realtime_projection(summary, *, lane=None, query=None):
         'provider_status':summary.get('provider_status') or 'waiting_for_sync','cache_status':'operation_projection',
         'cache_state':'request_projection','last_safe_sync':str(summary.get('last_sync') or ''),
         'last_safe_sync_label':format_madrid_sync_label(summary.get('last_sync') or ''),
-        'poll_after_seconds':V934_LIVE_POLL_SECONDS if measures['live'] else V934_IDLE_POLL_SECONDS,
+        'poll_after_seconds':V934_LIVE_POLL_SECONDS if measures['live'] or recovery_pending else V934_IDLE_POLL_SECONDS,
+        'local_recovery_pending':recovery_pending,
         'realtime_match_status':'live_cached' if measures['live'] else 'schedule_cached' if frames else 'waiting_for_real_data',
         'realtime_live_status':'live' if measures['live'] else 'stale' if stale or int(summary.get('stale_live_excluded') or 0) > 0 else 'no_live_events',
         'odds_freshness_status':odds_status,
@@ -30741,7 +30745,8 @@ def _v991_legacy_get_v934_realtime_context(summary=None, force=False) -> dict:
 
     def _builder():
         source = summary if isinstance(summary, dict) else get_public_home_sports_summary()
-        snapshot = build_v934_realtime_snapshot(source)
+        operation = _v991_operation_for(source)
+        snapshot = build_v934_realtime_snapshot(source, fixture_snapshot=operation.snapshot if operation else None)
         sports_metrics = _v991_legacy_sports_metrics_contract(
             source, _live_emission=snapshot["live"],
         )
@@ -30975,6 +30980,7 @@ def api_v934_realtime_sports():
         "last_safe_sync_label": snapshot.get("last_safe_sync_label"),
         "safe_message": snapshot.get("safe_message"),
         "poll_after_seconds": snapshot.get("poll_after_seconds"),
+        "local_recovery_pending": snapshot.get("local_recovery_pending") is True,
         "counts": snapshot.get("counts"),
         "realtime_match_status": snapshot.get("realtime_match_status"),
         "realtime_live_status": snapshot.get("realtime_live_status"),

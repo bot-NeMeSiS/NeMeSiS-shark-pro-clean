@@ -312,7 +312,12 @@ def _probe(
             errors.append(f"false_live:{len(false_live)}")
         if int((sports.get("counts") or {}).get("live") or 0) != len(live):
             errors.append("live_counter_mismatch")
-        expected_poll = 45 if live else 180
+        recovery = sports.get("local_recovery_pending", False)
+        if type(recovery) is not bool or (recovery and int((sports.get("counts") or {}).get("stale_live") or 0) < 1):
+            errors.append("invalid_local_recovery_poll")
+        if recovery is True:
+            warnings.append("local_recovery_poll_is_public_declaration_not_end_to_end_verification")
+        expected_poll = 45 if live or recovery is True else 180
         if int(sports.get("poll_after_seconds") or 0) != expected_poll:
             errors.append("polling_interval_mismatch")
 
@@ -382,6 +387,7 @@ def _probe(
         "public_stale_live": len(public_stale) if sports_probe["payload_evaluable"] else None,
         "false_live": len(false_live) if sports_probe["payload_evaluable"] else None,
         "poll_after_seconds": sports.get("poll_after_seconds") if sports_probe["payload_evaluable"] else None,
+        "local_recovery_poll_observed": sports.get("local_recovery_pending") if sports_probe["payload_evaluable"] else None,
         "last_safe_sync": sports.get("last_safe_sync") if sports_probe["payload_evaluable"] else None,
         "sync_age_seconds": sync_age_seconds,
         "provider_status": sports.get("provider_status") if sports_probe["payload_evaluable"] else None,
