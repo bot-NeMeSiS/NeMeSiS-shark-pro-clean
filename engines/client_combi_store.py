@@ -16,7 +16,11 @@ import uuid
 
 from engines.combi_advisor_engine import (CONTRACT, CombiError, assess_pick, capabilities,
     clock, decimal, key, outcome, preview, suggest, text, visible_pick)
-from engines.v935_launch_trust_engine import match_status_truth, match_kickoff_madrid
+from engines.v935_launch_trust_engine import (
+    match_status_truth, match_kickoff_madrid, _FINISHED_STATUS_KEYS,
+    _POSTPONED_STATUS_KEYS, _RESULT_PENDING_STATUS_KEYS, _SUSPENDED_STATUS_KEYS,
+    _CANCELLED_STATUS_KEYS, _ABANDONED_STATUS_KEYS,
+)
 from engines.team_result_evidence_engine import build_team_result_evidence
 
 
@@ -75,14 +79,124 @@ def actor(conn, user_id, now):
     return {'id': str(record['id']), 'membership': plan}
 
 
-def _records(conn, ids=None):
+
+# Only inputs used by the existing pure lifecycle/selection rules are projected
+# into SQL callbacks. Unrelated or very wide legacy columns never become args.
+_ADMISSION_MATCH_FIELDS = (
+    'id', 'match_id', 'external_id', 'home_team', 'away_team', 'sport_key', 'source',
+    'competition_name', 'league_name', 'is_fake', 'is_demo', 'simulated',
+    'kickoff_iso', 'commence_time', 'start_time', 'datetime', 'date_time', 'match_date',
+    'date', 'kickoff_time', 'match_time', 'calendar_time', 'client_time_label',
+    'lifecycle', 'v935_lifecycle', 'v935_raw_lifecycle', 'match_status',
+    'fixture_status', 'sports_status', 'provider_status', 'status_short',
+    'short_status', 'status_code', 'status', 'strStatus', 'strProgress', 'progress',
+    'safe_status', 'client_status_label', 'live_status_label', 'calendar_status',
+    'status_info', 'is_finished', 'is_live', 'fixture', 'raw_json', 'payload_json',
+    'home_score', 'away_score', 'score', 'result', 'live_updated_at',
+    'provider_updated_at', 'last_synced_at', 'v935_freshness', 'freshness',
+    'live_depth', 'is_stale', 'stale',
+)
+_ADMISSION_PICK_FIELDS = (
+    'id', 'match_id', 'status', 'result_status', 'membership_required',
+    'market', 'pick_type', 'selection', 'home_team', 'away_team',
+    'is_fake', 'is_demo', 'simulated',
+)
+
+
+
+def _terminal_status_sql(alias, columns):
+    """Cheap subset of canonical vetoes; ambiguous values reach the evaluator.
+
+    Only TEXT exact spellings from the real classifier are excluded here. SQL
+    lower/trim is less permissive than canonical normalization, not a new domain.
+    """
+    if 'status' not in columns:
+        return '1=1'
+    terminal = (_FINISHED_STATUS_KEYS | _POSTPONED_STATUS_KEYS |
+                _RESULT_PENDING_STATUS_KEYS | _SUSPENDED_STATUS_KEYS |
+                _CANCELLED_STATUS_KEYS | _ABANDONED_STATUS_KEYS)
+    literals = ','.join("'" + value.replace("'", "''") + "'" for value in sorted(terminal))
+    column = alias + '."status"'
+    return "(typeof("+column+")!='text' OR lower(trim("+column+")) NOT IN ("+literals+"))"
+
+def _admission_sql(conn, name, projections, predicate):
+    """Project one row at a time; the SQL bound still owns materialization.
+
+    This is no eligibility grant. Callers keep the full existing evaluator after
+    their bound. Callbacks issue no SQL and retain no row cache. No network/schema write.
+    """
+    layout = [(alias, tuple(f for f in fields if f in columns))
+              for alias, columns, fields in projections]
+
+    def evaluate(*values):
+        rows, offset = [], 0
+        for _alias, fields in layout:
+            rows.append(dict(zip(fields, values[offset:offset+len(fields)])))
+            offset += len(fields)
+        return int(bool(predicate(*rows)))
+
+    expressions = []
+    for alias, fields in layout:
+        for field in fields:
+            column = alias + '."' + field.replace('"', '""') + '"'
+            if field in {'raw_json', 'payload_json'}:
+                # The canonical classifier ignores larger/non-text payloads.
+                # Avoid copying such an opaque payload into a Python callback.
+                # SQLite length(TEXT) stops at NUL; literal NUL is invalid JSON
+                # and must not bypass the opaque-payload bound into Python.
+                column = ("(CASE WHEN typeof(" + column + ")='text' AND length(" + column
+                          + ")<=200000 AND instr(" + column + ",char(0))=0 THEN " + column + " END)")
+            expressions.append(column)
+    conn.create_function(name, len(expressions), evaluate, deterministic=True)
+    return name + '(' + ','.join(expressions) + ')'
+
+
+def _pick_admission_priority(pick, match, user, now):
+    """Structural ordering hint; quote/identity/approval vetoes remain final."""
+    if not visible_pick(pick, capabilities(user)['plan']):
+        return False
+    if key(pick.get('result_status')) not in {'', 'pending', 'pendiente'}:
+        return False
+    if any(key(row.get(flag)) in {'1', 'true', 'yes'}
+           for row in (pick, match) for flag in ('is_fake', 'is_demo', 'simulated')):
+        return False
+    mid = text(match.get('id'), 180)
+    if not text(pick.get('id'), 180) or not mid or text(pick.get('match_id'), 180) != mid:
+        return False
+    sport = key(match.get('sport_key'))
+    if not (sport.startswith('soccer') or sport in {'football', 'futbol'}):
+        return False
+    kickoff = match_kickoff_madrid(match)
+    truth = match_status_truth(match, now=now)
+    if (not kickoff or kickoff <= now or truth.get('lifecycle') != 'UPCOMING'
+            or truth.get('conflict_type') == 'LIVE_FUTURE_KICKOFF' or not outcome(pick, match)):
+        return False
+    return not any(pick.get(side+'_team') and key(pick[side+'_team']) != key(match.get(side+'_team'))
+                   for side in ('home', 'away'))
+
+def _records(conn, ids=None, *, user=None, now=None):
     if not _table(conn, 'picks') or not _table(conn, 'matches'):
         return [], {}, [], True
     if ids is not None:
         placeholders = ','.join('?' for _ in ids)
         picks = [dict(row) for row in conn.execute('SELECT * FROM picks WHERE id IN ('+placeholders+')', ids)] if ids else []
     else:
-        picks = [dict(row) for row in conn.execute("SELECT * FROM picks WHERE lower(status) IN ('published','publicado') ORDER BY updated_at DESC,id LIMIT 200")]
+        pcols = {row[1] for row in conn.execute('PRAGMA table_info(picks)')}
+        mcols = {row[1] for row in conn.execute('PRAGMA table_info(matches)')}
+        if not {'id', 'match_id', 'status'} <= pcols or 'id' not in mcols:
+            return [], {}, [], True
+        rank = _admission_sql(conn, 'ns_combi_pick_priority', (
+            ('p', pcols, _ADMISSION_PICK_FIELDS), ('m', mcols, _ADMISSION_MATCH_FIELDS),
+        ), lambda pick, match: _pick_admission_priority(pick, match, user, now))
+        # One scalar association per pick prevents duplicate match IDs from
+        # multiplying its place in the 200-row sample. It cannot grant a leg:
+        # the original exact batch and assessor below remain authoritative.
+        priority = ('COALESCE((SELECT MAX('+rank+') FROM matches m WHERE m.id=p.match_id AND '
+                    +_terminal_status_sql('m', mcols)+'),0)')
+        order = 'p.updated_at DESC,' if 'updated_at' in pcols else ''
+        picks = [dict(row) for row in conn.execute(
+            "SELECT p.* FROM picks p WHERE lower(p.status) IN ('published','publicado') "
+            'ORDER BY '+priority+' DESC,'+order+'p.id LIMIT 200')]
     mids = sorted({str(p.get('match_id') or '') for p in picks if p.get('match_id')})
     if not mids:
         return picks, {}, [], True
@@ -238,7 +352,7 @@ def candidates(conn, user, now, ids=None, *, bind_fixtures=False):
     from engines.combi_match_catalogue import is_market_id, resolve_choices
     direct_ids = [i for i in (ids or []) if is_market_id(i)]
     editorial_ids = [i for i in ids if not is_market_id(i)] if ids is not None else None
-    picks, matches, odds, quotes_complete = _records(conn, editorial_ids)
+    picks, matches, odds, quotes_complete = _records(conn, editorial_ids, user=user, now=now)
     result = []
     by_event_book = {}
     for observation in odds:
