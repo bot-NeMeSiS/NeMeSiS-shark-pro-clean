@@ -144,7 +144,10 @@ def _admission_sql(conn, name, projections, predicate):
                 # Avoid copying such an opaque payload into a Python callback.
                 # SQLite length(TEXT) stops at NUL; literal NUL is invalid JSON
                 # and must not bypass the opaque-payload bound into Python.
-                column = ("(CASE WHEN typeof(" + column + ")='text' AND length(" + column
+                # Up to four UTF-8 bytes per permitted Unicode codepoint:
+                # this transport bound must not replace the canonical char cap.
+                column = ("(CASE WHEN typeof(" + column + ")='text' AND length(CAST(" + column
+                          + " AS BLOB))<=800000 AND length(" + column
                           + ")<=200000 AND instr(" + column + ",char(0))=0 THEN " + column + " END)")
             expressions.append(column)
     conn.create_function(name, len(expressions), evaluate, deterministic=True)

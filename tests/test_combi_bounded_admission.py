@@ -348,3 +348,22 @@ def test_valid_text_projection_preserves_character_limit_and_original_bytes(payl
         assert seen==[payload]
     finally:
         conn.close()
+
+
+def test_oversized_invalid_sqlite_text_is_bounded_before_utf8_transfer():
+    conn=sqlite3.connect(':memory:')
+    try:
+        conn.execute('CREATE TABLE matches(raw_json TEXT)')
+        opaque=bytes([0xf8,0x88,0x80,0x80,0x80])*180000
+        conn.execute('INSERT INTO matches VALUES(CAST(? AS TEXT))',(sqlite3.Binary(opaque),))
+        assert conn.execute('SELECT length(raw_json),length(CAST(raw_json AS BLOB)) FROM matches').fetchone()==(180000,900000)
+        seen=[]
+        def predicate(row):
+            seen.append(row.get('raw_json'))
+            return True
+        expression=store._admission_sql(conn,'owned_invalid_text_bound',
+            (('m',{'raw_json'},('raw_json',)),),predicate)
+        assert conn.execute('SELECT '+expression+' FROM matches m').fetchone()==(1,)
+        assert seen==[None]
+    finally:
+        conn.close()
