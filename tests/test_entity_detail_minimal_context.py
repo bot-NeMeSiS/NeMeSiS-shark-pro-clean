@@ -84,11 +84,12 @@ def test_entity_pages_do_not_build_unrelated_global_dashboard(owned_entities, mo
 @pytest.mark.parametrize("kind", ["team", "player"])
 @pytest.mark.parametrize("role", ["anonymous", "FREE", "ELITE", "ADMIN"])
 def test_exact_template_facts_navigation_and_authorization_match_full_context(owned_entities, kind, role):
-    a, _database, *_ = owned_entities
+    a, _database, users, _password = owned_entities
     client = entity_client(owned_entities, role)
     route = ("/team/" + TEAM_ID) if kind == "team" else ("/player/" + PLAYER_ID)
-    cookie = client.get_cookie(a.app.config.get("SESSION_COOKIE_NAME", "session"))
-    headers = {"Cookie": "session=" + cookie.value} if cookie else {}
+    cookie_name = a.app.config.get("SESSION_COOKIE_NAME", "session")
+    cookie = client.get_cookie(cookie_name)
+    headers = {"Cookie": cookie_name + "=" + cookie.value} if cookie else {}
     with a.app.test_request_context(route, headers=headers):
         detail = a.team_page_data(TEAM_ID) if kind == "team" else a.player_page_data(PLAYER_ID)
         before = deepcopy(detail)
@@ -101,7 +102,10 @@ def test_exact_template_facts_navigation_and_authorization_match_full_context(ow
         assert actual == expected
         assert detail == before
         current = a.current_session_user()
-        assert (current is None) if role == "anonymous" else bool(current and current.get("id"))
+        if role == "anonymous":
+            assert current is None
+        else:
+            assert current["id"] == users["admin" if role == "ADMIN" else "client"]["id"]
 
 
 @pytest.mark.parametrize("route", ["/team/no-such-owned-team", "/equipo/no-such-owned-team"])
