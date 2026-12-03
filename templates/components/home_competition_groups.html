@@ -91,5 +91,6 @@
 </div>
 {%- endmacro %}
 {% macro remaining(lane, href) -%}
-{% if lane and (lane.has_more or (lane.preview_displayed is defined and not lane.shown and lane.total)) %}<p class="home-agenda-more">{{ ui('Mostrando {shown} de {total} partidos disponibles.', shown=lane.preview_displayed if lane.preview_displayed is defined else lane.shown, total=lane.total) }} <a href="{{ href }}">{{ ui('Ver todos') }} →</a></p>{% endif %}
+{% if lane %}{% set displayed = lane.preview_displayed if lane.preview_displayed is defined else lane.shown %}
+{% if lane.has_more or (not lane.shown and lane.total) %}<p class="home-agenda-more">{% if not displayed and lane.total %}{{ ui('Esta consulta incluye {total} partido.' if lane.total == 1 else 'Esta consulta incluye {total} partidos.', total=lane.total) }}{% else %}{{ ui('Mostrando {shown} de {total} partidos disponibles.', shown=displayed, total=lane.total) }}{% endif %} <a href="{{ href }}">{{ ui('Ver todos') }} →</a></p>{% endif %}{% endif %}
 {%- endmacro %}
