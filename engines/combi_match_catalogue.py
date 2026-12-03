@@ -251,6 +251,25 @@ def resolve_choices(conn, user, now, ids):
     return output
 
 
+
+def _catalogue_item(match, now, day, league):
+    """The same admission rule before the SQL bound and before presentation."""
+    sport = key(match.get('sport_key'))
+    if not (sport.startswith('soccer') or sport in {'football', 'futbol'}) or not text(match.get('source')):
+        return None
+    if any(key(match.get(f)) in {'1', 'true', 'yes'} for f in ('is_fake', 'is_demo', 'simulated')):
+        return None
+    kickoff = match_kickoff_madrid(match)
+    truth = match_status_truth(match, now=now)
+    if not kickoff or kickoff <= now or truth['lifecycle'] != 'UPCOMING' or truth.get('status_conflict'):
+        return None
+    competition = text(match.get('competition_name') or match.get('league_name'))
+    if day and kickoff.date().isoformat() != day:
+        return None
+    if league and key(competition) != key(league):
+        return None
+    return match, kickoff, competition, competition_priority(competition)
+
 def read_catalogue(conn, user, *, filters=None, selected=None, now=None):
     from engines import client_combi_store as store
     now = clock(now) or datetime.now(timezone.utc)
@@ -286,7 +305,12 @@ def read_catalogue(conn, user, *, filters=None, selected=None, now=None):
         parts = ["COALESCE(\""+c+"\",'')" for c in ('home_team','away_team','competition_name','league_name') if c in cols]
         sql += " AND instr(ns_catalogue_fold("+"||' '||".join(parts)+'),?)>0'
         params.append(key(q))
-    # Search precedes the safety bound; it is not just filtering the visible page.
+    # Search and the existing forthcoming/date/league rules precede the same
+    # safety bound. Terminal/demo/out-of-scope rows cannot consume its places.
+    admission = store._admission_sql(conn, 'ns_combi_catalogue_admission', (
+        ('matches', cols, store._ADMISSION_MATCH_FIELDS),
+    ), lambda match: _catalogue_item(match, now, day, league) is not None)
+    sql += ' AND '+store._terminal_status_sql('matches', cols)+' AND '+admission+'=1'
     order = '"match_date" DESC,' if 'match_date' in cols else ''
     sql += ' ORDER BY '+order+'id LIMIT ?'
     params.append(SCAN_LIMIT+1)
@@ -294,22 +318,9 @@ def read_catalogue(conn, user, *, filters=None, selected=None, now=None):
     result['truncated'] = len(records)>SCAN_LIMIT
     items = []
     for m in records[:SCAN_LIMIT]:
-        sport = key(m.get('sport_key'))
-        if not (sport.startswith('soccer') or sport in {'football','futbol'}) or not text(m.get('source')):
-            continue
-        if any(key(m.get(f)) in {'1','true','yes'} for f in ('is_fake','is_demo','simulated')):
-            continue
-        kickoff = match_kickoff_madrid(m)
-        truth = match_status_truth(m,now=now)
-        if not kickoff or kickoff<=now or truth['lifecycle']!='UPCOMING' or truth.get('status_conflict'):
-            continue
-        competition=text(m.get('competition_name') or m.get('league_name'))
-        if day and kickoff.date().isoformat()!=day:
-            continue
-        if league and key(competition)!=key(league):
-            continue
-        rank=competition_priority(competition)
-        items.append((m,kickoff,competition,rank))
+        item = _catalogue_item(m, now, day, league)
+        if item is not None:
+            items.append(item)
     fixture_groups = _group_fixtures(
         items,
         read_competitions=lambda keys: read_competition_references_from_connection(conn, keys),
