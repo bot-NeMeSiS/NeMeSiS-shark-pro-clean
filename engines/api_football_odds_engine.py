@@ -21,7 +21,11 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from engines import api_usage_guard_engine as usage_guard
-from engines.v935_launch_trust_engine import api_football_odds_fresh_seconds
+from engines.v935_launch_trust_engine import (
+    api_football_odds_fresh_seconds,
+    _FINISHED_STATUS_KEYS, _POSTPONED_STATUS_KEYS, _SUSPENDED_STATUS_KEYS,
+    _CANCELLED_STATUS_KEYS, _ABANDONED_STATUS_KEYS,
+)
 from engines.api_football_allocation_receipt import claim_allocation_receipt, sanitize_allocation_receipt
 from engines.api_football_live_tracker_engine import (
     _api_get,
@@ -43,6 +47,12 @@ GLOBAL_FAILURES = frozenset({
 })
 FIXTURE_ID = re.compile(r"[0-9]{1,24}\Z")
 MATCH_WINNER_MARKETS = frozenset({"match winner", "fulltime result", "full time result", "1x2"})
+# Use the same explicit terminal families as Sports Truth before the SQL bound.
+# This changes candidate admission only; it never rewrites a stored lifecycle.
+_TERMINAL_STATUS_KEYS = frozenset().union(
+    _FINISHED_STATUS_KEYS, _POSTPONED_STATUS_KEYS, _SUSPENDED_STATUS_KEYS,
+    _CANCELLED_STATUS_KEYS, _ABANDONED_STATUS_KEYS,
+)
 
 
 def _now():
@@ -199,8 +209,7 @@ def _candidates(conn, now, days_ahead):
     # Exclude only explicit text lifecycle labels already rejected below.
     # Otherwise yesterday's finished rows can consume the whole bounded result.
     # Unknown/non-text/Unicode variants still go through canonical Python checks.
-    terminal = ("ft", "aet", "pen", "finished", "finalizado", "postponed",
-                "suspended", "cancelled", "canceled", "abandoned")
+    terminal = tuple(sorted(_TERMINAL_STATUS_KEYS))
     status_clause = ""
     status_params = []
     if "status" in columns:
@@ -217,7 +226,7 @@ def _candidates(conn, now, days_ahead):
         if not fid or not kickoff or kickoff <= now or kickoff > upper:
             continue
         status = _normalized(row.get("status"))
-        if status in {"ft", "aet", "pen", "finished", "finalizado", "postponed", "suspended", "cancelled", "canceled", "abandoned"}:
+        if status in _TERMINAL_STATUS_KEYS:
             continue
         item = {**row, "fixture_id": fid, "kickoff_at": kickoff}
         current = found.get(fid)
