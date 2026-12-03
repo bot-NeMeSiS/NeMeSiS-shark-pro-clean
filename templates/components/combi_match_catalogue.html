@@ -8,7 +8,7 @@
 <label>Fecha opcional<input type="date" name="day" value="{{ catalogue.day }}"></label>
 <button type="submit" form="combi-manual-builder" name="action" value="browse" formnovalidate>Buscar partidos</button>
 </div></details>
-<p role="status">{{ catalogue.total }} próximos en esta lectura{% if catalogue.q %} para «{{ catalogue.q }}»{% endif %}. Página {{ catalogue.page }}/{{ catalogue.pages }}.</p>
+<p role="status">{{ catalogue.total }} próximos en esta lectura{% if catalogue.q %} para «{{ catalogue.q }}»{% endif %}{% if catalogue.day %} · Fecha: {{ catalogue.day }}{% endif %}. Página {{ catalogue.page }}/{{ catalogue.pages }}.</p>
 {% if catalogue.truncated %}<p class="ns-combi-warning">La consulta alcanza su límite de {{ catalogue.scan_limit }} registros. Refina la búsqueda; este total no representa todo el catálogo.</p>{% endif %}
 {% if catalogue.quote_truncated %}<p class="ns-combi-warning">No se han podido verificar todas las revisiones de cuotas. No se habilitan selecciones con una lectura incompleta.</p>{% endif %}
 {% for match in catalogue.matches %}

@@ -187,7 +187,7 @@ def test_catalogue_clock_label_uses_its_own_scope(app_module,scope,stamp,label):
     pick=dict(id='owned-display',match_id=match['id'],market='1x2',selection='1',status='published')
     leg=assess_pick(pick,match,dict(observed_at=stamp,clock_scope=scope,source='QA <script>clock</script>',
         bookmaker='Owned book',odds='1.8'),{'membership':'ELITE'},now=now)
-    catalogue=dict(q='',day='',total=1,page=1,pages=1,matches=[{
+    catalogue=dict(q='',day='2026-12-02',total=1,page=1,pages=1,matches=[{
         'id':match['id'],'home':match['home_team'],'away':match['away_team'],
         'competition':'Owned league','kickoff':match['kickoff_iso'],'source':'Owned QA',
         'match_url':'/match/'+match['id'],'groups':[{'bookmaker':'Owned book','choices':[leg]}]}])
@@ -195,6 +195,8 @@ def test_catalogue_clock_label_uses_its_own_scope(app_module,scope,stamp,label):
         macro=app_module.app.jinja_env.get_template('components/combi_match_catalogue.html').module.match_catalogue
         html=macro(catalogue,[])
     assert label in html
+    status=re.search(r'<p role="status">(.*?)</p>',html,re.S).group(1)
+    assert 'Fecha: 2026-12-02' in status
     if scope!='PROVIDER_QUOTE_TIME' or not stamp:
         assert 'Hora de cuota confirmada por proveedor' not in html
     assert '<script>clock</script>' not in html
