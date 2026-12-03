@@ -27982,24 +27982,24 @@ def client_pick_readiness(summary, *, active_count=0, locked_count=0, watchlist_
     if active_count:
         count = int(active_count)
         noun = "pronóstico vigente" if count == 1 else "pronósticos vigentes"
-        message = f"Hay {count} {noun} que superó las comprobaciones de partido, selección y cuota." if count == 1 else f"Hay {count} {noun} que superaron las comprobaciones de partido, selección y cuota."
+        message = f"En esta vista hay {count} {noun} que superó las comprobaciones de partido, selección y cuota." if count == 1 else f"En esta vista hay {count} {noun} que superaron las comprobaciones de partido, selección y cuota."
         state = "available"
     elif locked_count:
         message = "Puedes seguir el calendario y los resultados deportivos disponibles."
         state = "membership_locked"
     elif not upcoming:
-        message = "No hay próximos partidos completos y verificados en la agenda actual."
+        message = "En esta consulta no hay próximos partidos completos y verificados."
         state = "waiting_for_matches"
     elif complete_market_matches == 0:
         count = len(upcoming)
         match_label = "partido próximo verificado" if count == 1 else "partidos próximos verificados"
         if fresh_odds_matches:
-            message = f"Hay {count} {match_label} y algunas cuotas recientes, pero falta completar las tres opciones 1X2. SHARK no mostrará porcentajes ni publicará una apuesta con un mercado incompleto."
+            message = f"En los {count} {match_label} de esta consulta hay algunas cuotas recientes, pero falta completar las tres opciones 1X2. Sin las tres cuotas no se calculan los porcentajes implícitos del mercado ni se publica una selección SHARK."
         else:
-            message = f"Hay {count} {match_label}, pero no hay cuotas actuales verificables en un mercado 1X2 completo. SHARK no publicará una apuesta sin esa evidencia."
+            message = f"En los {count} {match_label} de esta consulta no se han encontrado cuotas actuales verificables en un mercado 1X2 completo. No se publicará una selección sin esa evidencia."
         state = "waiting_for_odds"
     else:
-        message = "Hay partidos y cuotas recientes, pero ninguna selección ha superado todavía la revisión de SHARK."
+        message = "En esta consulta hay partidos y cuotas recientes, pero no hay una selección SHARK aprobada disponible en esta vista."
         state = "waiting_for_review"
     return {
         "state": state,

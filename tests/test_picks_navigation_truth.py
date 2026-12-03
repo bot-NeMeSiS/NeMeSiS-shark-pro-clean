@@ -139,7 +139,7 @@ def test_empty_page_and_legacy_closed_redirect_do_not_expand_advice(featured_pro
     client = _client(p,"ELITE")
     response, body = get_page(p, client)
     assert response.status_code == 200 and not ids(body)
-    assert "No hay pronósticos SHARK aprobados" in body
+    assert "No hay pronósticos SHARK disponibles en esta vista" in body
     assert p["published_canary"] not in body
     assert_honest_navigation(body)
 
@@ -273,7 +273,7 @@ def test_membership_locked_empty_state_uses_canonical_reason(featured_probe,plan
     empty=membership_empty_dashboard(body)
     assert "Acceso a pronósticos restringido" in empty
     assert "Puedes seguir el calendario y los resultados deportivos disponibles." in empty
-    assert "No hay pronósticos SHARK aprobados" not in empty
+    assert "No hay pronósticos SHARK disponibles en esta vista" not in empty
     actions=MembershipActionLinks();actions.feed(empty)
     assert actions.links==[("/calendario","Ver calendario")]
     board=body.partition('data-v933-template="picks"')[2].partition("</main>")[0]
@@ -291,7 +291,7 @@ def test_membership_ordinary_empty_remains_a_data_readiness_state(featured_probe
     response,body=get_page(p,_client(p,"ELITE"))
     assert response.status_code==200 and not ids(body)
     empty=membership_empty_dashboard(body)
-    assert "No hay pronósticos SHARK aprobados" in empty
+    assert "No hay pronósticos SHARK disponibles en esta vista" in empty
     assert "Acceso a pronósticos restringido" not in empty
     links=MembershipActionLinks();links.feed(empty)
     assert links.links==[("/oportunidades","Ver lectura del mercado")]
@@ -392,7 +392,7 @@ def test_membership_editorial_values_and_existing_quality_gates(featured_probe,c
     else:
         assert not ids(body)
         assert "SIMULATED_QA_EDITORIAL_REASON_DOCUMENTED" not in body
-        assert "No hay pronósticos SHARK aprobados" in membership_empty_dashboard(body)
+        assert "No hay pronósticos SHARK disponibles en esta vista" in membership_empty_dashboard(body)
 
 
 def test_membership_canonical_message_remains_escaped(featured_probe,monkeypatch):
@@ -444,7 +444,7 @@ def test_membership_empty_actual_page_layout_and_keyboard_without_js(featured_pr
     try:
         page.goto(ORIGIN+"/picks",wait_until="networkidle")
         section=page.locator(".ns-video-picks-empty")
-        title="Acceso a pronósticos restringido" if mode=="membership_locked" else "No hay pronósticos SHARK aprobados"
+        title="Acceso a pronósticos restringido" if mode=="membership_locked" else "No hay pronósticos SHARK disponibles en esta vista"
         label="Ver calendario" if mode=="membership_locked" else "Ver lectura del mercado"
         target="/calendario" if mode=="membership_locked" else "/oportunidades"
         assert section.get_by_text(title,exact=True).is_visible()
@@ -481,7 +481,7 @@ def test_membership_editorial_invalid_evidence_cannot_borrow_current_match(featu
     assert response.status_code==200 and not ids(body)
     assert "SIMULATED_QA_EDITORIAL_REASON_DOCUMENTED" not in body
     assert "OWNED_PRIVATE_STAFF" not in body
-    assert "No hay pronósticos SHARK aprobados" in membership_empty_dashboard(body)
+    assert "No hay pronósticos SHARK disponibles en esta vista" in membership_empty_dashboard(body)
 
 
 @pytest.mark.parametrize("plan,record",[
