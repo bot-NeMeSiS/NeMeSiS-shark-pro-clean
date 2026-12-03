@@ -1,0 +1,141 @@
+"""Recent-form admission uses real owned fixture persistence and App readers."""
+from contextlib import closing
+from datetime import datetime, timedelta, timezone
+import sqlite3
+
+import pytest
+from flask import template_rendered
+from engines import api_football_live_tracker_engine as live
+
+
+@pytest.fixture
+def form_store(app_module, monkeypatch, tmp_path):
+    a = app_module
+    database = tmp_path / 'owned-form-admission.sqlite'
+    monkeypatch.setattr(a, 'DB_PATH', str(database))
+    monkeypatch.setattr(a, '_SEEDED_DB_PATH', None)
+    monkeypatch.setattr(a, '_SEEDING_DB_PATH', None)
+    monkeypatch.setattr(a, 'APP_INITIALIZED', False)
+    a.seed_core()
+    live.ensure_live_tracker_schema(str(database))
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+
+    def persist(ident, kickoff, status='FT', league=143, season=None, score=(2, 1)):
+        item = {
+            'fixture': {'id': ident, 'date': kickoff.isoformat(),
+                        'status': {'short': status, 'long': status, 'elapsed': None}},
+            'league': {'id': league, 'name': 'Copa del Rey' if league == 143 else 'Other League',
+                       'country': 'Spain', 'season': season or now.year, 'round': 'Round of 64'},
+            'teams': {'home': {'id': 900002, 'name': 'Owned Home Club'},
+                      'away': {'id': ident + 1000000, 'name': 'Owned Rival ' + str(ident)}},
+            'goals': {'home': score[0], 'away': score[1]},
+        }
+        with closing(sqlite3.connect(database)) as conn:
+            conn.row_factory = sqlite3.Row
+            assert live._upsert_fixture(conn, item) == 1
+            conn.commit()
+    persist(900001, now + timedelta(hours=1), status='NS', score=(None, None))
+    for i in range(5):
+        persist(900010+i, now-timedelta(days=i+1))
+    with closing(sqlite3.connect(database)) as conn:
+        conn.row_factory = sqlite3.Row
+        current = dict(conn.execute("SELECT * FROM matches WHERE id='af-900001'").fetchone())
+    expected = a.canonical_competition_surface_contract(current)
+    return a, database, now, persist, current, expected
+
+
+@pytest.mark.parametrize('kind', ['future', 'wrong_competition', 'wrong_season', 'missing_score', 'elapsed_nonterminal'])
+def test_ineligible_recent_rows_cannot_hide_five_confirmed_prior_results(form_store, kind):
+    a, _database, now, persist, current, expected = form_store
+    for i in range(65):
+        kwargs = {}
+        kickoff = now-timedelta(minutes=i+1)
+        if kind == 'future':
+            kickoff = now+timedelta(days=i+1)
+            kwargs.update(status='NS', score=(None, None))
+        elif kind == 'wrong_competition':
+            kwargs['league'] = 999
+        elif kind == 'wrong_season':
+            kwargs['season'] = now.year-1
+        elif kind == 'missing_score':
+            kwargs['score'] = (None, None)
+        else:
+            kwargs.update(status='NS', score=(None, None))
+        persist(910000+i, kickoff, **kwargs)
+    result = a.recent_team_form('Owned Home Club', competition_identity=expected,
+        season=str(now.year), exclude_match_id=current['id'], before_kickoff=current)
+    assert [r['match_id'] for r in result['matches']] == ['af-'+str(900010+i) for i in range(5)]
+    assert result['sample_size'] == 5 and result['form'] == ['W']*5
+    assert result['external_calls'] == 0 and result['confirmed_results_only'] is True
+
+
+def test_actual_match_page_keeps_form_after_future_fixture_cohort(form_store):
+    a, _database, now, persist, _current, _expected = form_store
+    for i in range(65):
+        persist(920000+i, now+timedelta(days=i+1), status='NS', score=(None, None))
+    captured = []
+    def observe(sender, template, context, **extra):
+        if template.name == 'match_detail.html':
+            captured.append(context['detail']['recent_form'])
+    template_rendered.connect(observe, a.app)
+    try:
+        response = a.app.test_client().get('/match/af-900001?return_to=%2Fdirecto', base_url='http://127.0.0.1')
+    finally:
+        template_rendered.disconnect(observe, a.app)
+    assert response.status_code == 200
+    assert len(captured) == 1
+    assert captured[0]['home']['sample_size'] == 5
+    assert captured[0]['away']['sample_size'] == 0
+    assert captured[0]['external_calls'] == 0
+
+
+@pytest.mark.parametrize('owns_connection', [False, True])
+@pytest.mark.parametrize('end', ['early_stop', 'consumer_error', 'sql_interrupt'])
+def test_form_cursor_and_connection_ownership_survive_all_exits(form_store, monkeypatch, owns_connection, end):
+    a, database, _now, _persist, _current, _expected = form_store
+    cursors = []
+    class Cursor(sqlite3.Cursor):
+        closed = False
+        def close(self):
+            self.closed = True
+            return super().close()
+    class Connection(sqlite3.Connection):
+        closed = False
+        def cursor(self):
+            result = super().cursor(factory=Cursor)
+            cursors.append(result)
+            return result
+        def close(self):
+            self.closed = True
+            return super().close()
+    conn = sqlite3.connect(database, factory=Connection)
+    conn.row_factory = sqlite3.Row
+    monkeypatch.setattr(a, 'request_read_db', lambda: None if owns_connection else conn)
+    monkeypatch.setattr(a, 'db', lambda: conn)
+    class ConsumerError(Exception):
+        pass
+    if not owns_connection:
+        conn.execute('BEGIN')
+    if end == 'sql_interrupt':
+        conn.set_progress_handler(lambda: 1, 1)
+    try:
+        if end == 'consumer_error':
+            with pytest.raises(ConsumerError):
+                with a._recent_team_form_candidates('Owned Home Club') as candidates:
+                    assert next(candidates)['home_team'] == 'Owned Home Club'
+                    raise ConsumerError()
+        elif end == 'sql_interrupt':
+            with pytest.raises(sqlite3.OperationalError, match='interrupted'):
+                with a._recent_team_form_candidates('Owned Home Club') as candidates:
+                    next(candidates)
+        else:
+            with a._recent_team_form_candidates('Owned Home Club') as candidates:
+                assert next(candidates)['home_team'] == 'Owned Home Club'
+        assert len(cursors) == 1 and cursors[0].closed
+        assert conn.closed is owns_connection
+        if not owns_connection:
+            conn.set_progress_handler(None, 0)
+            assert conn.in_transaction
+            assert conn.execute('SELECT 1').fetchone()[0] == 1
+    finally:
+        conn.close()

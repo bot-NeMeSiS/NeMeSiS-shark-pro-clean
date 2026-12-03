@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+from contextlib import nullcontext
 import sqlite3
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -345,7 +346,8 @@ def test_recent_team_form_never_infers_final_or_fills_a_missing_score(
             "source": "api-football",
         },
     ]
-    monkeypatch.setattr(app_module, "rows", lambda *_args, **_kwargs: candidates)
+    monkeypatch.setattr(app_module, "_recent_team_form_candidates",
+                        lambda *_args: nullcontext(iter(candidates)))
     monkeypatch.setattr(app_module, "is_fake_match", lambda _match: False)
 
     form = app_module.recent_team_form(
@@ -785,6 +787,8 @@ def test_app_context_readers_do_not_turn_bad_requested_cutoffs_into_unbounded_qu
              match_date="2026-08-20", home_score=2, away_score=1, status="FT", source="api-football"),
     ]
     monkeypatch.setattr(app, "rows", lambda *_a, **_k: copy.deepcopy(candidates))
+    monkeypatch.setattr(app, "_recent_team_form_candidates",
+                        lambda *_a: nullcontext(iter(copy.deepcopy(candidates))))
     monkeypatch.setattr(app, "db_table_exists", lambda name: provider_history and name == "api_football_h2h_history")
     monkeypatch.setattr(app, "_cached_fixture_identifiers", lambda _match: (
         {"home_team_id": "10", "away_team_id": "20"}, ["current", "9001"],
