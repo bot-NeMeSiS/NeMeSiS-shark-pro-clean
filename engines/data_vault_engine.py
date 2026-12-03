@@ -122,13 +122,27 @@ def now_stamp() -> str:
     return datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
 
 
+def _check_backup_deadline(deadline, facts=None):
+    """Cooperative boundary only; an in-flight OS call is not forcibly stopped."""
+    if deadline is not None and (type(deadline) not in (int, float)
+            or not math.isfinite(deadline) or deadline <= 0):
+        raise ValueError("invalid_absolute_backup_deadline")
+    if deadline is not None and time.monotonic() >= deadline:
+        error = sqlite3.OperationalError("backup_snapshot_timeout")
+        if facts is not None:
+            error.backup_progress = dict(facts)
+        raise error
+
+
 def sha256_file(path: str | Path, *, deadline: float | None = None) -> str:
+    _check_backup_deadline(deadline)
     h = hashlib.sha256()
     with open(path, "rb") as fh:
         for chunk in iter(lambda: fh.read(1024 * 1024), b""):
             if deadline is not None and time.monotonic() >= deadline:
                 raise sqlite3.OperationalError("backup_snapshot_timeout")
             h.update(chunk)
+    _check_backup_deadline(deadline)
     return h.hexdigest()
 
 
@@ -396,13 +410,24 @@ def db_vault_status(db_path: str | Path, root: str | Path, app_version: str = ""
     }
 
 
-def list_backups(root: str | Path, *, directory: str | Path | None = None) -> list[dict]:
+def list_backups(root: str | Path, *, directory: str | Path | None = None, deadline: float | None = None) -> list[dict]:
+    _check_backup_deadline(deadline)
     bdir = Path(directory) if directory is not None else backup_dir(root)
     if not bdir.exists():
         return []
     items = []
-    backup_files = list(bdir.glob("database_*.db")) + list(bdir.glob("nemesis_backup_*.sqlite3"))
-    for db_file in sorted(backup_files, key=lambda p: p.stat().st_mtime, reverse=True):
+    backup_files = []
+    for pattern in ("database_*.db", "nemesis_backup_*.sqlite3"):
+        for candidate in bdir.glob(pattern):
+            _check_backup_deadline(deadline)
+            backup_files.append(candidate)
+    def modified(candidate):
+        _check_backup_deadline(deadline)
+        value = candidate.stat().st_mtime
+        _check_backup_deadline(deadline)
+        return value
+    for db_file in sorted(backup_files, key=modified, reverse=True):
+        _check_backup_deadline(deadline)
         manifest = db_file.with_suffix(".json")
         data = {}
         if manifest.exists():
@@ -410,6 +435,7 @@ def list_backups(root: str | Path, *, directory: str | Path | None = None) -> li
                 data = json.loads(manifest.read_text(encoding="utf-8"))
             except Exception:
                 data = {}
+        _check_backup_deadline(deadline)
         items.append({
             "name": db_file.name,
             "path": str(db_file),
@@ -420,19 +446,27 @@ def list_backups(root: str | Path, *, directory: str | Path | None = None) -> li
             "manifest": manifest.name if manifest.exists() else "",
             "type": data.get("type") or "",
         })
+    _check_backup_deadline(deadline)
     return items
 
 
-def _sqlite_snapshot_estimate_bytes(db_path: str | Path) -> int:
+def _sqlite_snapshot_estimate_bytes(db_path: str | Path, *, deadline=None) -> int:
     """Estimate the logical SQLite snapshot size, including WAL-visible pages."""
+    _check_backup_deadline(deadline)
     path = Path(db_path)
     physical = path.stat().st_size if path.exists() else 0
     try:
         with closing(connect_readonly(path)) as conn:
+            if deadline is not None:
+                _check_backup_deadline(deadline)
+                conn.execute("PRAGMA busy_timeout=50")
+                conn.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
             page_count = int(conn.execute("PRAGMA page_count").fetchone()[0] or 0)
             page_size = int(conn.execute("PRAGMA page_size").fetchone()[0] or 0)
+        _check_backup_deadline(deadline)
         return max(physical, page_count * page_size)
     except (OSError, sqlite3.Error, TypeError, ValueError):
+        _check_backup_deadline(deadline)
         return physical
 
 
@@ -547,6 +581,7 @@ def ensure_backup_capacity(
     *,
     directory: str | Path | None = None,
     allow_reclaim: bool = True,
+    deadline: float | None = None,
 ) -> dict:
     """Reserve enough filesystem headroom for one atomic SQLite backup.
 
@@ -555,16 +590,21 @@ def ensure_backup_capacity(
     for review, not treated as disposable or as verified recovery copies.
     The live database is never modified.
     """
+    _check_backup_deadline(deadline)
+    deadline_args = {"deadline": deadline} if deadline is not None else {}
     src = Path(db_path)
     bdir = Path(directory) if directory is not None else backup_dir(root)
     bdir.mkdir(parents=True, exist_ok=True)
     snapshot_bytes = max(0, _run_backup_diagnostic_stage(
-        "CAPACITY_DB_ESTIMATE", lambda: _sqlite_snapshot_estimate_bytes(src)))
+        "CAPACITY_DB_ESTIMATE", lambda: _sqlite_snapshot_estimate_bytes(src, **deadline_args)))
     margin_bytes = max(64 * 1024 * 1024, snapshot_bytes // 10)
     required_bytes = snapshot_bytes + margin_bytes
 
+    result = {}
     def capacity():
+        _check_backup_deadline(deadline, result)
         usage = shutil.disk_usage(bdir)
+        _check_backup_deadline(deadline, result)
         return int(usage.free), int(usage.total)
 
     free_before, total_bytes = _run_backup_diagnostic_stage("CAPACITY_DISK_CHECK", capacity)
@@ -579,6 +619,7 @@ def ensure_backup_capacity(
         "preserved_verified": "",
         "preserved_unmanifested": [],
     }
+    _check_backup_deadline(deadline, result)
     if not allow_reclaim:
         result["reclamation_allowed"] = False
         if not result["ok"]:
@@ -588,7 +629,7 @@ def ensure_backup_capacity(
         return result
 
     backups = _run_backup_diagnostic_stage(
-        "CAPACITY_BACKUP_INVENTORY", lambda: list_backups(root, directory=bdir))
+        "CAPACITY_BACKUP_INVENTORY", lambda: list_backups(root, directory=bdir, **deadline_args))
     result["preserved_unmanifested"] = [
         item["name"] for item in backups
         if not Path(item["path"]).with_suffix(".json").is_file()
@@ -597,12 +638,14 @@ def ensure_backup_capacity(
     verified = None
     def find_verified_backup():
         for item in backups:
+            _check_backup_deadline(deadline, result)
             if not item.get("valid"):
                 continue
             check = _run_backup_diagnostic_stage(
                 "CAPACITY_BACKUP_VERIFY",
-                lambda item=item: validate_backup(root, item["name"], directory=bdir),
+                lambda item=item: validate_backup(root, item["name"], directory=bdir, **deadline_args),
             )
+            _check_backup_deadline(deadline, result)
             if check.get("ok"):
                 return item
         return None
@@ -622,14 +665,17 @@ def ensure_backup_capacity(
     def reclaim_known_backups():
         seen = set()
         for item in candidates:
+            _check_backup_deadline(deadline, result)
             name = str(item.get("name") or "")
             if not name or name in seen:
                 continue
             seen.add(name)
             if _delete_backup_item(item):
                 result["removed"].append(name)
+            _check_backup_deadline(deadline, result)
             free_now, _ = capacity()
             result["free_after"] = free_now
+            _check_backup_deadline(deadline, result)
             if free_now >= required_bytes:
                 return True
         return False
@@ -712,6 +758,12 @@ def create_sqlite_backup(db_path: str | Path, root: str | Path, app_version: str
     absolute_deadline is an optional cooperative monotonic cap supplied by an
     operator. It cannot enlarge snapshot_timeout (whose default remains 15s).
     """
+    if backup_type == "auto":
+        try:
+            absolute_deadline = _bounded_backup_deadline(snapshot_timeout, absolute_deadline)
+        except (ValueError, TypeError, OverflowError):
+            return {"ok": False, "backup_created": False, "error": "invalid_absolute_backup_deadline",
+                    "failure_stage": "PREPARATION"}
     if absolute_deadline is not None:
         try:
             _bounded_backup_deadline(snapshot_timeout, absolute_deadline)
@@ -735,6 +787,9 @@ def create_sqlite_backup(db_path: str | Path, root: str | Path, app_version: str
         result["diagnostic_stages"] = list(diagnostic_events[-_BACKUP_DIAGNOSTIC_EVENT_LIMIT:])
         return result
 
+    result = None
+    capture_invoked = False
+    lock_exit_started = False
     _emit_backup_stage("ATTEMPT", "started")
     try:
         try:
@@ -749,10 +804,17 @@ def create_sqlite_backup(db_path: str | Path, root: str | Path, app_version: str
                 _emit_backup_stage("LOCK", "finished", started_at=lock_started)
                 recovery_started = time.monotonic()
                 _emit_backup_stage("RECOVERY", "started")
-                recovery = recover_abandoned_workspaces(bdir, src)
-                _emit_backup_stage("RECOVERY", "finished" if not recovery["failed_count"] else "failed",
+                recovery = recover_abandoned_workspaces(bdir, src, **(
+                    {"deadline": absolute_deadline} if absolute_deadline is not None else {}))
+                _emit_backup_stage("RECOVERY", "failed" if recovery["failed_count"] or recovery.get("deadline_exceeded") else "finished",
                                    started_at=recovery_started,
-                                   error_type="recovery_failed" if recovery["failed_count"] else "")
+                                   error_type=("BACKUP_TIMEOUT" if recovery.get("deadline_exceeded")
+                                               else "recovery_failed" if recovery["failed_count"] else ""))
+                if recovery.get("deadline_exceeded"):
+                    _emit_backup_stage("ATTEMPT", "failed", started_at=attempt_started, error_type="BACKUP_TIMEOUT")
+                    return with_diagnostics({"ok": False, "backup_created": False,
+                            "error": "backup_snapshot_timeout", "failure_stage": "RECOVERY",
+                            "storage": {"temporary_recovery": recovery}})
                 if recovery["failed_count"]:
                     _emit_backup_stage("ATTEMPT", "failed", started_at=attempt_started,
                                        error_type="recovery_failed")
@@ -764,25 +826,41 @@ def create_sqlite_backup(db_path: str | Path, root: str | Path, app_version: str
                 preservation = {"preserve_existing_backups": True} if preserve_existing_backups else {}
                 if absolute_deadline is not None:
                     preservation["absolute_deadline"] = absolute_deadline
+                capture_invoked = True
                 result = _create_sqlite_backup_locked(src, root, app_version, backup_type, created_by,
                                                       directory=bdir, max_files=max_files,
                                                       snapshot_timeout=snapshot_timeout, **preservation)
                 result.setdefault("storage", {})["temporary_recovery"] = recovery
-                _emit_backup_stage("ATTEMPT", "finished" if result.get("ok") else "failed",
-                                   started_at=attempt_started,
-                                   error_type=("backup_failed" if not result.get("ok") else ""))
-                return with_diagnostics(result)
+                lock_exit_started = True
+            if absolute_deadline is not None and time.monotonic() >= absolute_deadline:
+                result.update(ok=False, error=result.get("error") or "backup_snapshot_timeout")
+                result.setdefault("failure_stage", "LOCK_RELEASE")
+            _emit_backup_stage("ATTEMPT", "finished" if result.get("ok") else "failed",
+                               started_at=attempt_started,
+                               error_type=("backup_failed" if not result.get("ok") else ""))
+            return with_diagnostics(result)
         except BackupInProgress:
             _emit_backup_stage("LOCK", "skipped", started_at=locals().get("lock_started"))
             _emit_backup_stage("ATTEMPT", "skipped", started_at=attempt_started)
             return with_diagnostics({"ok": True, "backup_created": False, "status": "SKIPPED_ALREADY_RUNNING"})
-        except OSError as exc:
+        except (OSError, sqlite3.Error) as exc:
+            if isinstance(result, dict):
+                # Publication facts are not undone by a failed lock finalizer.
+                previous_stage = result.get("failure_stage")
+                if previous_stage:
+                    result["prior_failure_stage"] = previous_stage
+                result.update(ok=False, error=result.get("error") or str(exc)[:300],
+                              failure_stage="LOCK_RELEASE" if lock_exit_started else "UNKNOWN")
+                _emit_backup_stage("ATTEMPT", "failed", started_at=attempt_started,
+                                   error_type=type(exc).__name__)
+                return with_diagnostics(result)
             _emit_backup_stage("PREPARATION", "failed", started_at=locals().get("lock_started"),
                                error_type=type(exc).__name__)
             _emit_backup_stage("ATTEMPT", "failed", started_at=attempt_started,
                                error_type=type(exc).__name__)
-            return with_diagnostics({"ok": False, "backup_created": False, "error": str(exc)[:300],
-                                     "failure_stage": "PREPARATION"})
+            return with_diagnostics({"ok": False, "backup_created": None if capture_invoked else False, "error": str(exc)[:300],
+                                     "failure_stage": "UNKNOWN" if capture_invoked else "PREPARATION",
+                                     "storage": {"temporary_recovery": recovery} if "recovery" in locals() else {}})
     finally:
         _BACKUP_DIAGNOSTIC_EVENTS.reset(context_token)
 
@@ -800,9 +878,17 @@ def _create_sqlite_backup_locked(db_path: str | Path, root: str | Path, app_vers
     bdir.mkdir(parents=True, exist_ok=True)
     capacity_started = time.monotonic()
     _emit_backup_stage("CAPACITY_PREFLIGHT", "started")
-    storage = (ensure_backup_capacity(src, root, directory=bdir, allow_reclaim=False)
-               if preserve_existing_backups else ensure_backup_capacity(src, root, directory=bdir))
-    _emit_backup_stage("CAPACITY_PREFLIGHT", "finished" if storage.get("ok") else "rejected",
+    deadline_args = {"deadline": absolute_deadline} if absolute_deadline is not None else {}
+    try:
+        storage = (ensure_backup_capacity(src, root, directory=bdir, allow_reclaim=False, **deadline_args)
+                   if preserve_existing_backups else ensure_backup_capacity(src, root, directory=bdir, **deadline_args))
+    except sqlite3.Error as exc:
+        if absolute_deadline is None or time.monotonic() < absolute_deadline:
+            raise
+        return {"ok": False, "backup_created": False, "error": "backup_snapshot_timeout",
+                "failure_stage": "CAPACITY", "storage": getattr(exc, "backup_progress", {})}
+    capacity_expired = absolute_deadline is not None and time.monotonic() >= absolute_deadline
+    _emit_backup_stage("CAPACITY_PREFLIGHT", "failed" if capacity_expired else "finished" if storage.get("ok") else "rejected",
                        started_at=capacity_started,
                        snapshot_bytes=storage.get("snapshot_bytes"),
                        required_bytes=storage.get("required_bytes"),
@@ -810,6 +896,9 @@ def _create_sqlite_backup_locked(db_path: str | Path, root: str | Path, app_vers
                        free_bytes=storage.get("free_after"),
                        reason_code=("READY" if storage.get("ok") else "INSUFFICIENT_SPACE"))
     compact = False
+    if capacity_expired:
+        return {"ok": False, "backup_created": False, "error": "backup_snapshot_timeout",
+                "failure_stage": "CAPACITY", "storage": storage}
     if not storage.get("ok"):
         compact_capacity_started = time.monotonic()
         _emit_backup_stage("COMPACT_CAPACITY_PREFLIGHT", "started")
@@ -844,6 +933,7 @@ def _create_sqlite_backup_locked(db_path: str | Path, root: str | Path, app_vers
     workspace = None
     manifest_published = False
     published = False
+    publication_attempted = False
     result = {}
     stage = "WORKSPACE"
     stage_started_at = None
@@ -960,8 +1050,13 @@ def _create_sqlite_backup_locked(db_path: str | Path, root: str | Path, app_vers
         advance_stage("PUBLICATION")
         os.replace(manifest_temporary, manifest_path)
         manifest_published = True
+        _check_backup_deadline(absolute_deadline)
+        publication_attempted = backup_type == "auto"
         os.replace(temporary, out)
         published = True
+        result = {"ok": False, "backup_created": True, "backup_file": out.name, "path": str(out),
+                  "sha256": digest, "manifest": manifest_path.name, "records_summary": counts,
+                  "storage": storage, "retention": {"ok": False, "status": "NOT_STARTED", "removed": [], "kept": None}}
         if os.name != "nt":
             directory_fd = os.open(bdir, os.O_RDONLY | os.O_DIRECTORY)
             try:
@@ -970,8 +1065,8 @@ def _create_sqlite_backup_locked(db_path: str | Path, root: str | Path, app_vers
                 os.close(directory_fd)
         advance_stage("RETENTION")
         retention = apply_backup_retention(root, directory=bdir,
-                                           max_files=0 if preserve_existing_backups else max_files)
-        result = {"ok": bool(retention.get("ok")), "backup_created": True, "backup_file": out.name, "path": str(out), "sha256": digest, "manifest": manifest_path.name, "records_summary": counts, "retention": retention, "storage": storage}
+                                           max_files=0 if preserve_existing_backups else max_files, **deadline_args)
+        result.update(ok=bool(retention.get("ok")), retention=retention)
         if absolute_deadline is not None and time.monotonic() >= absolute_deadline:
             raise sqlite3.OperationalError("backup_snapshot_timeout")
         if not result["ok"]:
@@ -991,29 +1086,38 @@ def _create_sqlite_backup_locked(db_path: str | Path, root: str | Path, app_vers
         deadline = locals().get("deadline")
         error_label = ("backup_snapshot_timeout" if _backup_error_type(exc, deadline=deadline) == "BACKUP_TIMEOUT"
                        else str(exc)[:300])
-        result = {"ok": False, "backup_created": published, "error": error_label,
-                  "failure_stage": stage, "storage": storage}
-        if published:
-            result.update(backup_file=out.name, path=str(out), manifest=manifest_path.name)
+        result.update(ok=False, backup_created=True if published else None if publication_attempted else False,
+                      error=error_label, failure_stage=stage, storage=storage)
+        if published or publication_attempted:
+            result.update(backup_file=out.name, path=str(out), manifest=manifest_path.name,
+                          sha256=digest, records_summary=counts)
+        if publication_attempted and not published:
+            result["publication_state"] = "UNKNOWN"
         return result
     finally:
         cleanup_started = time.monotonic()
         _emit_backup_stage("CLEANUP", "started")
         cleanup_ok = True
-        if workspace is not None:
+        if workspace is not None and publication_attempted and not published:
+            cleanup_ok = False
+            storage["temporary_cleanup_deferred"] = True
+        elif workspace is not None:
             cleanup = remove_workspace(workspace, bdir, src)
             cleanup_ok = bool(cleanup["removed"])
             storage["temporary_cleanup_ok"] = cleanup_ok
             if not cleanup_ok:
                 result.update(ok=False, error=result.get("error") or "backup_temporary_cleanup_failed")
                 result.setdefault("failure_stage", "CLEANUP")
-        if manifest_published and not published:
+        if manifest_published and not published and not publication_attempted:
             try:
                 manifest_path.unlink(missing_ok=True)
             except OSError:
                 cleanup_ok = False
                 result.update(ok=False, error=result.get("error") or "backup_manifest_cleanup_failed")
                 result.setdefault("failure_stage", "CLEANUP")
+        if absolute_deadline is not None and time.monotonic() >= absolute_deadline:
+            result.update(ok=False, error=result.get("error") or "backup_snapshot_timeout")
+            result.setdefault("failure_stage", "CLEANUP")
         _emit_backup_stage("CLEANUP", "finished" if cleanup_ok else "failed",
                            started_at=cleanup_started,
                            error_type=("cleanup_failed" if not cleanup_ok else ""))
@@ -1154,36 +1258,64 @@ def validate_backup(root: str | Path, backup_name: str = "", *, directory: str |
     return {"ok": all(r["ok"] for r in results) if results else False, "validated": len(results), "results": results}
 
 
-def apply_backup_retention(root: str | Path, *, directory: str | Path | None = None, max_files: int | None = None) -> dict:
+def apply_backup_retention(root: str | Path, *, directory: str | Path | None = None, max_files: int | None = None, deadline: float | None = None) -> dict:
     max_files = int(os.getenv("DATA_BACKUP_MAX_FILES", "30") or 30) if max_files is None else int(max_files)
-    backups = list_backups(root, directory=directory)
     removed = []
-    preserved = [item["name"] for item in backups
-                 if not Path(item["path"]).with_suffix(".json").is_file()]
-    paired = [item for item in backups if item["name"] not in preserved]
-    if len(paired) <= max_files or max_files < 1:
-        return {"ok": True, "removed": removed, "kept": len(backups),
-                "preserved_unmanifested": preserved}
-    # A newer incomplete file must never displace the newest verified copy.
-    verified = next((item for item in paired if item["valid"] and validate_backup(root, item["name"], directory=directory)["ok"]), None)
-    if verified is None:
-        return {"ok": False, "removed": [], "kept": len(backups), "error": "no_verified_backup_to_preserve",
-                "preserved_unmanifested": preserved}
-    ordered = [verified] + [item for item in paired if item["name"] != verified["name"]]
+    preserved = []
     errors = []
-    for item in ordered[max_files:]:
-        try:
-            manifest = Path(item["path"]).with_suffix(".json")
-            if not manifest.is_file():
+    stage = "RETENTION_INVENTORY"
+    deadline_args = {"deadline": deadline} if deadline is not None else {}
+    try:
+        _check_backup_deadline(deadline)
+        backups = list_backups(root, directory=directory, **deadline_args)
+        _check_backup_deadline(deadline)
+        for item in backups:
+            _check_backup_deadline(deadline)
+            if not Path(item["path"]).with_suffix(".json").is_file():
                 preserved.append(item["name"])
-                continue
-            Path(item["path"]).unlink(missing_ok=True)
-            manifest.unlink(missing_ok=True)
-            removed.append(item["name"])
-        except OSError as exc:
-            errors.append({"name": item["name"], "error": str(exc)[:200]})
-    return {"ok": not errors, "removed": removed, "kept": len(list_backups(root, directory=directory)),
-            "errors": errors, "preserved_unmanifested": preserved}
+        paired = [item for item in backups if item["name"] not in preserved]
+        if len(paired) <= max_files or max_files < 1:
+            return {"ok": True, "removed": removed, "kept": len(backups),
+                    "preserved_unmanifested": preserved}
+        stage = "RETENTION_VALIDATION"
+        verified = None
+        for item in paired:
+            _check_backup_deadline(deadline)
+            if item["valid"]:
+                checked = validate_backup(root, item["name"], directory=directory, **deadline_args)
+                _check_backup_deadline(deadline)
+                if checked["ok"]:
+                    verified = item
+                    break
+        if verified is None:
+            return {"ok": False, "removed": [], "kept": len(backups), "error": "no_verified_backup_to_preserve",
+                    "preserved_unmanifested": preserved}
+        ordered = [verified] + [item for item in paired if item["name"] != verified["name"]]
+        stage = "RETENTION_DELETE"
+        for item in ordered[max_files:]:
+            _check_backup_deadline(deadline)
+            try:
+                manifest = Path(item["path"]).with_suffix(".json")
+                if not manifest.is_file():
+                    preserved.append(item["name"])
+                    continue
+                _check_backup_deadline(deadline)
+                Path(item["path"]).unlink(missing_ok=True)
+                manifest.unlink(missing_ok=True)
+                removed.append(item["name"])
+            except OSError as exc:
+                errors.append({"name": item["name"], "error": str(exc)[:200]})
+            _check_backup_deadline(deadline)
+        stage = "RETENTION_INVENTORY"
+        kept = len(list_backups(root, directory=directory, **deadline_args))
+        _check_backup_deadline(deadline)
+        return {"ok": not errors, "removed": removed, "kept": kept,
+                "errors": errors, "preserved_unmanifested": preserved}
+    except sqlite3.Error:
+        if deadline is None or time.monotonic() < deadline:
+            raise
+        return {"ok": False, "removed": removed, "kept": None, "error": "backup_snapshot_timeout",
+                "failure_stage": stage, "errors": errors, "preserved_unmanifested": preserved}
 
 
 def restore_sqlite_backup(db_path: str | Path, root: str | Path, backup_name: str, app_version: str,
