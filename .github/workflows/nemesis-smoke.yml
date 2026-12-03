@@ -123,6 +123,7 @@ jobs:
             --ignore=tests/test_api_football_predictions_app.py
             --ignore=tests/test_startup_caller_lifecycle.py
             --ignore=tests/test_catalog_caller_lifecycle.py
+            --ignore=tests/test_combi_compact_actual_app.py
             --ignore=tests/test_admin_login_recovery.py
             --ignore=tests/test_csrf_response_byte_reuse.py
             --ignore=tests/test_csrf_buffer_ownership_owned.py
@@ -214,6 +215,7 @@ jobs:
             tests/test_api_football_predictions_app.py \
             tests/test_startup_caller_lifecycle.py \
             tests/test_catalog_caller_lifecycle.py \
+            tests/test_combi_compact_actual_app.py \
             tests/test_admin_login_recovery.py \
             tests/test_csrf_response_byte_reuse.py \
             tests/test_csrf_buffer_ownership_owned.py \

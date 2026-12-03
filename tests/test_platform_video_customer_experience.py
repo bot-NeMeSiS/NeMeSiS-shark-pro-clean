@@ -113,7 +113,12 @@ def test_catalogue_visual_and_single_event_choice(browser,webapp,db,width,tmp_pa
     page.add_style_tag(content='body{margin:12px;background:#07121e;color:#edf4fc;font:16px Arial}*{box-sizing:border-box}'+(ROOT/'static/combinadas.css').read_text())
     page.add_script_tag(path=str(ROOT/'static/combinadas.js'))
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+    search=page.locator('.ns-market-search>summary')
+    search.focus();page.keyboard.press('Enter')
     assert page.get_by_role('searchbox').is_visible()
+    quotes_summary=page.locator('.ns-market-quotes>summary').first
+    quotes_summary.focus();page.keyboard.press('Enter')
+    assert page.locator('.ns-market-quotes[open]').count()==1
     options=page.locator('[data-market-choice]')
     options.nth(0).check();options.nth(1).check()
     assert not options.nth(0).is_checked() and options.nth(1).is_checked()
