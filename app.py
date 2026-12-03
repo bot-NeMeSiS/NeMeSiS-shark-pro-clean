@@ -24689,7 +24689,8 @@ def sports_hub_page():
 @app.route("/en-directo")
 def live_page():
     scope=_v991_directo_scope()
-    data,summary=v932_safe_dashboard_data(request.path,'today',request.args.get('date') or today_iso(),compact=True,_directo_minimal=True)
+    data,summary=v931_safe_dashboard_data(request.path,'today',request.args.get('date') or today_iso(),compact=True,_directo_minimal=True)
+    data['v932_authenticated_scope']='client'
     projection=_v991_realtime_projection(summary,lane=scope['lane'],query=scope['query'])
     experience=v931_live_context(summary,lane=scope['lane'],query=scope['query'],fixture_projection=projection)
     sources=g.v991_realtime_projection_sources[id(projection)]
@@ -24710,6 +24711,7 @@ def live_page():
         presented.append(item)
     experience['matches']=v766_enrich_matches_with_highlights(presented) if scope['lane']=='finished' else presented
     experience['fixture_surface']['matches']=experience['matches']
+    data['sports_metrics']=experience['sports_metrics']
     data['live_experience']=experience;data['v934_realtime']=projection
     return render_template('live.html',data=data)
 
