@@ -552,16 +552,32 @@ def delete_sqlite_backup(root: str | Path, name: str, *, directory: str | Path |
         return {"ok": False, "error": "backup_delete_failed"}
 
 
-def _compact_snapshot_capacity(db_path: Path, directory: Path) -> dict:
-    """Read logical allocation; VACUUM INTO changes only a new recovery file."""
+def _compact_snapshot_capacity(db_path: Path, directory: Path, *, deadline=None) -> dict:
+    """Read logical allocation under the original cooperative backup cap."""
+    _check_backup_deadline(deadline)
     try:
         with closing(connect_readonly(db_path)) as conn:
-            pages = int(conn.execute("PRAGMA page_count").fetchone()[0])
-            free_pages = int(conn.execute("PRAGMA freelist_count").fetchone()[0])
-            page_size = int(conn.execute("PRAGMA page_size").fetchone()[0])
+            _check_backup_deadline(deadline)
+            if deadline is not None:
+                remaining_ms = max(1, min(50, int((deadline - time.monotonic()) * 1000)))
+                conn.execute(f"PRAGMA busy_timeout={remaining_ms}").close()
+                conn.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
+
+            def scalar(pragma):
+                _check_backup_deadline(deadline)
+                with closing(conn.execute(pragma)) as cursor:
+                    value = int(cursor.fetchone()[0])
+                _check_backup_deadline(deadline)
+                return value
+
+            pages = scalar("PRAGMA page_count")
+            free_pages = scalar("PRAGMA freelist_count")
+            page_size = scalar("PRAGMA page_size")
+        _check_backup_deadline(deadline)
         compact_bytes = max(1, pages - free_pages) * page_size
         margin = max(64 * 1024 * 1024, compact_bytes // 10)
         available = int(shutil.disk_usage(directory).free)
+        _check_backup_deadline(deadline)
         required = compact_bytes + margin
         reason = ("NO_REUSABLE_PAGES" if free_pages <= 0
                   else "INSUFFICIENT_SPACE" if available < required
@@ -572,8 +588,8 @@ def _compact_snapshot_capacity(db_path: Path, directory: Path) -> dict:
                 "required_bytes": required,
                 "free_bytes": available, "method": "vacuum_into"}
     except (OSError, sqlite3.Error, TypeError, ValueError):
+        _check_backup_deadline(deadline)
         return {"ok": False, "reason_code": "CAPACITY_CHECK_FAILED", "method": "vacuum_into"}
-
 
 def ensure_backup_capacity(
     db_path: str | Path,
@@ -902,7 +918,15 @@ def _create_sqlite_backup_locked(db_path: str | Path, root: str | Path, app_vers
     if not storage.get("ok"):
         compact_capacity_started = time.monotonic()
         _emit_backup_stage("COMPACT_CAPACITY_PREFLIGHT", "started")
-        candidate = _compact_snapshot_capacity(src, bdir)
+        try:
+            candidate = _compact_snapshot_capacity(src, bdir, **deadline_args)
+        except sqlite3.Error:
+            if absolute_deadline is None or time.monotonic() < absolute_deadline:
+                raise
+            _emit_backup_stage("COMPACT_CAPACITY_PREFLIGHT", "failed",
+                               started_at=compact_capacity_started, error_type="BACKUP_TIMEOUT")
+            return {"ok": False, "backup_created": False, "error": "backup_snapshot_timeout",
+                    "failure_stage": "CAPACITY", "storage": storage}
         _emit_backup_stage("COMPACT_CAPACITY_PREFLIGHT", "finished" if candidate.get("ok") else "rejected",
                            started_at=compact_capacity_started,
                            compact_snapshot_bytes=candidate.get("compact_snapshot_bytes"),
