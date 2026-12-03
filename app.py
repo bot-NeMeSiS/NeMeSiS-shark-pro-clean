@@ -5074,12 +5074,26 @@ def apply_security_headers_and_csrf(response):
         response.headers["X-Nemesis-Production"] = "disconnected"
     try:
         if response.mimetype == "text/html" and not response.direct_passthrough:
+            # Preserve strict decoding/token behavior; reuse only a plain UTF-8 bytes body.
+            reuse_html_bytes = (
+                type(response) is Response and type(response.response) is list
+                and len(response.response) == 1 and type(response.response[0]) is bytes
+                and response.mimetype_params.get("charset", "").lower() == "utf-8"
+            )
             body = response.get_data(as_text=True)
+            body_changed = False
             token = generate_csrf_token(session)
             if 'name="csrf_token"' not in body:
                 hidden = f'<input type="hidden" name="csrf_token" value="{token}">'
-                body = re.sub(r'(<form\b(?=[^>]*method=["\']?post["\']?)[^>]*>)', r'\1' + hidden, body, flags=re.IGNORECASE)
-            response.set_data(body)
+                updated_body = re.sub(r'(<form\b(?=[^>]*method=["\']?post["\']?)[^>]*>)', r'\1' + hidden, body, flags=re.IGNORECASE)
+                body_changed = updated_body != body
+                body = updated_body
+                del updated_body
+            if body_changed or not reuse_html_bytes:
+                response.set_data(body)
+            else:
+                # Own the chunk list as set_data did; the bytes remain immutable.
+                response.response = [response.response[0]]
             response.headers["Content-Length"] = str(len(response.get_data()))
     except Exception:
         pass
