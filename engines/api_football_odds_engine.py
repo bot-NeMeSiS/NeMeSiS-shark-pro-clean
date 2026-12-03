@@ -178,7 +178,28 @@ def _fixture_id(row):
     return encoded
 
 
+
+def _candidate_clock_in_window(kickoff_iso, match_date, kickoff_time, match_time,
+                               lower_bound, upper_bound):
+    """SQL admission over the same four inputs/parser as the final clock check.
+
+    Keep original SQLite scalar types: casting/truncating BLOB or oversized text
+    could turn an invalid preferred clock into a valid fallback. Bounds are
+    parameterized UTC values, fixed once by the caller for this query.
+    """
+    lower, upper = _parse_stamp(lower_bound), _parse_stamp(upper_bound)
+    if lower is None or upper is None:
+        raise ValueError("invalid_odds_candidate_bounds")
+    kickoff = _fixture_clock({
+        "kickoff_iso": kickoff_iso, "match_date": match_date,
+        "kickoff_time": kickoff_time, "match_time": match_time,
+    })
+    return int(kickoff is not None and lower < kickoff <= upper)
+
 def _candidates(conn, now, days_ahead):
+    if not isinstance(now, datetime) or now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("invalid_odds_candidate_clock")
+    now = now.astimezone(UTC)
     if not _table_exists(conn, "matches"):
         raise sqlite3.OperationalError("matches table unavailable")
     columns = {row[1] for row in conn.execute("PRAGMA table_info(matches)")}
@@ -216,9 +237,17 @@ def _candidates(conn, now, days_ahead):
         status_clause = (" AND (typeof(status)!='text' OR lower(trim(status)) NOT IN ("
                          + ",".join("?" for _ in terminal) + "))")
         status_params = list(terminal)
-    sql = (f"SELECT {','.join(selected)} FROM matches WHERE {source_clause}{date_clause}{status_clause} "
+    # Elapsed/unknown clocks must not consume the bounded future cohort.
+    # Only four clock columns cross this callback; no provider payload is read.
+    clock_columns = ("kickoff_iso", "match_date", "kickoff_time", "match_time")
+    clock_arguments = ",".join(name if name in columns else "NULL" for name in clock_columns)
+    conn.create_function("ns_odds_candidate_clock", 6, _candidate_clock_in_window, deterministic=True)
+    clock_clause = f" AND ns_odds_candidate_clock({clock_arguments},?,?)=1"
+    clock_params = [now.isoformat(), upper.isoformat()]
+    sql = (f"SELECT {','.join(selected)} FROM matches WHERE {source_clause}{date_clause}{status_clause}{clock_clause} "
            f"ORDER BY {order_expr} LIMIT 3000")
-    rows = [dict(row) for row in conn.execute(sql, [*sorted(SOURCE_ALIASES), *date_params, *status_params])]
+    rows = [dict(row) for row in conn.execute(sql, [
+        *sorted(SOURCE_ALIASES), *date_params, *status_params, *clock_params])]
     found = {}
     for row in rows:
         fid = _fixture_id(row)
