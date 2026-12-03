@@ -95,7 +95,7 @@ def test_real_sports_post_reports_tail_delay_without_changing_result(client, app
         "ok": True, "status": "OK", "fixtures_count": 1, "external_calls": 0})
     monkeypatch.setattr(app_module, "refresh_api_football_statistics_if_due", lambda *a, **k: {
         "ok": True, "status": "SKIPPED_NOT_DUE", "external_calls": 0})
-    monkeypatch.setattr(app_module, "_api_football_deep_enrichment_candidates", lambda **k: [])
+    monkeypatch.setattr(app_module, "_api_football_deep_enrichment_candidates", lambda **k: {} if k.get("with_prediction_roles") else [])
     monkeypatch.setattr(app_module, "run_api_exploitation_if_due", lambda *a, **k: {
         "ok": True, "status": "SKIPPED_NOT_DUE", "external_calls": 0})
     monkeypatch.setattr(app_module, "run_pick_grading", lambda *a, **k: {"ok": True, "picks_checked": 0})

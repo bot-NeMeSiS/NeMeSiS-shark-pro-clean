@@ -1541,7 +1541,7 @@ def _sports_sync_match_datetime(match):
         return None
 
 
-def sports_sync_window_state():
+def sports_sync_window_state(*, minute_profile=False):
     """Read relevant live/near-kickoff rows without sorting the whole matches table."""
     now_madrid = datetime.now(TZ)
     window_start = now_madrid - timedelta(hours=3)
@@ -1621,10 +1621,18 @@ def sports_sync_window_state():
     live_count = 0
     near_kickoff_count = 0
     complete_count = 0
+    live_refresh_priority = False
+    minute_start = False
+    from engines.live_refresh_priority import cached_live_window
+    if minute_profile is True:
+        from engines.live_minute_cadence import native_start_opportunity
     for match in matches:
         if not v935_is_match_complete(match):
             continue
         complete_count += 1
+        live_refresh_priority = live_refresh_priority or cached_live_window(match, now=now_madrid)
+        if minute_profile is True and not minute_start:
+            minute_start = native_start_opportunity(match, now=now_madrid)
         status = str(match.get("status") or match.get("status_short") or "").strip().lower()
         if status in SPORTS_SYNC_LIVE_STATUSES:
             live_count += 1
@@ -1637,6 +1645,8 @@ def sports_sync_window_state():
         "live_cached_matches": live_count,
         "near_kickoff_matches": near_kickoff_count,
         "live_refresh_required": bool(live_count or near_kickoff_count),
+        "live_refresh_priority": live_refresh_priority,
+        **({"minute_start_opportunity": minute_start} if minute_profile is True else {}),
         "checked_at_madrid": now_madrid.isoformat(timespec="seconds"),
         "no_external_calls": True,
     }
@@ -1695,7 +1705,7 @@ def _safe_sports_sync_call(label, callback, *args, **kwargs):
         _log_sports_stage_duration(label, stage_started)
 
 
-def _api_football_deep_enrichment_candidates(limit=1):
+def _api_football_deep_enrichment_candidates(limit=1, with_prediction_roles=False):
     """Choose relevant, proven API-Football fixtures from cache only."""
     try:
         start_date = today_iso(-2)
@@ -1713,7 +1723,7 @@ def _api_football_deep_enrichment_candidates(limit=1):
             (start_date, end_date),
         )
     except Exception:
-        return []
+        return {} if with_prediction_roles else []
     ranked = []
     for item in candidates:
         try:
@@ -1733,10 +1743,23 @@ def _api_football_deep_enrichment_candidates(limit=1):
             fixture_ids.append(fixture_id)
         if len(fixture_ids) >= max(1, int(limit)):
             break
-    return fixture_ids
+    if not with_prediction_roles:
+        return fixture_ids
+    if not fixture_ids:
+        return {}
+    primary=next(item for _tier,_lifecycle,_rank,item in ranked
+                 if str(item.get("external_id") or "").strip()==fixture_ids[0])
+    roles={"primary":{"match_id":str(primary.get("id") or ""),"fixture_id":fixture_ids[0]}}
+    from engines.api_football_prediction_engine import native_match
+    from datetime import datetime,timezone
+    for _tier,_lifecycle,_rank,item in ranked:
+        subject=native_match(item,datetime.now(timezone.utc))
+        if subject:
+            roles["forecast"]={"match_id":subject["match_id"],"fixture_id":subject["fixture_id"]}
+            break
+    return roles
 
-
-def run_sports_sync_cycle(force=False, trigger_type="sports_cron", include_odds=True):
+def run_sports_sync_cycle(force=False, trigger_type="sports_cron", include_odds=True, scheduled_minute=False):
     """Refresh sports cache without Telegram, payments or render-time provider calls."""
     started_at = now_iso()
     window_started = time.monotonic()
@@ -1744,6 +1767,15 @@ def run_sports_sync_cycle(force=False, trigger_type="sports_cron", include_odds=
     _log_sports_stage_duration("window_before", window_started)
     if has_request_context():
         close_request_read_db()
+    # An already-proven local window must not lose LIVE to calendar work.
+    # None means not attempted; even a guarded skip/error counts as our one try.
+    live = None
+    if before.get("live_refresh_priority") is True:
+        live = _safe_sports_sync_call(
+            "api_football_live_tracker", sync_api_football_live_tracker,
+            DB_PATH, force=force, deep_limit=0,
+            **({"scheduled_minute": True} if scheduled_minute else {}),
+        )
     fixtures = _safe_sports_sync_call(
         "api_football_match_window",
         sync_api_football_match_window,
@@ -1771,33 +1803,34 @@ def run_sports_sync_cycle(force=False, trigger_type="sports_cron", include_odds=
     _log_sports_stage_duration("window_after", window_started)
     if has_request_context():
         close_request_read_db()
-    if after_fixtures.get("live_refresh_required"):
-        live = _safe_sports_sync_call(
-            "api_football_live_tracker",
-            sync_api_football_live_tracker,
-            DB_PATH,
-            force=force,
-            deep_limit=0,
-        )
-    else:
-        live = {
-            "ok": True,
-            "status": "SAFE_SKIP_NO_LIVE_WINDOW",
-            "skipped": True,
-            "external_calls": 0,
-            "fixtures_count": 0,
-            "safe_message": "Sin live ni kickoff cercano: no se consumen creditos.",
-        }
+    if live is None:
+        if after_fixtures.get("live_refresh_required"):
+            live = _safe_sports_sync_call(
+                "api_football_live_tracker", sync_api_football_live_tracker,
+                DB_PATH, force=force, deep_limit=0,
+                **({"scheduled_minute": True} if scheduled_minute else {}),
+            )
+        else:
+            live = {
+                "ok": True,
+                "status": "SAFE_SKIP_NO_LIVE_WINDOW",
+                "skipped": True,
+                "external_calls": 0,
+                "fixtures_count": 0,
+                "safe_message": "Sin live ni kickoff cercano: no se consumen creditos.",
+            }
     statistics = _safe_sports_sync_call(
         "api_football_statistics", refresh_api_football_statistics_if_due, DB_PATH,
     )
-    deep_candidates = [] if exhausted() else _api_football_deep_enrichment_candidates(limit=1)
+    deep_roles = {} if exhausted() else _api_football_deep_enrichment_candidates(limit=1, with_prediction_roles=True)
+    deep_candidates = list(dict.fromkeys(value["fixture_id"] for value in deep_roles.values()))
     deep = _safe_sports_sync_call(
         "api_football_deep_enrichment",
         run_api_exploitation_if_due,
         DB_PATH,
         fixture_ids=deep_candidates or None,
         deep_limit=1,
+        selection_roles=deep_roles,
     )
     api_football_odds = (_safe_sports_sync_call(
         "api_football_odds", refresh_api_football_odds_if_due, DB_PATH, limit=2,
@@ -1836,6 +1869,9 @@ def run_sports_sync_cycle(force=False, trigger_type="sports_cron", include_odds=
         for result in (fixtures, fallback, live, statistics, api_football_odds, deep, odds)
     )
     status = "OK" if primary_ok and not errors else "PARTIAL" if primary_ok else "PROVIDER_UNAVAILABLE"
+    if status == "OK" and any(stage.get("status") == "TIME_BUDGET" for stage in (
+            fixtures, fallback, live, statistics, api_football_odds, deep, odds, grading)):
+        status = "PARTIAL"
     finished_at = now_iso()
     result = {
         "ok": primary_ok,
@@ -2691,9 +2727,48 @@ def telegram_cron_delivery_tick(force=False):
     return result
 
 
-def bounded_sports_sync(force=False):
+def _run_live_minute_cycle():
+    """Only the existing bounded window and one protected tracker.
+
+    This does not discover fixtures or claim the rest of Sports is current.
+    Unknown/raw LIVE alone never authorizes a minute provider attempt.
+    """
+    before = sports_sync_window_state(minute_profile=True)
+    if has_request_context():
+        close_request_read_db()
+    deferred = {"ok": True, "status": "NOT_DUE_MINUTE_PROFILE",
+                "skipped": True, "external_calls": 0}
+    live = {"ok": True, "status": "NO_PROVEN_LIVE_WINDOW", "skipped": True,
+            "external_calls": 0, "fixtures_count": 0}
+    if (before.get("live_refresh_priority") is True
+            or before.get("minute_start_opportunity") is True):
+        live = _safe_sports_sync_call(
+            "api_football_live_tracker", sync_api_football_live_tracker,
+            DB_PATH, force=False, deep_limit=0, scheduled_minute=True,
+        )
+        with timed_phase("sports_sync", "realtime_invalidation"):
+            invalidate_v934_realtime_cache("v934:sports:")
+    calls = as_int(live.get("external_calls"), 0)
+    return {
+        "ok": live.get("ok") is True,
+        "status": "PARTIAL" if live.get("status") == "TIME_BUDGET" else
+                  "OK" if live.get("ok") is True else "PROVIDER_UNAVAILABLE",
+        "processed": as_int(live.get("fixtures_count"), 0),
+        "external_calls": calls, "live": live,
+        "fixtures": dict(deferred), "fallback": dict(deferred),
+        "statistics": dict(deferred), "deep_enrichment": dict(deferred),
+        "grading": dict(deferred), "odds": dict(deferred),
+        "window_before": before, "window_after": before,
+        "no_telegram": True, "no_payments": True, "no_fake_data": True,
+        "unattempted_domains": ["calendar", "statistics", "deep_enrichment", "grading", "odds"],
+    }
+
+
+def bounded_sports_sync(force=False, cadence_profile=None):
     from engines.cron_request_budget import CronRequestBudget, exhausted
     request_started = getattr(g, "sports_request_started", None) if has_request_context() else None
+    if cadence_profile is not None:
+        from engines.live_minute_cadence import claim_sports_minute, sanitize_cadence, unavailable
     with CronRequestBudget(started_at=request_started) as budget:
         # Initialization and lock waiting are part of this HTTP request. Do not
         # start another provider window after they consumed the work deadline.
@@ -2705,8 +2780,30 @@ def bounded_sports_sync(force=False):
                 "controlled_deferrals": ["TIME_BUDGET"],
                 "next_action": "wait_for_next_cron_tick",
                 "no_telegram": True, "no_payments": True, "no_fake_data": True,
+                **({"sports_cadence": unavailable("TIME_BUDGET")} if cadence_profile is not None else {}),
             }
-        result = run_sports_sync_cycle(force=force, include_odds=False)
+        cadence = None
+        light = False
+        if cadence_profile is not None:
+            # Closed profile; it cannot force a refresh or revive a cached clock.
+            if cadence_profile != "minute_v1" or force is not False:
+                return {"ok": False, "status": "INVALID_CADENCE_PROFILE", "external_calls": 0,
+                        "sports_cadence": unavailable()}
+            cadence = claim_sports_minute(DB_PATH)
+            admitted = sanitize_cadence(cadence)
+            if admitted is None or admitted["minute_claimed"] is not True:
+                timed_out = cadence.get("state") == "TIME_BUDGET"
+                return {"ok": admitted is not None or timed_out, "skipped": True,
+                        "status": "PARTIAL" if timed_out else
+                                  "CADENCE_ALREADY_CLAIMED" if admitted is not None else "CADENCE_UNAVAILABLE",
+                        "processed": 0, "external_calls": 0, "sports_cadence": cadence,
+                        "controlled_deferrals": ["TIME_BUDGET"] if timed_out else []}
+            light = admitted["full_round_claimed"] is not True
+        result = (_run_live_minute_cycle() if light else
+                  run_sports_sync_cycle(force=force, include_odds=False,
+                                        **({"scheduled_minute": True} if cadence is not None else {})))
+        if cadence is not None:
+            result["sports_cadence"] = cadence
         controlled, technical = [], []
         restricted = {"FREE_PLAN_RESTRICTED", "FREE_PLAN_SEASON_RESTRICTED", "SEASON_UNAVAILABLE",
                       "ENDPOINT_RESTRICTED", "COVERAGE_UNAVAILABLE", "SUBSCRIPTION_RESTRICTED",
@@ -2753,7 +2850,7 @@ def bounded_sports_sync(force=False):
             result["ok"] = not technical
             if budget.deferred and "TIME_BUDGET" not in controlled:
                 result["controlled_deferrals"].append("TIME_BUDGET")
-        if budget.remaining() >= 1:
+        if not light and budget.remaining() >= 1:
             deep = result.get("deep_enrichment") or {}
             history = {}
             if not deep.get("account") or not deep.get("capabilities"):
@@ -2848,6 +2945,9 @@ def _cron_compact_payload(endpoint, result, called_at, finished_at, force=False)
         "called_at": called_at,
         "finished_at": finished_at,
     }
+    if endpoint == "sports_sync" and "sports_cadence" in result:
+        from engines.live_minute_cadence import sanitize_cadence, unavailable
+        compact["sports_cadence"] = sanitize_cadence(result["sports_cadence"]) or unavailable()
     if endpoint in {"telegram_tick", "sports_sync"} and isinstance(result.get("sports_pipeline"), dict):
         raw_pipeline = result["sports_pipeline"]
         raw_quota = raw_pipeline.get("quota") if isinstance(raw_pipeline.get("quota"), dict) else {}
@@ -3643,6 +3743,11 @@ def cleanup_fake_matches(cur):
                         cur.execute("RELEASE nemesis_cleanup")
                 raise
     return len(delete_ids)
+
+
+def _startup_cleanup_with_generation(cur):
+    from engines.startup_cleanup_generation import run_startup_cleanup
+    return run_startup_cleanup(cur, cleanup_fake_matches, normalized_label, FAKE_TEAM_NAMES)
 
 
 def table_columns(conn, table):
@@ -4488,7 +4593,7 @@ def _init_db_on_connection(conn):
         )"""
     )
     _startup_step("startup_schema", run_schema_migrations, conn)
-    _startup_step("startup_cleanup", cleanup_fake_matches, cur)
+    _startup_step("startup_cleanup", _startup_cleanup_with_generation, cur)
     _startup_step("startup_time_normalization", normalize_existing_match_times_to_madrid, conn)
     cur.execute(
         """INSERT OR IGNORE INTO telegram_settings
@@ -4932,8 +5037,11 @@ def v935_begin_route_budget_measurement():
     """Request-local timing only; it performs no I/O and stores no user data."""
     if request.method == "GET":
         g.v935_route_started = time.perf_counter()
-    elif request.method == "POST" and request.endpoint == "api_automation_sports_sync":
-        g.sports_request_started = time.monotonic()
+    elif request.method == "POST":
+        if request.endpoint == "api_automation_sports_sync":
+            g.sports_request_started = time.monotonic()
+        if request.endpoint in {"api_automation_data_backup_run", "api_v818_automation_master_tick"}:
+            g.backup_request_started = time.monotonic()
 
 
 @app.before_request
@@ -5038,12 +5146,26 @@ def apply_security_headers_and_csrf(response):
         response.headers["X-Nemesis-Production"] = "disconnected"
     try:
         if response.mimetype == "text/html" and not response.direct_passthrough:
+            # Preserve strict decoding/token behavior; reuse only a plain UTF-8 bytes body.
+            reuse_html_bytes = (
+                type(response) is Response and type(response.response) is list
+                and len(response.response) == 1 and type(response.response[0]) is bytes
+                and response.mimetype_params.get("charset", "").lower() == "utf-8"
+            )
             body = response.get_data(as_text=True)
+            body_changed = False
             token = generate_csrf_token(session)
             if 'name="csrf_token"' not in body:
                 hidden = f'<input type="hidden" name="csrf_token" value="{token}">'
-                body = re.sub(r'(<form\b(?=[^>]*method=["\']?post["\']?)[^>]*>)', r'\1' + hidden, body, flags=re.IGNORECASE)
-            response.set_data(body)
+                updated_body = re.sub(r'(<form\b(?=[^>]*method=["\']?post["\']?)[^>]*>)', r'\1' + hidden, body, flags=re.IGNORECASE)
+                body_changed = updated_body != body
+                body = updated_body
+                del updated_body
+            if body_changed or not reuse_html_bytes:
+                response.set_data(body)
+            else:
+                # Own the chunk list as set_data did; the bytes remain immutable.
+                response.response = [response.response[0]]
             response.headers["Content-Length"] = str(len(response.get_data()))
     except Exception:
         pass
@@ -21741,6 +21863,9 @@ def _v991_realtime_projection(summary, *, lane=None, query=None):
             # Keep ownership only. Polling does not emit these observations;
             # the retained-view consumer computes its own state after callbacks.
             observation_pairs.append((row,None))
+    from engines.live_recovery_poll import local_recovery_poll_rows
+    recovery_pending=bool(operation and local_recovery_poll_rows(
+        [row for row,frame in observation_pairs],now=evaluated,fixture_snapshot=operation.snapshot))
     rows=[row for row,frame in pairs];frames=[frame for row,frame in pairs]
     measures=_v991_measure_members(summary,rows,frames)
     view=_v991_view_members(summary,rows,frames,scope)
@@ -21765,7 +21890,8 @@ def _v991_realtime_projection(summary, *, lane=None, query=None):
         'provider_status':summary.get('provider_status') or 'waiting_for_sync','cache_status':'operation_projection',
         'cache_state':'request_projection','last_safe_sync':str(summary.get('last_sync') or ''),
         'last_safe_sync_label':format_madrid_sync_label(summary.get('last_sync') or ''),
-        'poll_after_seconds':V934_LIVE_POLL_SECONDS if measures['live'] else V934_IDLE_POLL_SECONDS,
+        'poll_after_seconds':V934_LIVE_POLL_SECONDS if measures['live'] or recovery_pending else V934_IDLE_POLL_SECONDS,
+        'local_recovery_pending':recovery_pending,
         'realtime_match_status':'live_cached' if measures['live'] else 'schedule_cached' if frames else 'waiting_for_real_data',
         'realtime_live_status':'live' if measures['live'] else 'stale' if stale or int(summary.get('stale_live_excluded') or 0) > 0 else 'no_live_events',
         'odds_freshness_status':odds_status,
@@ -24685,6 +24811,10 @@ def match_detail_page(match_id):
     # a pick or performs a provider request while rendering the page.
     recommendation_projection = v565_recommendation_for_match(detail.get("match") or {})
     match_context["market_forecast"] = recommendation_projection.get("market_forecast") or {}
+    user = current_session_user() or {}
+    if user.get("id") and prediction_membership_allows(get_user_membership(user), "PRO"):
+        from engines.api_football_prediction_engine import read_predictions
+        match_context["provider_predictions"] = read_predictions(DB_PATH, match_id=match_id)
     # The match-center builder validates and normalizes recent results. Attach
     # catalogue videos afterwards so that this presentation-only data survives
     # the domain projection without changing its factual result contract.
@@ -26580,7 +26710,15 @@ def admin_data_center_page():
 def api_admin_provider_health():
     if not is_admin_session():
         return admin_json_forbidden()
-    return jsonify(v945_provider_health_snapshot())
+    from engines.prediction_receipt_projection import project_sports_deep_receipt
+    from engines.cron_request_budget import CronRequestBudget
+    snapshot = v945_provider_health_snapshot()
+    # One bounded archived metadata read; no provider/schema/count fallback.
+    with CronRequestBudget(seconds=.5) as budget:
+        detail = (automation_get_bounded("sports_sync_last_detail", None, max_bytes=64 * 1024)
+                  if budget.remaining() >= .25 else None)
+    snapshot["sports_deep_receipt"] = project_sports_deep_receipt(detail)
+    return jsonify(snapshot)
 
 
 @app.route("/api/admin/provider-health/check", methods=["POST"])
@@ -27937,24 +28075,24 @@ def client_pick_readiness(summary, *, active_count=0, locked_count=0, watchlist_
     if active_count:
         count = int(active_count)
         noun = "pronóstico vigente" if count == 1 else "pronósticos vigentes"
-        message = f"Hay {count} {noun} que superó las comprobaciones de partido, selección y cuota." if count == 1 else f"Hay {count} {noun} que superaron las comprobaciones de partido, selección y cuota."
+        message = f"En esta vista hay {count} {noun} que superó las comprobaciones de partido, selección y cuota." if count == 1 else f"En esta vista hay {count} {noun} que superaron las comprobaciones de partido, selección y cuota."
         state = "available"
     elif locked_count:
         message = "Puedes seguir el calendario y los resultados deportivos disponibles."
         state = "membership_locked"
     elif not upcoming:
-        message = "No hay próximos partidos completos y verificados en la agenda actual."
+        message = "En esta consulta no hay próximos partidos completos y verificados."
         state = "waiting_for_matches"
     elif complete_market_matches == 0:
         count = len(upcoming)
         match_label = "partido próximo verificado" if count == 1 else "partidos próximos verificados"
         if fresh_odds_matches:
-            message = f"Hay {count} {match_label} y algunas cuotas recientes, pero falta completar las tres opciones 1X2. SHARK no mostrará porcentajes ni publicará una apuesta con un mercado incompleto."
+            message = f"En los {count} {match_label} de esta consulta hay algunas cuotas recientes, pero falta completar las tres opciones 1X2. Sin las tres cuotas no se calculan los porcentajes implícitos del mercado ni se publica una selección SHARK."
         else:
-            message = f"Hay {count} {match_label}, pero no hay cuotas actuales verificables en un mercado 1X2 completo. SHARK no publicará una apuesta sin esa evidencia."
+            message = f"En los {count} {match_label} de esta consulta no se han encontrado cuotas actuales verificables en un mercado 1X2 completo. No se publicará una selección sin esa evidencia."
         state = "waiting_for_odds"
     else:
-        message = "Hay partidos y cuotas recientes, pero ninguna selección ha superado todavía la revisión de SHARK."
+        message = "En esta consulta hay partidos y cuotas recientes, pero no hay una selección SHARK aprobada disponible en esta vista."
         state = "waiting_for_review"
     return {
         "state": state,
@@ -28001,6 +28139,11 @@ def picks_page():
         active_count=len(data["v925_picks"].get("picks") or []),
         locked_count=data["locked_pick_count"],
     )
+    if user.get("id") and prediction_membership_allows(get_user_membership(user), "PRO"):
+        from engines.api_football_prediction_engine import read_predictions
+        provider_predictions = read_predictions(DB_PATH)
+        if provider_predictions:
+            data["provider_predictions"] = provider_predictions
     return render_template("picks.html", data=data)
 
 
@@ -30691,7 +30834,8 @@ def _v991_legacy_get_v934_realtime_context(summary=None, force=False) -> dict:
 
     def _builder():
         source = summary if isinstance(summary, dict) else get_public_home_sports_summary()
-        snapshot = build_v934_realtime_snapshot(source)
+        operation = _v991_operation_for(source)
+        snapshot = build_v934_realtime_snapshot(source, fixture_snapshot=operation.snapshot if operation else None)
         sports_metrics = _v991_legacy_sports_metrics_contract(
             source, _live_emission=snapshot["live"],
         )
@@ -30925,6 +31069,7 @@ def api_v934_realtime_sports():
         "last_safe_sync_label": snapshot.get("last_safe_sync_label"),
         "safe_message": snapshot.get("safe_message"),
         "poll_after_seconds": snapshot.get("poll_after_seconds"),
+        "local_recovery_pending": snapshot.get("local_recovery_pending") is True,
         "counts": snapshot.get("counts"),
         "realtime_match_status": snapshot.get("realtime_match_status"),
         "realtime_live_status": snapshot.get("realtime_live_status"),
@@ -33722,11 +33867,18 @@ def api_automation_daily_run():
 def api_automation_sports_sync():
     if not automation_header_secret_status().get("ok"):
         return automation_header_json_forbidden()
+    body = request.get_json(silent=True)
+    profile = body.get("cadence_profile") if isinstance(body, dict) else None
+    force = cron_force_requested()
+    if profile is not None and (profile != "minute_v1" or force):
+        return jsonify({"ok": False, "status": "INVALID_CADENCE_PROFILE", "external_calls": 0}), 400
+    runner = (lambda force=False: bounded_sports_sync(force=force, cadence_profile=profile)
+              ) if profile is not None else bounded_sports_sync
     return automation_cron_result(
         "sports_sync",
         ("last_cron_sports_call", "cron_sports_sync_last_call"),
-        bounded_sports_sync,
-        force=cron_force_requested(),
+        runner,
+        force=force,
     )
 
 
@@ -37235,10 +37387,27 @@ def api_admin_data_vault_export():
     return jsonify({"version": APP_VERSION, **result})
 
 
+def _automatic_backup_succeeded(result):
+    """Only explicit producer booleans can authorize a daily success record."""
+    return isinstance(result, dict) and result.get("ok") is True and result.get("backup_created") is True
+
+
+def _automatic_backup_deadline():
+    # Keep one original cooperative 15s cap across initialization and all phases.
+    now = time.monotonic()
+    if not has_request_context():
+        return now + 15.0
+    started = getattr(g, "backup_request_started", None)
+    if type(started) not in (int, float) or not math.isfinite(started) or started > now:
+        return now  # Unknown request origin cannot authorize another full window.
+    return started + 15.0
+
+
 @app.route("/api/automation/data-backup/run", methods=["POST"])
 def api_automation_data_backup_run():
     if not automation_header_secret_status().get("ok"):
         return automation_header_json_forbidden()
+    absolute_deadline = _automatic_backup_deadline()
     now_value = now_iso()
     madrid_day = today_iso()
     last_success = automation_get("last_successful_data_backup_call", {}) or {}
@@ -37267,10 +37436,12 @@ def api_automation_data_backup_run():
         if not claimed:
             result = {"ok": True, "backup_created": False, "status": "SKIPPED_ALREADY_RUNNING", "message": "Otro intento de backup posee el claim temporal."}
         else:
-            result = create_sqlite_backup(DB_PATH, project_root_path(), APP_VERSION, backup_type="auto", created_by="render_cron")
-            if result.get("ok") is not False and result.get("backup_created") is True:
+            result = create_sqlite_backup(DB_PATH, project_root_path(), APP_VERSION, backup_type="auto", created_by="render_cron", absolute_deadline=absolute_deadline)
+            if _automatic_backup_succeeded(result):
                 automation_safe_set("last_successful_data_backup_call", {"time": now_value, "result": result})
-            else:
+            elif result.get("backup_created") is False:
+                # Published or uncertain outcomes keep the existing claim/TTL;
+                # only a proven non-publication is safe to retry naturally.
                 # Release only this completed failed attempt so the next natural
                 # Master Cron tick may retry after storage pressure changes.
                 release_conn = sqlite3.connect(DB_PATH, timeout=2)
@@ -38551,9 +38722,10 @@ def v818_daily_close_previous_day():
 
 
 def v818_backup_maintenance():
+    absolute_deadline = _automatic_backup_deadline()
     cleanup = v818_callback_result("data_memory_cleanup", cleanup_old_memory, DB_PATH)
     if env_bool("DATA_BACKUP_ENABLED", False):
-        backup = v818_callback_result("data_vault_backup", create_sqlite_backup, DB_PATH, project_root_path(), APP_VERSION, backup_type="auto", created_by="v818_master_tick")
+        backup = v818_callback_result("data_vault_backup", create_sqlite_backup, DB_PATH, project_root_path(), APP_VERSION, backup_type="auto", created_by="v818_master_tick", absolute_deadline=absolute_deadline)
     else:
         backup = {"ok": True, "backup_created": False, "status": "DISABLED", "message": "DATA_BACKUP_ENABLED no está activo."}
     return {"ok": cleanup.get("ok", True) and backup.get("ok", True), "cleanup": cleanup, "backup": backup}

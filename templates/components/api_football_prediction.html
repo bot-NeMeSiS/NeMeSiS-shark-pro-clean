@@ -1,0 +1,16 @@
+{% for forecast in provider_predictions or [] %}
+<section class="v933-panel" data-api-football-prediction aria-label="Predicción de API-Football">
+  <h2>Predicción de API-Football</h2>
+  <h3><a href="/match/{{ forecast.match_id|urlencode }}">{{ forecast.home }} vs {{ forecast.away }}</a></h3>
+  <p>Recibida (Madrid): <time datetime="{{ forecast.received_at }}">{{ forecast.received_at|madrid_datetime_label }}</time>. Hora de generación no facilitada.</p>
+  {% if forecast.market == 'DOUBLE_CHANCE' %}<p>Doble oportunidad: {{ forecast.selection }}. Incluye empate; no es una victoria 1X2.</p>
+  {% elif forecast.market == '1X2' %}<p>Ganador estimado por el proveedor: {{ forecast.home if forecast.selection == '1' else forecast.away }}.</p>{% endif %}
+  <dl class="ns-match-odds" aria-label="Porcentajes originales de API-Football">
+  {% for side, label in [('home','1 · Local'),('draw','X · Empate'),('away','2 · Visitante')] %}
+    <div><dt>{{ label }}</dt><dd>{{ forecast.percent.get(side) if forecast.percent.get(side) is not none else 'No disponible' }}</dd></div>
+  {% endfor %}
+  </dl>
+  {% if forecast.advice %}<details data-provider-original-advice><summary>Consejo original de API-Football (sin traducir)</summary><p>{{ forecast.advice }}</p></details>{% endif %}
+  <p>Análisis estadístico del proveedor; no es una probabilidad calibrada de SHARK ni un pronóstico editorial aprobado. No incluye cuota, unidades ni garantía. Sólo +18.</p>
+</section>
+{% endfor %}

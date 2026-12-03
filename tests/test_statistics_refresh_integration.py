@@ -153,7 +153,7 @@ def isolate_other_sports_stages(app_module, monkeypatch):
     monkeypatch.setattr(app_module, "sync_api_football_live_tracker", lambda *_a, **_k: {
         "ok": True, "status": "cache", "fixtures_count": 0, "external_calls": 0,
     })
-    monkeypatch.setattr(app_module, "_api_football_deep_enrichment_candidates", lambda limit=1: ["99001"])
+    monkeypatch.setattr(app_module, "_api_football_deep_enrichment_candidates", lambda limit=1, with_prediction_roles=False: {"primary": {"match_id": "af-99001", "fixture_id": "99001"}} if with_prediction_roles else ["99001"])
 
     def deep_not_due(*_args, **_kwargs):
         deep_calls.append(True)

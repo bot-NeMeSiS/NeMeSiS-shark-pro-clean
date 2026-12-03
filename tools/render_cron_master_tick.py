@@ -8,7 +8,7 @@ The runner owns all production recurrence and keeps no local state:
 3. Data Vault backup only inside 04:30-06:30 Europe/Madrid each day.
 
 The web service owns backup dedupe and persistent storage. The runner uses only
-PUBLIC_BASE_URL and AUTOMATION_SECRET, emits one sanitized JSON
+PUBLIC_BASE_URL, AUTOMATION_SECRET and the default-OFF cadence flag, emits one sanitized JSON
 record, and never puts the secret in a URL or response payload.
 """
 from __future__ import annotations
@@ -607,11 +607,13 @@ def telegram_tick(base_url: str, secret: str) -> dict:
         return request_error_result("telegram", started, "TIMEOUT" if is_timeout else type(exc).__name__)
 
 
-def provider_tick(base_url: str, secret: str, prefix: str, endpoint: str) -> dict:
+def provider_tick(base_url: str, secret: str, prefix: str, endpoint: str, *, cadence_profile=None) -> dict:
     """One POST only; provider deferrals are distinct from technical failure."""
     started = time.perf_counter()
     request = urllib.request.Request(
-        f"{base_url}{endpoint}", data=b"{}", method="POST",
+        f"{base_url}{endpoint}",
+        data=(json.dumps({"cadence_profile": cadence_profile}).encode("utf-8")
+              if cadence_profile is not None else b"{}"), method="POST",
         headers={"X-Automation-Secret": secret, "X-NeMeSiS-Cron-Runner": "render-cron",
                  "Accept": "application/json", "Content-Type": "application/json"},
     )
@@ -764,6 +766,10 @@ def provider_tick(base_url: str, secret: str, prefix: str, endpoint: str) -> dic
                 value = payload.get(field)
                 result[field] = safe_count(value) if value is not None else None
         if prefix == "sports":
+            from engines.live_minute_cadence import sanitize_cadence
+            cadence = sanitize_cadence(payload.get("sports_cadence"))
+            if cadence is not None:
+                result["sports_cadence"] = cadence
             # Fixed operational codes only: never emit provider URLs or messages.
             stages = {"fixtures", "fallback", "live", "deep_enrichment", "grading"}
             reasons = {"ERROR", "TIME_BUDGET", "REQUEST_BUDGET", "DAILY_BUDGET",
@@ -796,7 +802,15 @@ def provider_tick(base_url: str, secret: str, prefix: str, endpoint: str) -> dic
         return request_error_result(prefix, started, type(exc).__name__)
 
 
+def live_minute_ticks_enabled() -> bool:
+    # Default OFF; no schedule or environment is changed by this code.
+    return os.environ.get("LIVE_MINUTE_TICKS_ENABLED") == "1"
+
+
 def sports_tick(base_url: str, secret: str) -> dict:
+    if live_minute_ticks_enabled():
+        return provider_tick(base_url, secret, "sports", SPORTS_ENDPOINT,
+                             cadence_profile="minute_v1")
     return provider_tick(base_url, secret, "sports", SPORTS_ENDPOINT)
 
 
@@ -1038,12 +1052,12 @@ def backup_tick(base_url: str, secret: str) -> dict:
             compact = storage.get("compact_candidate") if isinstance(storage.get("compact_candidate"), dict) else {}
             stage = safe_label(payload.get("failure_stage"), secret, "")
             allowed_stages = {"PREPARATION", "RECOVERY", "CAPACITY", "SNAPSHOT", "INTEGRITY",
-                              "METADATA", "HASH", "MANIFEST", "PUBLICATION", "RETENTION", "CLEANUP"}
+                              "METADATA", "HASH", "MANIFEST", "PUBLICATION", "RETENTION", "CLEANUP", "LOCK_RELEASE"}
             result_payload = {
                 "backup_http": http_status,
                 "backup_status": receipt_status,
                 "backup_result": result,
-                "backup_created": created is True,
+                "backup_created": created if type(created) is bool else None,
                 "backup_error_code": backup_error_code(payload.get("error"), secret),
                 "backup_failure_stage": stage if stage in allowed_stages else "",
                 "backup_temporary_recovered_count": safe_count(recovery.get("recovered_count")),
@@ -1388,6 +1402,29 @@ def config_failure(error: str, utc_now: str, madrid_now: str) -> dict:
     }
 
 
+def minute_only_result(sports, readiness, utc_now, madrid_now, started):
+    """No receipt/uncertain POST cannot authorize another side-effecting lane."""
+    from engines.live_minute_cadence import sanitize_cadence
+    cadence = sanitize_cadence(sports.get("sports_cadence"))
+    unknown = cadence is None
+    deferred = "CADENCE_RECEIPT_UNKNOWN" if unknown else "NOT_DUE_MINUTE_PROFILE"
+    payload = {"runner":RUNNER_NAME, "cadence_profile":"MINUTE_V1",
+               "global_execution_verified":False, "web_readiness":readiness,
+               "sports":sports, "sports_status":sports.get("sports_status"),
+               "timestamp_madrid":madrid_now, "timestamp_utc":utc_now,
+               "overall":"FAIL" if sports.get("sports_status") == "FAIL" or
+                         unknown and sports.get("sports_status") != "PARTIAL" else "PARTIAL",
+               "duration_ms":max(0,round((time.perf_counter()-started)*1000))}
+    for output, prefix in (("odds","odds"), ("telegram","telegram"),
+                           ("highlights","highlights"), ("continuous_evolution","continuous"),
+                           ("backup","backup"), ("postmatch","postmatch")):
+        payload[output] = {prefix+"_http":None, prefix+"_status":"NOT_EXECUTED",
+                           prefix+"_result":deferred, prefix+"_duration_ms":0}
+        payload[output+"_status"] = "NOT_EXECUTED"
+    print_event(payload)
+    return exit_code_for_overall(payload["overall"])
+
+
 def main() -> int:
     started = time.perf_counter()
     utc_now, madrid_now = now_labels()
@@ -1420,6 +1457,11 @@ def main() -> int:
         return 2
 
     sports = readiness_guarded_tick(sports_tick, "sports", base_url, automation_secret)
+    if live_minute_ticks_enabled():
+        from engines.live_minute_cadence import sanitize_cadence
+        cadence = sanitize_cadence(sports.get("sports_cadence"))
+        if sports.get("sports_http") != 200 or cadence is None or cadence["full_round_claimed"] is not True:
+            return minute_only_result(sports, readiness, utc_now, madrid_now, started)
     odds = readiness_guarded_tick(odds_tick, "odds", base_url, automation_secret)
     telegram = readiness_guarded_tick(telegram_tick, "telegram", base_url, automation_secret)
     highlights = readiness_guarded_tick(highlights_tick, "highlights", base_url, automation_secret)

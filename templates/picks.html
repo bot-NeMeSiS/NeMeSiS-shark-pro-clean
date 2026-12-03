@@ -19,6 +19,7 @@
   {{ page_header('Pronósticos SHARK', 'Selecciones reales con mercado, cuota y riesgo visibles.', 'target', [{'label':'Historial','href':'/historico','icon':'history'},{'label':'Consultar SHARK','href':'/shark','primary':true,'icon':'shark'}]) }}
 
   {% include 'components/picks_workspace_nav.html' %}
+  {% with provider_predictions = data.get('provider_predictions') %}{% include 'components/api_football_prediction.html' %}{% endwith %}
 
   {% if picks %}<section class="v933-kpi-grid">
     {{ kpi_card('Pronósticos completos', sports_metrics.get('picks_ready', 0), 'Partido, mercado, selección y cuota', 'cyan', 'target', '/picks') }}
@@ -68,16 +69,17 @@
     {% if readiness.get('state') == 'membership_locked' %}
       {{ empty_state('Acceso a pronósticos restringido', readiness.get('message'), 'Ver calendario', '/calendario', 'matches') }}
     {% else %}
-    {{ empty_state('No hay pronósticos SHARK aprobados', readiness.get('message') or 'SHARK solo publicará una selección con partido, mercado, cuota y riesgo reales verificados.', 'Ver lectura del mercado', '/oportunidades', 'odds') }}
+    {{ empty_state('No hay pronósticos SHARK disponibles en esta vista', readiness.get('message') or 'Esta vista solo muestra selecciones con partido, mercado, cuota y riesgo reales verificados.', 'Ver lectura del mercado', '/oportunidades', 'odds') }}
     {% endif %}
   </section>
   <section class="v933-panel v933-pick-readiness" data-pick-readiness="{{ readiness.get('state') or 'waiting_for_real_data' }}" aria-label="{{ ui('Estado de pronósticos y partidos en observación') }}">
-    {{ section_header('Partidos reales en observación', 'Contexto de calendario; estos partidos no son apuestas ni pronósticos aprobados.') }}
+    {{ section_header('Partidos de esta consulta en observación', 'Contexto de calendario; estos partidos no son apuestas ni pronósticos aprobados.') }}
     <div class="v933-kpi-grid">
-      {{ kpi_card('Pronósticos vigentes', readiness.get('active_count', 0), 'Que superan las validaciones', 'cyan', 'target') }}
-      {{ kpi_card('Próximos partidos verificados', readiness.get('upcoming_count', 0), 'Desde la agenda local validada', 'blue', 'matches') }}
-      {{ kpi_card('Con cuota reciente verificada', readiness.get('fresh_odds_match_count', 0), 'Fuente y hora comprobables', 'warning', 'odds') }}
+      {{ kpi_card('Pronósticos disponibles', readiness.get('active_count', 0), 'En esta vista y con validaciones completas', 'cyan', 'target') }}
+      {{ kpi_card('Próximos partidos verificados', readiness.get('upcoming_count', 0), 'En esta consulta', 'blue', 'matches') }}
+      {{ kpi_card('Con registro de cuota reciente', readiness.get('fresh_odds_match_count', 0), 'El mercado se valida aparte', 'warning', 'odds') }}
     </div>
+    <p class="v933-safe-copy" data-picks-read-scope>Los recuentos corresponden al conjunto consultado, aunque solo se muestren algunas tarjetas; no abarcan toda la agenda ni todas las casas.</p>
     {% if data.get('pick_watchlist') %}
     <div class="v933-truth-list v933-pick-watchlist" aria-label="Partidos próximos en observación">
       {% for candidate in data.get('pick_watchlist') %}

@@ -21,7 +21,11 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from engines import api_usage_guard_engine as usage_guard
-from engines.v935_launch_trust_engine import api_football_odds_fresh_seconds
+from engines.v935_launch_trust_engine import (
+    api_football_odds_fresh_seconds,
+    _FINISHED_STATUS_KEYS, _POSTPONED_STATUS_KEYS, _SUSPENDED_STATUS_KEYS,
+    _CANCELLED_STATUS_KEYS, _ABANDONED_STATUS_KEYS,
+)
 from engines.api_football_allocation_receipt import claim_allocation_receipt, sanitize_allocation_receipt
 from engines.api_football_live_tracker_engine import (
     _api_get,
@@ -43,6 +47,12 @@ GLOBAL_FAILURES = frozenset({
 })
 FIXTURE_ID = re.compile(r"[0-9]{1,24}\Z")
 MATCH_WINNER_MARKETS = frozenset({"match winner", "fulltime result", "full time result", "1x2"})
+# Use the same explicit terminal families as Sports Truth before the SQL bound.
+# This changes candidate admission only; it never rewrites a stored lifecycle.
+_TERMINAL_STATUS_KEYS = frozenset().union(
+    _FINISHED_STATUS_KEYS, _POSTPONED_STATUS_KEYS, _SUSPENDED_STATUS_KEYS,
+    _CANCELLED_STATUS_KEYS, _ABANDONED_STATUS_KEYS,
+)
 
 
 def _now():
@@ -168,7 +178,28 @@ def _fixture_id(row):
     return encoded
 
 
+
+def _candidate_clock_in_window(kickoff_iso, match_date, kickoff_time, match_time,
+                               lower_bound, upper_bound):
+    """SQL admission over the same four inputs/parser as the final clock check.
+
+    Keep original SQLite scalar types: casting/truncating BLOB or oversized text
+    could turn an invalid preferred clock into a valid fallback. Bounds are
+    parameterized UTC values, fixed once by the caller for this query.
+    """
+    lower, upper = _parse_stamp(lower_bound), _parse_stamp(upper_bound)
+    if lower is None or upper is None:
+        raise ValueError("invalid_odds_candidate_bounds")
+    kickoff = _fixture_clock({
+        "kickoff_iso": kickoff_iso, "match_date": match_date,
+        "kickoff_time": kickoff_time, "match_time": match_time,
+    })
+    return int(kickoff is not None and lower < kickoff <= upper)
+
 def _candidates(conn, now, days_ahead):
+    if not isinstance(now, datetime) or now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("invalid_odds_candidate_clock")
+    now = now.astimezone(UTC)
     if not _table_exists(conn, "matches"):
         raise sqlite3.OperationalError("matches table unavailable")
     columns = {row[1] for row in conn.execute("PRAGMA table_info(matches)")}
@@ -199,17 +230,24 @@ def _candidates(conn, now, days_ahead):
     # Exclude only explicit text lifecycle labels already rejected below.
     # Otherwise yesterday's finished rows can consume the whole bounded result.
     # Unknown/non-text/Unicode variants still go through canonical Python checks.
-    terminal = ("ft", "aet", "pen", "finished", "finalizado", "postponed",
-                "suspended", "cancelled", "canceled", "abandoned")
+    terminal = tuple(sorted(_TERMINAL_STATUS_KEYS))
     status_clause = ""
     status_params = []
     if "status" in columns:
         status_clause = (" AND (typeof(status)!='text' OR lower(trim(status)) NOT IN ("
                          + ",".join("?" for _ in terminal) + "))")
         status_params = list(terminal)
-    sql = (f"SELECT {','.join(selected)} FROM matches WHERE {source_clause}{date_clause}{status_clause} "
+    # Elapsed/unknown clocks must not consume the bounded future cohort.
+    # Only four clock columns cross this callback; no provider payload is read.
+    clock_columns = ("kickoff_iso", "match_date", "kickoff_time", "match_time")
+    clock_arguments = ",".join(name if name in columns else "NULL" for name in clock_columns)
+    conn.create_function("ns_odds_candidate_clock", 6, _candidate_clock_in_window, deterministic=True)
+    clock_clause = f" AND ns_odds_candidate_clock({clock_arguments},?,?)=1"
+    clock_params = [now.isoformat(), upper.isoformat()]
+    sql = (f"SELECT {','.join(selected)} FROM matches WHERE {source_clause}{date_clause}{status_clause}{clock_clause} "
            f"ORDER BY {order_expr} LIMIT 3000")
-    rows = [dict(row) for row in conn.execute(sql, [*sorted(SOURCE_ALIASES), *date_params, *status_params])]
+    rows = [dict(row) for row in conn.execute(sql, [
+        *sorted(SOURCE_ALIASES), *date_params, *status_params, *clock_params])]
     found = {}
     for row in rows:
         fid = _fixture_id(row)
@@ -217,7 +255,7 @@ def _candidates(conn, now, days_ahead):
         if not fid or not kickoff or kickoff <= now or kickoff > upper:
             continue
         status = _normalized(row.get("status"))
-        if status in {"ft", "aet", "pen", "finished", "finalizado", "postponed", "suspended", "cancelled", "canceled", "abandoned"}:
+        if status in _TERMINAL_STATUS_KEYS:
             continue
         item = {**row, "fixture_id": fid, "kickoff_at": kickoff}
         current = found.get(fid)
@@ -373,6 +411,34 @@ def _pacing_admission(now, budget, used):
     return available, released, next_due
 
 
+def _select_due_fairly(due, count, feature_used, now):
+    """Share admitted slots between revisits and discovery, without new state.
+
+    A stream of unattempted fixtures must not hide a due previous attempt.
+    Revisits retain their existing urgency/oldest-claim ordering; discovery
+    still starts with the nearest fixture. The existing UTC reservation count makes
+    a one-slot allowance alternate across committed claims/processes too.
+    """
+    groups = ([], [])
+    for item in due:
+        previous = _parse_stamp(item.get("last_attempt_at"))
+        groups[0 if previous is not None and previous <= now else 1].append(item)
+    groups[0].sort(key=lambda item: (item["kickoff_at"] > now + timedelta(hours=24),
+                                     item["last_attempt_at"], item["kickoff_at"], item["fixture_id"]))
+    groups[1].sort(key=lambda item: (item["kickoff_at"], item["fixture_id"]))
+    positions = [0, 0]
+    selected = []
+    for slot in range(count):
+        group = (feature_used + slot) % 2
+        if positions[group] == len(groups[group]):
+            group = 1 - group
+        if positions[group] == len(groups[group]):
+            break
+        selected.append(groups[group][positions[group]])
+        positions[group] += 1
+    return selected
+
+
 def _claim(conn, candidates, cfg, env, now, *, allocation_evidence=None):
     if isinstance(allocation_evidence, dict):
         allocation_evidence.clear()
@@ -400,8 +466,6 @@ def _claim(conn, candidates, cfg, env, now, *, allocation_evidence=None):
         if next_due and next_due > now:
             continue
         due.append({**item, "last_attempt_at": state.get("last_attempt_at") or ""})
-    due.sort(key=lambda item: (item["kickoff_at"] > now + timedelta(hours=24),
-                               item["last_attempt_at"], item["kickoff_at"], item["fixture_id"]))
     if not due:
         conn.rollback()
         return [], None, None, 0, 0, ""
@@ -444,7 +508,7 @@ def _claim(conn, candidates, cfg, env, now, *, allocation_evidence=None):
                           "next_due_at": _stamp(paced_due) if paced_due else "",
                           "provider_quota_consulted": False}, len(due), 0, ""
 
-    selected = due[:count]
+    selected = _select_due_fairly(due, count, feature_used, now)
     lease_until = _stamp(now + timedelta(seconds=90))
     for item in selected:
         item["lease_token"] = uuid.uuid4().hex
