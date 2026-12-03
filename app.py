@@ -12117,6 +12117,53 @@ def _same_canonical_competition(expected, candidate):
     return True
 
 
+@contextmanager
+def _recent_team_form_candidates(team_name):
+    """Sort stable row keys, then read candidate payloads one at a time."""
+    conn = request_read_db()
+    owns_connection = conn is None
+    if owns_connection:
+        conn = db()
+    schema_cursor = cursor = payload_cursor = None
+    try:
+        schema_cursor = conn.cursor()
+        columns = schema_cursor.execute("PRAGMA table_info(matches)").fetchall()
+        primary = sorted((column for column in columns if column[5]), key=lambda column: column[5])
+        if primary and all(column[3] for column in primary):
+            keys = [str(column[1]) for column in primary]
+        else:
+            names = {str(column[1]).casefold() for column in columns}
+            alias = next((name for name in ("_rowid_", "rowid", "oid") if name not in names), None)
+            if alias is None:
+                raise sqlite3.DatabaseError("Recent form requires an unambiguous row key")
+            keys = [alias]
+        quoted = ['"' + name.replace('"', '""') + '"' for name in keys]
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT " + ",".join(quoted) + " FROM matches "
+            "WHERE lower(home_team)=lower(?) OR lower(away_team)=lower(?) "
+            "ORDER BY match_date DESC, kickoff_time DESC",
+            (team_name, team_name),
+        )
+        payload_cursor = conn.cursor()
+        lookup = "SELECT * FROM matches WHERE " + " AND ".join(name + " IS ?" for name in quoted)
+        def candidates():
+            for key in cursor:
+                payload_cursor.execute(lookup, tuple(key))
+                row = payload_cursor.fetchone()
+                if row is not None:
+                    yield dict(row)
+        yield candidates()
+    finally:
+        try:
+            for reader in (payload_cursor, cursor, schema_cursor):
+                if reader is not None:
+                    reader.close()
+        finally:
+            if owns_connection:
+                conn.close()
+
+
 def recent_team_form(
     team_name,
     limit=5,
@@ -12155,74 +12202,68 @@ def recent_team_form(
     context_kickoff = _context_match_datetime(before_kickoff)
     if before_kickoff and context_kickoff is None:
         return base
-    fetch_limit = max(requested_limit * 12, 60)
-    candidates = rows(
-        """SELECT * FROM matches
-           WHERE lower(home_team)=lower(?) OR lower(away_team)=lower(?)
-           ORDER BY match_date DESC, kickoff_time DESC LIMIT ?""",
-        (team_name, team_name, fetch_limit),
-    )
     recent = []
     sources = []
-    for raw in candidates:
-        if len(recent) >= requested_limit:
-            break
-        identifiers = {
-            str(raw.get("id") or "").strip(),
-            str(raw.get("external_id") or "").strip(),
-        }
-        if excluded and excluded in identifiers:
-            continue
-        if not _is_prior_context_match(raw, context_kickoff):
-            continue
-        if is_fake_match(raw) or not canonical_match_status(raw).get("is_finished"):
-            continue
-        home_team = str(raw.get("home_team") or "").strip()
-        away_team = str(raw.get("away_team") or "").strip()
-        team_key = team_name.casefold()
-        if team_key not in {home_team.casefold(), away_team.casefold()}:
-            continue
-        candidate_season = str(raw.get("season") or "").strip()
-        if expected_season and candidate_season.casefold() != expected_season.casefold():
-            continue
-        candidate_competition = canonical_competition_surface_contract(raw)
-        if expected_competition and not _same_canonical_competition(
-            expected_competition,
-            candidate_competition,
-        ):
-            continue
-        score_pair = _confirmed_score_pair(raw)
-        if score_pair is None:
-            continue
-        home_score, away_score = score_pair
-        is_home = home_team.casefold() == team_key
-        team_goals = home_score if is_home else away_score
-        rival_goals = away_score if is_home else home_score
-        result = "W" if team_goals > rival_goals else "L" if team_goals < rival_goals else "D"
-        source = str(raw.get("source") or "canonical_match_cache").strip()
-        if source and source not in sources:
-            sources.append(source)
-        recent.append(
-            {
-                "match_id": raw.get("id"),
-                "external_id": raw.get("external_id"),
-                "home_team": home_team,
-                "away_team": away_team,
-                "home_score": home_score,
-                "away_score": away_score,
-                "score": f"{home_score}-{away_score}",
-                "form_result": result,
-                "match_date": raw.get("match_date"),
-                "kickoff_time": raw.get("kickoff_time"),
-                "kickoff_iso": raw.get("kickoff_iso"),
-                "competition_identity": candidate_competition,
-                "season": candidate_season or None,
-                "status": "FT",
-                "source": source,
-                "updated_at": raw.get("last_synced_at") or raw.get("updated_at"),
-                "href": f"/match/{raw.get('id')}" if raw.get("id") else None,
+    with _recent_team_form_candidates(team_name) as candidates:
+        for raw in candidates:
+            if len(recent) >= requested_limit:
+                break
+            identifiers = {
+                str(raw.get("id") or "").strip(),
+                str(raw.get("external_id") or "").strip(),
             }
-        )
+            if excluded and excluded in identifiers:
+                continue
+            if not _is_prior_context_match(raw, context_kickoff):
+                continue
+            if is_fake_match(raw) or not canonical_match_status(raw).get("is_finished"):
+                continue
+            home_team = str(raw.get("home_team") or "").strip()
+            away_team = str(raw.get("away_team") or "").strip()
+            team_key = team_name.casefold()
+            if team_key not in {home_team.casefold(), away_team.casefold()}:
+                continue
+            candidate_season = str(raw.get("season") or "").strip()
+            if expected_season and candidate_season.casefold() != expected_season.casefold():
+                continue
+            candidate_competition = canonical_competition_surface_contract(raw)
+            if expected_competition and not _same_canonical_competition(
+                expected_competition,
+                candidate_competition,
+            ):
+                continue
+            score_pair = _confirmed_score_pair(raw)
+            if score_pair is None:
+                continue
+            home_score, away_score = score_pair
+            is_home = home_team.casefold() == team_key
+            team_goals = home_score if is_home else away_score
+            rival_goals = away_score if is_home else home_score
+            result = "W" if team_goals > rival_goals else "L" if team_goals < rival_goals else "D"
+            source = str(raw.get("source") or "canonical_match_cache").strip()
+            if source and source not in sources:
+                sources.append(source)
+            recent.append(
+                {
+                    "match_id": raw.get("id"),
+                    "external_id": raw.get("external_id"),
+                    "home_team": home_team,
+                    "away_team": away_team,
+                    "home_score": home_score,
+                    "away_score": away_score,
+                    "score": f"{home_score}-{away_score}",
+                    "form_result": result,
+                    "match_date": raw.get("match_date"),
+                    "kickoff_time": raw.get("kickoff_time"),
+                    "kickoff_iso": raw.get("kickoff_iso"),
+                    "competition_identity": candidate_competition,
+                    "season": candidate_season or None,
+                    "status": "FT",
+                    "source": source,
+                    "updated_at": raw.get("last_synced_at") or raw.get("updated_at"),
+                    "href": f"/match/{raw.get('id')}" if raw.get("id") else None,
+                }
+            )
 
     wins = sum(item["form_result"] == "W" for item in recent)
     draws = sum(item["form_result"] == "D" for item in recent)
