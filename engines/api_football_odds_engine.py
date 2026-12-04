@@ -202,6 +202,55 @@ def _candidate_clock_in_window(kickoff_iso, match_date, kickoff_time, match_time
     })
     return int(kickoff is not None and lower < kickoff <= upper)
 
+def _forecast_quote_targets(conn, now):
+    """Bounded cached hint only; never price, approval, provider I/O or due authority."""
+    owned_transaction = conn.in_transaction
+    try:
+        if exhausted():
+            return {}
+        conn.execute('PRAGMA busy_timeout='+str(sqlite_busy_timeout(500)))
+        from engines.api_football_prediction_engine import _read_predictions_from_connection,native_match
+        columns = {row[1] for row in conn.execute('PRAGMA table_info(matches)')}
+        native_fields = ('id','external_id','source','kickoff_iso','home_team_id','away_team_id',
+                         'competition_id','league_id','season','home_team','away_team','status','raw_json')
+        projection = []
+        for field in native_fields:
+            if field not in columns:
+                continue
+            expression = field
+            if field == 'raw_json':
+                # Same Unicode/NUL transport bounds used by constructor admission.
+                expression = ("CASE WHEN typeof(raw_json)='text' AND length(CAST(raw_json AS BLOB))<=800000 "
+                              "AND length(raw_json)<=200000 AND instr(raw_json,char(0))=0 THEN raw_json END AS raw_json")
+            elif field in {'home_team','away_team'}:
+                expression = 'substr('+field+',1,161) AS '+field
+            projection.append(expression)
+        def native_hint(db,match_id,at):
+            if not isinstance(match_id,str) or not re.fullmatch(r'af-[1-9][0-9]{0,23}',match_id) or exhausted():
+                return None
+            rows = db.execute('SELECT '+','.join(projection)+' FROM matches WHERE id=? LIMIT 2',(match_id,)).fetchall()
+            return native_match(dict(rows[0]),at) if len(rows) == 1 else None
+        records = _read_predictions_from_connection(conn,now=now,limit=6,native_reader=native_hint)
+        if exhausted():
+            return {}
+        targets = {row['fixture_id']:row for row in records if (
+            row.get('market') == '1X2' and row.get('selection') in {'1','X','2'}
+            or row.get('market') == 'DOUBLE_CHANCE' and row.get('selection') in {'1X','X2','12'})}
+        if not targets or not _table_exists(conn, STATE_TABLE):
+            return targets
+        ids = tuple(targets)
+        states = conn.execute('SELECT fixture_id,next_due_at,lease_until FROM '+STATE_TABLE+
+                              ' WHERE fixture_id IN ('+','.join('?' for _ in ids)+')',ids).fetchall()
+        for row in states:
+            if any(((_parse_stamp(row[field]) or now) > now) for field in ('next_due_at','lease_until')):
+                targets.pop(row['fixture_id'],None)
+        return targets
+    except (sqlite3.Error,OSError,ValueError,TypeError,KeyError,AttributeError,RecursionError,CronTimeBudget):
+        if owned_transaction and not conn.in_transaction:
+            raise
+        return {}
+
+
 def _candidates(conn, now, days_ahead):
     if not isinstance(now, datetime) or now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("invalid_odds_candidate_clock")
@@ -253,10 +302,13 @@ def _candidates(conn, now, days_ahead):
     conn.create_function("ns_odds_candidate_clock", 6, _candidate_clock_in_window, deterministic=True)
     clock_clause = f" AND ns_odds_candidate_clock({clock_arguments},?,?)=1"
     clock_params = [now.isoformat(), upper.isoformat()]
+    targets = _forecast_quote_targets(conn,now)
+    target_ids = tuple(row['match_id'] for row in targets.values())
+    priority = ('CASE WHEN id IN ('+','.join('?' for _ in target_ids)+') THEN 0 ELSE 1 END,') if target_ids else ''
     sql = (f"SELECT {','.join(selected)} FROM matches WHERE {source_clause}{identity_clause}{date_clause}{status_clause}{clock_clause} "
-           f"ORDER BY {order_expr} LIMIT 3000")
+           f"ORDER BY {priority}{order_expr} LIMIT 3000")
     rows = [dict(row) for row in conn.execute(sql, [
-        *sorted(SOURCE_ALIASES), *date_params, *status_params, *clock_params])]
+        *sorted(SOURCE_ALIASES), *date_params, *status_params, *clock_params, *target_ids])]
     found = {}
     for row in rows:
         fid = _fixture_id(row)
@@ -421,30 +473,32 @@ def _pacing_admission(now, budget, used):
 
 
 def _select_due_fairly(due, count, feature_used, now):
-    """Share admitted slots between revisits and discovery, without new state.
+    """Keep renewal/discovery turns; split each between current forecasts and ordinary rows.
 
-    A stream of unattempted fixtures must not hide a due previous attempt.
-    Revisits retain their existing urgency/oldest-claim ordering; discovery
-    still starts with the nearest fixture. The existing UTC reservation count makes
-    a one-slot allowance alternate across committed claims/processes too.
+    Existing committed reservation positions supply four alternating turns without
+    new scheduling state. Empty subgroups give their slot back; no new slot is added.
     """
-    groups = ([], [])
+    from engines.api_football_prediction_engine import RECEIPT_TTL
+    groups = {(outer,forecast):[] for outer in (0,1) for forecast in (True,False)}
     for item in due:
-        previous = _parse_stamp(item.get("last_attempt_at"))
-        groups[0 if previous is not None and previous <= now else 1].append(item)
-    groups[0].sort(key=lambda item: (item["kickoff_at"] > now + timedelta(hours=24),
-                                     item["last_attempt_at"], item["kickoff_at"], item["fixture_id"]))
-    groups[1].sort(key=lambda item: (item["kickoff_at"], item["fixture_id"]))
-    positions = [0, 0]
+        previous = _parse_stamp(item.get('last_attempt_at'))
+        outer = 0 if previous is not None and previous <= now else 1
+        received = _parse_stamp(item.get('forecast_received_at'))
+        forecast = received is not None and 0 <= (now-received).total_seconds() < RECEIPT_TTL.total_seconds()
+        groups[outer,forecast].append(item)
+    for (outer,_forecast),items in groups.items():
+        items.sort(key=(lambda item:(item['kickoff_at'] > now+timedelta(hours=24),item['last_attempt_at'],item['kickoff_at'],item['fixture_id']))
+                   if outer == 0 else (lambda item:(item['kickoff_at'],item['fixture_id'])))
+    positions = {key:0 for key in groups}
     selected = []
     for slot in range(count):
-        group = (feature_used + slot) % 2
-        if positions[group] == len(groups[group]):
-            group = 1 - group
-        if positions[group] == len(groups[group]):
-            break
-        selected.append(groups[group][positions[group]])
-        positions[group] += 1
+        position = feature_used+slot
+        outer,forecast = position % 2,(position // 2) % 2 == 0
+        for key in ((outer,forecast),(outer,not forecast),(1-outer,forecast),(1-outer,not forecast)):
+            if positions[key] < len(groups[key]):
+                selected.append(groups[key][positions[key]])
+                positions[key] += 1
+                break
     return selected
 
 
@@ -464,6 +518,9 @@ def _claim(conn, candidates, cfg, env, now, *, allocation_evidence=None):
                           "next_due_at": global_row["next_due_at"],
                           "provider_observed_at": _stamp(observed) if observed else ""}, 0, 0, ""
 
+    # Revalidate the cached receipt and current native identity under the same
+    # transaction that owns due checks and reservations. It is a scheduling hint.
+    targets = _forecast_quote_targets(conn,now)
     due = []
     for item in candidates:
         row = conn.execute(f"SELECT * FROM {STATE_TABLE} WHERE fixture_id=?", (item["fixture_id"],)).fetchone()
@@ -474,7 +531,13 @@ def _claim(conn, candidates, cfg, env, now, *, allocation_evidence=None):
             continue
         if next_due and next_due > now:
             continue
-        due.append({**item, "last_attempt_at": state.get("last_attempt_at") or ""})
+        subject = targets.get(item['fixture_id'])
+        bound = bool(subject and str(item.get('id')) == subject['match_id']
+                     and item['kickoff_at'] == _parse_stamp(subject['kickoff'])
+                     and str(item.get('home_team') or '') == subject['home']
+                     and str(item.get('away_team') or '') == subject['away'])
+        due.append({**item, "last_attempt_at": state.get("last_attempt_at") or "",
+                    "forecast_received_at": subject['received_at'] if bound else ''})
     if not due:
         conn.rollback()
         return [], None, None, 0, 0, ""
