@@ -5134,6 +5134,41 @@ def enforce_security_guards():
     return None
 
 
+_REALTIME_SCRIPT_MAX_BYTES = 1024 * 1024
+_REALTIME_SCRIPT_STAT_FIELDS = ('st_dev', 'st_ino', 'st_size', 'st_mtime_ns', 'st_ctime_ns')
+
+
+@lru_cache(maxsize=4)
+def _realtime_script_digest(path, identity):
+    # Only deployment-owned assets; never read more than the fixed cap.
+    try:
+        with open(path, 'rb') as asset:
+            before_info = os.fstat(asset.fileno())
+            before = tuple(getattr(before_info, key) for key in _REALTIME_SCRIPT_STAT_FIELDS)
+            if before != identity:
+                return ''
+            content = asset.read(_REALTIME_SCRIPT_MAX_BYTES + 1)
+            after_info = os.fstat(asset.fileno())
+            after = tuple(getattr(after_info, key) for key in _REALTIME_SCRIPT_STAT_FIELDS)
+        if after != before or len(content) != identity[2] or not 0 < len(content) <= _REALTIME_SCRIPT_MAX_BYTES:
+            return ''
+        return hashlib.sha256(content).hexdigest()
+    except OSError:
+        return ''
+
+
+def realtime_script_version():
+    try:
+        asset = Path(app.static_folder) / 'v934-realtime.js'
+        info = asset.stat()
+        if not asset.is_file() or not 0 < info.st_size <= _REALTIME_SCRIPT_MAX_BYTES:
+            return ''
+        identity = tuple(getattr(info, key) for key in _REALTIME_SCRIPT_STAT_FIELDS)
+        return _realtime_script_digest(str(asset), identity)
+    except (OSError, TypeError, ValueError):
+        return ''
+
+
 @app.context_processor
 def inject_security_context():
     token = generate_csrf_token(session)
@@ -13878,6 +13913,7 @@ def inject_session_user():
             "Algunas lecturas ya no confirman un directo vigente. No se inventan minutos ni resultados.",
             "Actualización temporalmente no disponible. Se conserva la última lectura segura.")},
         "app_version": APP_VERSION,
+        "realtime_script_version": realtime_script_version(),
         "app_icon_version": APP_ICON_VERSION,
         "madrid_now": now_madrid_label(),
         "nemesis_data_confidence": get_v937_nemesis_data_confidence,

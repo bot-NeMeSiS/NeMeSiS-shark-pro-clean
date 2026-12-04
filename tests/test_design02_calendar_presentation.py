@@ -129,7 +129,7 @@ def test_mobile_primary_navigation_keeps_results_and_shark_discovery(app_module,
         assert '/shark' not in links
 
 
-def test_sports_styles_use_canonical_sizes_and_version_both_stylesheets():
+def test_sports_styles_use_canonical_sizes_and_version_both_stylesheets(app_module):
     root = Path(__file__).resolve().parents[1]
     css = (root / 'static/design-system.css').read_text(encoding='utf-8')
     base = (root / 'templates/base.html').read_text(encoding='utf-8')
@@ -142,8 +142,17 @@ def test_sports_styles_use_canonical_sizes_and_version_both_stylesheets():
     sources = (root / 'tools/visual_css_sources.json').read_text(encoding='utf-8')
     assert sources.index('design-tokens.css') < sources.index('design-system.css')
     assert 'v933_design_tokens.css' not in sources and 'v933-product.css' not in sources
-    realtime_script = next(line for line in base.splitlines() if "filename='v934-realtime.js'" in line)
-    assert '-client-core-2-directo-inplace-1' in realtime_script
+    from hashlib import sha256
+    from urllib.parse import parse_qs, urlsplit
+    from flask import render_template
+    with app_module.app.test_request_context('/calendario'):
+        rendered = render_template('base.html', data={})
+    scripts = [node for node in Structure(rendered).nodes if node['tag'] == 'script'
+               and urlsplit(node['attrs'].get('src', '')).path == '/static/v934-realtime.js']
+    assert len(scripts) == 1
+    assert parse_qs(urlsplit(scripts[0]['attrs']['src']).query) == {
+        'v': [sha256((root / 'static/v934-realtime.js').read_bytes()).hexdigest()]
+    }
 
 
 @pytest.mark.parametrize('route', ['/calendar', '/calendario', '/calendario-global', '/partidos', '/partidos/calendario'])
