@@ -223,10 +223,15 @@ def test_delayed_notice_is_server_rendered_even_without_javascript(delayed,histo
     assert 'data-canonical-live="true"' not in markup
 
 
-def test_updated_script_has_new_cache_identity_without_reverting_css():
+def test_updated_script_has_new_cache_identity_without_reverting_css(app_module):
+    from hashlib import sha256
+    from urllib.parse import parse_qs, urlsplit
+    from test_http_versioned_static_cache import _realtime_script_src
     source=(ROOT/'templates/base.html').read_text()
-    line=next(line for line in source.splitlines() if "filename='v934-realtime.js'" in line)
-    assert 'directo-inplace-1-feedback-2' in line
+    src=_realtime_script_src(app_module)
+    assert parse_qs(urlsplit(src).query)=={
+        'v':[sha256((ROOT/'static/v934-realtime.js').read_bytes()).hexdigest()]
+    }
     assert 'canonical-core-4-home-leagues' in source
 
 
