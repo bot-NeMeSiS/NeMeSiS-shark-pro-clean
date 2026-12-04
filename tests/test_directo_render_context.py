@@ -73,7 +73,7 @@ def test_directo_does_not_build_unused_global_value(owned_directo, monkeypatch, 
 
 
 @pytest.mark.parametrize('role', ROLES)
-def test_whole_live_html_matches_legacy_supplements_same_request_and_cohort(owned_directo, monkeypatch, role):
+def test_whole_live_html_matches_legacy_supplements_same_principal_clock_and_cohort(owned_directo, monkeypatch, role):
     a, database, users, _ = owned_directo
     client = client_for(owned_directo, role)
     observed_at = datetime.now(timezone.utc)
@@ -122,21 +122,3 @@ def test_whole_live_html_matches_legacy_supplements_same_request_and_cohort(owne
     with sqlite3.connect(database) as conn:
         assert conn.execute('SELECT COUNT(*) FROM matches WHERE id IN (?,?)',
                             ('af-980000021', 'af-980000022')).fetchone()[0] == 2
-
-
-@pytest.mark.parametrize('path', PATHS)
-def test_directo_does_not_build_discarded_home_sections(owned_directo, monkeypatch, path):
-    a, *_ = owned_directo
-    home = a.build_sports_home_sections
-    calls = []
-    def forbidden(*args, **kwargs):
-        private = a._v991_cache_acceptance.get() is True
-        calls.append(private)
-        if not private:
-            pytest.fail('Directo built unused per-request Home sections')
-        return home(*args, **kwargs)
-    monkeypatch.setattr(a, 'build_sports_home_sections', forbidden)
-    response = a.app.test_client().get(path)
-    assert response.status_code == 200
-    assert calls and all(calls), 'Private cache acceptance must remain; request Home rebuild must not run'
-    assert 'NEMESIS-DIRECTO-LIVE-ONLY-V1' in response.get_data(as_text=True)

@@ -21505,9 +21505,7 @@ def v931_safe_dashboard_data(route, lane="today", date_value=None, compact=False
                 get_public_home_sports_summary(
                     selected_date=_v940_calendar_filters(lane, date_value)["date"], _prepare_only=True,
                 ) if calendar_view else (
-                    get_public_home_sports_summary(_prepare_only=True) if compact and _directo_minimal is True else (
-                        get_public_home_sports_summary(_home_only=True) if home_only_view else get_public_home_sports_summary()
-                    )
+                    get_public_home_sports_summary(_home_only=True) if home_only_view else get_public_home_sports_summary()
                 )
             )
         )
