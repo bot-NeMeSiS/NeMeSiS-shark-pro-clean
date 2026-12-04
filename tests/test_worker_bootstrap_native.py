@@ -20,7 +20,7 @@ from test_startup_normalizer_owner_native import _stop
 
 NATIVE=pytest.mark.skipif(sys.platform!="linux" or os.getenv("NEMESIS_INDEX_CHILD_QA")!="1",
     reason="Existing dedicated clean Linux native lane required")
-INSTRUMENT = '''
+INSTRUMENT = r'''
 import json,sqlite3
 qa_state={"seed_calls":0,"sync_calls":0,"init_calls":0,"commits":0,"injected":False}
 qa_connections=[]
@@ -130,6 +130,7 @@ def test_real_bootstrap_precedes_wsgi_and_preserves_fallback(tmp_path,mode):
     needle="real.init_db()\nreal.seed_core()"
     assert APP_SOURCE.count(needle)==1
     source=APP_SOURCE.replace(needle,INSTRUMENT)
+    compile(source,"owned-bootstrap-app","exec")
     (tmp_path/"queue_boot_app.py").write_text(source,encoding="utf-8")
     with socket.socket() as sock:
         sock.bind(("127.0.0.1",0));port=sock.getsockname()[1]
