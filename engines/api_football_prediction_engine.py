@@ -146,8 +146,61 @@ def ensure_schema(conn):
         next_due_at TEXT, lease_token TEXT, lease_until TEXT)""")
 
 
+def prediction_defer_reason(conn, row, now):
+    """Read-only precheck, never authority: sync_prediction rechecks under its lease."""
+    from engines import api_usage_guard_engine as usage
+    from engines.api_football_account_control import adaptive_allocation
+    subject = canonical(conn, row.get("internal_match_id") or row.get("id"), now)
+    if not subject:
+        return "unverified_prematch_identity"
+    previous = conn.execute(f"SELECT * FROM {TABLE} WHERE fixture_id=?", (subject["fixture_id"],)).fetchone()
+    if previous and any((clock(previous[field]) or now) > now for field in ("next_due_at", "lease_until")):
+        return "not_due_or_leased"
+    if not previous and conn.execute(f"SELECT COUNT(*) FROM {TABLE}").fetchone()[0] >= MAX_ROWS:
+        return "store_capacity"
+    budget = usage._budget("API_FOOTBALL_DAILY_CALL_BUDGET", usage.DEFAULT_API_FOOTBALL_DAILY_CALL_BUDGET, os.environ)
+    allocation = adaptive_allocation(conn, os.environ, now, legacy_shared=budget)
+    day = now.astimezone(usage.TZ).date().isoformat()
+    if usage._recorded_estimate(conn, "api_football", day) >= allocation["shared"]:
+        return "shared_budget"
+    return None
+
+
+def due_prediction_rows(path, candidates, *, now=None):
+    """Bounded RO scheduling hint for the existing natural runner; no acquisition."""
+    if type(candidates) not in (list, tuple) or len(candidates) > 160:
+        return []
+    at = clock(now) if now is not None else utc_now()
+    if at is None or not Path(path).is_file():
+        return []
+    from engines.cron_request_budget import exhausted, CronTimeBudget
+    selected = []
+    for row in candidates:
+        if exhausted():
+            return []
+        subject = native_match(row, at)
+        if subject:
+            selected.append((row, subject))
+    if not selected:
+        return []
+    try:
+        from engines.cron_request_budget import sqlite_busy_timeout
+        with closing(sqlite3.connect(Path(path).resolve().as_uri()+"?mode=ro", uri=True,
+                                     timeout=sqlite_busy_timeout(500) / 1000)) as conn:
+            conn.row_factory = sqlite3.Row
+            exists = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (TABLE,)).fetchone()
+            ids = tuple(dict.fromkeys(subject["fixture_id"] for _, subject in selected))
+            previous = ({row["fixture_id"]: row for row in conn.execute(
+                f"SELECT fixture_id,next_due_at,lease_until FROM {TABLE} WHERE fixture_id IN ("+
+                ",".join("?" for _ in ids)+")", ids)} if exists else {})
+        return [row for row, subject in selected if subject["fixture_id"] not in previous or not any(
+            (clock(previous[subject["fixture_id"]][field]) or at) > at for field in ("next_due_at", "lease_until"))]
+    except (sqlite3.Error, OSError, ValueError, TypeError, CronTimeBudget):
+        return []
+
+
 def sync_prediction(conn, row, transport, now):
-    """Replaces the prematch H2H slot, never adds a capability or a run slot."""
+    """Persist one forecast under the natural runner cap, shared guard and atomic lease."""
     from engines import api_usage_guard_engine as usage
     from engines.api_football_account_control import adaptive_allocation
     conn.execute("BEGIN IMMEDIATE")
