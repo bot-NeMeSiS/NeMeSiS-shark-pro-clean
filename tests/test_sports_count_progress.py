@@ -91,7 +91,7 @@ def test_plain_table_history_count_obeys_original_sqlite_progress_control(tmp_pa
         assert result["sports_read_state"]["unknown_capabilities"] == []
 
 
-@pytest.mark.parametrize("mode", ["slow", "fast", "parent_near_end"])
+@pytest.mark.parametrize("mode", ["slow", "fast", "parent_near_end", "slow_entity"])
 def test_actual_sports_caller_keeps_history_optional_and_preserves_receipts(tmp_path, monkeypatch, app_module, mode):
     from types import SimpleNamespace
     from engines import cron_request_budget as scopes
@@ -103,16 +103,23 @@ def test_actual_sports_caller_keeps_history_optional_and_preserves_receipts(tmp_
         c.execute("CREATE TABLE player_profiles(player_id TEXT)")
         c.execute("INSERT INTO api_football_fixture_index(id) VALUES('owned-fixture')")
         c.executemany("INSERT INTO api_football_match_stats_history(id) VALUES(?)",
-                      ((f"owned-{i}",) for i in range(30000 if mode == "slow" else 3)))
+                      ((f"owned-{i}",) for i in range(60000 if mode == "slow_entity" else 30000 if mode == "slow" else 3)))
         c.execute("INSERT INTO api_exploitation_runs(started_at,finished_at,status,payload_json) VALUES(?,?,?,?)",
                   ("2026-10-01T00:00:00+00:00", "2026-10-01T00:00:01+00:00", "OK",
                    json.dumps({"account": {"ok": True, "http_status": 200}, "capabilities": {}})))
+    if mode == "slow_entity":
+        with closing(sqlite3.connect(path)) as c, c:
+            c.create_collation("owned_date", lambda a, b: (a > b) - (a < b))
+            c.execute("CREATE TABLE matches(id TEXT,home_team TEXT,away_team TEXT,competition_name TEXT,source TEXT,status TEXT,kickoff_iso TEXT,match_date TEXT COLLATE owned_date,kickoff_time TEXT)")
+            c.executemany("INSERT INTO matches VALUES(?,?,?,?,?,?,?,?,?)",
+                          ((f"owned-{i}",f"Local {i}",f"Visitante {i}","Liga propia","TheSportsDB API","NS","2026-12-04T12:00:00+00:00","2026-12-04","12:00") for i in range(600)))
     source_hash = hashlib.sha256(path.read_bytes()).hexdigest()
     native_connect = sqlite3.connect
     clock = [0.0]
     visited = []
     opened = []
     read_scopes = []
+    entity_comparisons = []
     freshness_scopes = []
 
     class ObservedConnection(sqlite3.Connection):
@@ -134,13 +141,19 @@ def test_actual_sports_caller_keeps_history_optional_and_preserves_receipts(tmp_
                     visited.append(True)
                     # Advance only an owned virtual work clock inside real SQL.
                     # This is not a production latency or hard OS-bound claim.
-                    clock[0] += .2 if mode == "slow" else 0
+                    clock[0] += .2 if mode in {"slow", "slow_entity"} else 0
                 return callback()
             return super().set_progress_handler(observe, n)
 
     def connect(*args, **kwargs):
         opened.append((args, kwargs))
-        return native_connect(*args, **kwargs, factory=ObservedConnection)
+        connection = native_connect(*args, **kwargs, factory=ObservedConnection)
+        def compared(a, b):
+            entity_comparisons.append(True)
+            clock[0] += .01
+            return (a > b) - (a < b)
+        connection.create_collation("owned_date", compared)
+        return connection
 
     def business(**kwargs):
         clock[0] = 15.1 if mode == "parent_near_end" else 0
@@ -156,8 +169,11 @@ def test_actual_sports_caller_keeps_history_optional_and_preserves_receipts(tmp_
     monkeypatch.setattr(app_module, "DB_PATH", str(path))
     monkeypatch.setattr(app_module, "run_sports_sync_cycle", business)
     monkeypatch.setattr(app_module, "api_exploitation_summary", read_history)
-    monkeypatch.setattr(app_module, "_sports_entity_freshness_snapshot",
-                        lambda **kwargs: freshness_scopes.append(scopes._CURRENT.get()) or {})
+    native_freshness = app_module._sports_entity_freshness_snapshot
+    def read_freshness(**kwargs):
+        freshness_scopes.append(scopes._CURRENT.get())
+        return native_freshness(**kwargs) if mode == "slow_entity" else {}
+    monkeypatch.setattr(app_module, "_sports_entity_freshness_snapshot", read_freshness)
     monkeypatch.setattr(engine, "_api_get", lambda *a, **k: pytest.fail("historical read called a provider"))
     before_scope = scopes._CURRENT.get()
     with app_module.app.test_request_context("/api/automation/sports/sync", method="POST"):
@@ -170,13 +186,15 @@ def test_actual_sports_caller_keeps_history_optional_and_preserves_receipts(tmp_
         assert opened == [] and read_scopes == [] and freshness_scopes == []
         assert "sports_pipeline" not in result
         return
+    if mode == "slow_entity":
+        assert not freshness_scopes, f"Deferred history started another optional SQL read: {len(entity_comparisons)} comparisons, {clock[0]} virtual seconds"
     assert len(opened) == 1 and opened[0][1]["uri"] is True
     assert opened[0][0][0].endswith("?mode=ro")
     assert len(read_scopes) == 1 and read_scopes[0][0] is read_scopes[0][1]
     pipeline = result["sports_pipeline"]
     assert pipeline["history_read"]["account_is_current"] is False
     assert pipeline["history_read"]["account_observed_at"] == "2026-10-01T00:00:01+00:00"
-    if mode == "slow":
+    if mode in {"slow", "slow_entity"}:
         assert clock[0] < 1, "Optional historical counts consumed the remaining sports deadline"
         assert visited and len(visited) < 5
         assert result["status"] == "PARTIAL" and "TIME_BUDGET" in result["controlled_deferrals"]
@@ -188,4 +206,4 @@ def test_actual_sports_caller_keeps_history_optional_and_preserves_receipts(tmp_
         assert result["status"] == "OK" and result["controlled_deferrals"] == []
         assert pipeline["history_read"]["state"] == "COMPLETE"
         assert pipeline["coverage"]["capabilities"]["stats"]["persisted"] == 3
-    assert len(freshness_scopes) == 1
+    assert len(freshness_scopes) == (0 if mode in {"slow", "slow_entity"} else 1)

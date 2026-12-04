@@ -2890,7 +2890,7 @@ def bounded_sports_sync(force=False, cadence_profile=None):
             try:
                 with timed_phase("sports_sync", "entity_freshness"):
                     entity_freshness = (_sports_entity_freshness_snapshot(limit=200)
-                                        if budget.remaining() >= 1 else {})
+                                        if not budget.deferred and budget.remaining() >= 1 else {})
                 with timed_phase("sports_sync", "pipeline_diagnostics"):
                     result["sports_pipeline"] = _build_sports_pipeline_diagnostics(
                         result, history, entity_freshness
