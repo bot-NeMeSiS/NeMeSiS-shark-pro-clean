@@ -516,3 +516,44 @@ def test_forecast_only_storage_cap_is_not_a_provider_or_quota_failure(statistics
     assert result["capabilities"]["predictions"]["reason"]=="store_capacity" and len(calls)==7
     with sqlite3.connect(statistics_db) as conn:
         assert conn.execute("SELECT COUNT(*) FROM api_football_prediction_receipts").fetchone()[0]==prediction.MAX_ROWS
+
+
+
+@pytest.mark.parametrize("earlier_seconds",[0,8])
+def test_natural_forecasts_cannot_displace_the_existing_price_refresh(statistics_db,app_module,monkeypatch,earlier_seconds):
+    now,calls,row,args=_forecast_only_setup(statistics_db,app_module,monkeypatch)
+    from engines.cron_request_budget import CronRequestBudget,request_timeout
+    ticks=[0.0];order=[]
+    real_transport=base._api_get
+    def timed_transport(endpoint,params=None,timeout=18):
+        request_timeout(4)
+        order.append(endpoint)
+        ticks[0]+=4
+        return real_transport(endpoint,params,timeout)
+    monkeypatch.setattr(base,"_api_get",timed_transport)
+    def owned_price_refresh(*args,**kwargs):
+        request_timeout(4)
+        order.append("existing_price_refresh")
+        ticks[0]+=4
+        return {"ok":True,"status":"OWNED_PRICE_REFRESH_EXECUTED","external_calls":1}
+    monkeypatch.setattr(app_module,"refresh_api_football_odds_if_due",owned_price_refresh)
+    original_safe=app_module._safe_sports_sync_call
+    def stage(label,callback,*args,**kwargs):
+        if label in {"api_football_deep_enrichment","api_football_odds"}:
+            return original_safe(label,callback,*args,**kwargs)
+        if label in {"api_football_match_window","api_football_statistics"}:
+            ticks[0]+=earlier_seconds/2
+        return {"ok":True,"status":"OWNED_OTHER_STAGE","processed":0,"external_calls":0}
+    monkeypatch.setattr(app_module,"_safe_sports_sync_call",stage)
+    with CronRequestBudget(16,clock=lambda:ticks[0]):
+        result=app_module.run_sports_sync_cycle(include_odds=True)
+    assert order[0]=="existing_price_refresh"
+    if earlier_seconds:
+        assert order==["existing_price_refresh","status"]
+        assert result["deep_enrichment"]["status"]=="TIME_BUDGET"
+        assert result["deep_external_calls"]==1 and len(calls)==8
+    else:
+        assert order==["existing_price_refresh","status","predictions"]
+        assert result["deep_enrichment"]["metrics"]["predictions_inserted"]==1
+        assert result["deep_external_calls"]==2 and len(calls)==9
+    assert ticks[0]<=16
