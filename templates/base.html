@@ -62,7 +62,7 @@
   <script defer src="{{ url_for('static', filename='app-navigation.js') }}?v=3-intent"></script>
   <link rel="stylesheet" href="{{ url_for('static', filename='sports-search.css') }}?v=1-surfaces-1">
   <script defer src="{{ url_for('static', filename='sports-search.js') }}?v=3-pointer-activation"></script>
-  <script defer src="{{ url_for('static', filename='v934-realtime.js') }}?v={{ app_version }}-client-core-2-directo-inplace-1-feedback-2" data-v934-realtime-version="{{ app_version }}"></script>
+  <script defer src="{{ url_for('static', filename='v934-realtime.js', v=realtime_script_version|default(none, true)) }}" data-v934-realtime-version="{{ app_version }}"></script>
   {% if _founder_page %}
   <link rel="stylesheet" href="{{ url_for('static', filename='founder-os.css') }}?v={{ app_version }}-core-founder-2-surfaces-1-obligations-1">
   <script defer src="{{ url_for('static', filename='founder-os.js') }}?v={{ app_version }}-obligations-1"></script>
