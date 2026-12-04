@@ -486,3 +486,27 @@ def test_usage_settlement_after_error_does_not_refund_unused_uncertain_reservati
         assert conn.execute('SELECT estimated_calls,actual_calls FROM '+odds.DAILY_TABLE).fetchall()==[(2,1)]
         assert conn.execute('SELECT estimated_calls,actual_calls FROM api_usage_guard').fetchall()==[(2,1)]
         assert conn.execute('SELECT COUNT(*) FROM '+odds.STATE_TABLE+' WHERE lease_token IS NOT NULL AND lease_until IS NOT NULL').fetchone()[0]==2
+
+
+@pytest.mark.parametrize('bad',['ledger_denied','deadline'])
+def test_actual_app_odds_aggregation_cannot_hide_usage_uncertainty_as_ok(store,app_module,monkeypatch,bad):
+    from engines.cron_request_budget import CronRequestBudget
+    elapsed=[0.0];calls=[]
+    with sqlite3.connect(store) as conn:
+        odds._ensure_schema(conn)
+        if bad=='ledger_denied':
+            conn.execute('CREATE TRIGGER own_deny_app_usage BEFORE UPDATE OF actual_calls ON '+odds.DAILY_TABLE+" BEGIN SELECT RAISE(ABORT,'OWNED_APP_USAGE_DENIED'); END")
+    def transport(endpoint,params,timeout):
+        calls.append((endpoint,params,timeout))
+        if bad=='deadline':elapsed[0]=1.0
+        return payload()
+    def real_engine(*a,**kw):return odds.refresh_api_football_odds_if_due(store,env=ENV,transport=transport)
+    monkeypatch.setattr(app_module,'refresh_api_football_odds_if_due',real_engine)
+    monkeypatch.setattr(app_module,'odds_enabled',lambda:False)
+    with CronRequestBudget(seconds=1,clock=lambda:elapsed[0]):
+        result=app_module.sync_provider_odds()
+    assert calls==[('odds',{'fixture':'501'},4)]
+    assert result['external_calls']==1 and result['snapshots_inserted']==1
+    assert result['api_football']['local_usage_settlement']==('TIME_BUDGET' if bad=='deadline' else 'UNKNOWN')
+    assert result['status']=='PARTIAL' and result['ok'] is False
+    assert any('USAGE_SETTLEMENT_UNCONFIRMED' in value for value in result['errors'])

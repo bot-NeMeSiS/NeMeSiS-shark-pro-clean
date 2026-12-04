@@ -805,7 +805,7 @@ def refresh_api_football_odds_if_due(db_path, *, limit=None, env=None, transport
     result["data_contributed"] = result["snapshots_inserted"] > 0
     if result['status'] in {'LOCAL_STORAGE_UNAVAILABLE','TIME_BUDGET'}:
         # A committed quote is still data; it does not prove usage settlement.
-        result.update(ok=bool(result['data_contributed']),
+        result.update(ok=False,
                       status='PARTIAL' if result['data_contributed'] else result['status'])
     elif result["failed_count"]:
         result.update(ok=result["data_contributed"], status="PARTIAL" if result["data_contributed"] else "PROVIDER_FAILURE",
