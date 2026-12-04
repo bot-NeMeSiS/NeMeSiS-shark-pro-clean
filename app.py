@@ -2877,7 +2877,13 @@ def bounded_sports_sync(force=False, cadence_profile=None):
             if not deep.get("account") or not deep.get("capabilities"):
                 try:
                     with timed_phase("sports_sync", "exploitation_summary"):
-                        history = api_exploitation_summary(DB_PATH, budget) or {}
+                        # Optional history must leave the request margin for its receipt.
+                        with CronRequestBudget(seconds=.5, clock=budget.clock) as history_budget:
+                            try:
+                                history = api_exploitation_summary(DB_PATH, history_budget) or {}
+                            finally:
+                                if history_budget.deferred:
+                                    budget.deferred = True
                 except Exception:
                     history = {"sports_read_state": {"state": "UNAVAILABLE", "reason": "CONTROLLED_READ_ERROR"}}
             # Bounded read-only sample of canonical matches; never calls a provider.
