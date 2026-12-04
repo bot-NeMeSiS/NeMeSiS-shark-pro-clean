@@ -44,6 +44,22 @@ jobs:
         run: |
           pytest -q -p no:cacheprovider             tests/test_product_excellence_sprint_02.py             tests/test_data_backup_master_dedupe.py             tests/test_product_language_clarity.py             tests/test_project_hygiene.py             tests/test_revenue_readonly_safety.py             tests/test_subscription_revenue_truth_v941.py             tests/test_shark_membership_limits_v941.py             tests/test_automation_schedule_minimal.py             tests/test_privacy_classification_v941.py             tests/test_public_api_scope_v941.py             tests/test_navigation_classification_v941.py             tests/test_dead_code_purge_v941.py             tests/test_client_surface_truth_v941.py             tests/test_mutation_endpoints_post_only_v941.py             tests/test_legacy_automation_safety_v941.py             tests/test_active_cron_header_transport_v941.py             tests/test_get_business_readonly_v941.py             tests/test_pronosticos_terminology.py             tests/test_calendar_terminology.py             tests/test_pwa_easy_install.py             tests/test_pwa_shareable_install_guide.py             tests/test_admin_shark_ai.py             tests/test_admin_js_only_forms_v941.py
 
+      - name: Native owned FSIZE hypothesis (inactive, no App)
+        env:
+          NEMESIS_INDEX_CHILD_QA: '1'
+          NEMESIS_OFFLINE_MODE: '1'
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+        run: |
+          mkdir -p data/local_dev
+          python -m pytest -q -p no:cacheprovider -s --junitxml=data/local_dev/ci-native-startup-fsize.xml tests/test_startup_fsize_containment_native.py
+          python - <<'PY'
+          import xml.etree.ElementTree as ET
+          cases = list(ET.parse('data/local_dev/ci-native-startup-fsize.xml').getroot().iter('testcase'))
+          assert len(cases) == 5, 'Expected one geometry control and four actual limited-child cases'
+          assert all(case.find(kind) is None for case in cases for kind in ('failure', 'error', 'skipped')), 'FSIZE cases must execute; skips are not acceptance'
+          print('FSIZE_EXPERIMENT_CASES=5;LIMITED_CHILDREN=4;SKIPPED=0;APP_IMPORTED=0')
+          PY
+
   standard:
     needs: fast
     runs-on: ubuntu-latest
@@ -118,6 +134,7 @@ jobs:
           PYTEST_ADDOPTS: >-
             --ignore=tests/test_final_replay.py
             --ignore=tests/test_startup_normalizer_owner_native.py
+            --ignore=tests/test_startup_fsize_containment_native.py
             --ignore=tests/test_data_vault_admin_truth.py
             --ignore=tests/test_local_betting_evidence.py
             --ignore=tests/test_local_client_continuity.py
