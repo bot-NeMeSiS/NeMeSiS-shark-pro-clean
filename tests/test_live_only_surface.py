@@ -42,10 +42,10 @@ def test_previous_results_bookmark_is_explicitly_historical():
 def test_real_live_routes_never_render_upcoming_fallback(live_store,app_module,monkeypatch,path):
     client,put,now,_=live_store
     upcoming=put(status='NS',kickoff_time='23:59',id='future-in-directo-qa')
-    original=app_module.v932_safe_dashboard_data
+    original=app_module.v931_safe_dashboard_data
     def dashboard(*a,**kw):
         data,summary=original(*a,**kw);data['upcoming_matches']=[upcoming];return data,summary
-    monkeypatch.setattr(app_module,'v932_safe_dashboard_data',dashboard)
+    monkeypatch.setattr(app_module,'v931_safe_dashboard_data',dashboard)
     html=client.get(path).get_data(as_text=True)
     assert 'No hay partidos para este estado' in html
     assert 'data-v934-match-id="future-in-directo-qa"' not in html

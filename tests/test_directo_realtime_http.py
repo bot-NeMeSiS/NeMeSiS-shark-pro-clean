@@ -111,7 +111,7 @@ def live_store(app_module, monkeypatch, tmp_path):
         summary = read_summary()
         return {'upcoming_matches': [], 'sports_metrics': app_module.get_sports_metrics_contract(summary)}, summary
 
-    monkeypatch.setattr(app_module, 'v932_safe_dashboard_data', dashboard)
+    monkeypatch.setattr(app_module, 'v931_safe_dashboard_data', dashboard)
     monkeypatch.setattr(app_module, 'get_public_home_sports_summary', read_summary)
     put()
     yield app_module.app.test_client(), put, now, attempts
