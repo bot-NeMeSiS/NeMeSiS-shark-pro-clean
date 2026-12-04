@@ -2356,6 +2356,17 @@ def _build_sports_pipeline_diagnostics(sports_result, deep_history=None, entity_
             )
         elif access_state == "ACCESS_FAILED":
             state = "ACCESS_FAILED"
+        elif name == "predictions":
+            forecast_state = value.get("state")
+            if forecast_state == "AVAILABLE":
+                state = ("RECEIVED" if type(value.get("received")) is int
+                         and value["received"] == 1 and type(value.get("persisted")) is int
+                         and value["persisted"] == 1 else "UNKNOWN")
+            elif type(forecast_state) is str and forecast_state in {
+                    "NO_DATA", "PROVIDER_UNAVAILABLE", "INVALID_IDENTITY", "INVALID_RESPONSE"}:
+                state = forecast_state
+            else:
+                state = "UNKNOWN"
         elif received:
             state = "RECEIVED"
         else:

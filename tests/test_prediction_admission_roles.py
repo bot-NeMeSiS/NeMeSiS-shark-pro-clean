@@ -647,7 +647,7 @@ def test_natural_forecast_receipt_empty_response_is_known_empty(statistics_db,ap
     receipt=_natural_forecast_pipeline_receipt(app_module,result,now)
     assert result["capabilities"]["predictions"]["state"]=="NO_DATA"
     item=receipt["coverage"]["capabilities"]["predictions"]
-    assert item["received"]==0 and item["persisted"]==0 and item["state"]=="EMPTY_RESPONSE"
+    assert item["received"]==0 and item["persisted"]==0 and item["state"]=="NO_DATA"
     assert len(calls)==9
 
 
@@ -678,3 +678,48 @@ def test_natural_forecast_receipt_historical_access_stays_historical(statistics_
     assert access["is_current"] is False and access["source"]=="LAST_PERSISTED_DEEP_SAMPLE"
     assert receipt["provider_access_freshness"]=="LAST_OBSERVED_NOT_CURRENT"
     assert result["external_calls"]==0 and len(calls)==7
+
+
+
+@pytest.mark.parametrize("kind,expected",[("provider","PROVIDER_UNAVAILABLE"),("identity","INVALID_IDENTITY"),("response","INVALID_RESPONSE"),("no_data_object","NO_DATA"),("local","PROVIDER_UNAVAILABLE")])
+def test_natural_forecast_receipt_failure_partitions(statistics_db,app_module,monkeypatch,kind,expected):
+    now,calls,row,args=_forecast_only_setup(statistics_db,app_module,monkeypatch)
+    original=base._api_get
+    def reply(endpoint,params=None,timeout=18):
+        value=original(endpoint,params,timeout)
+        if endpoint=="predictions" and params=={"fixture":"99003"}:
+            if kind in {"provider","local"}:
+                value.update(ok=False,http_status=503 if kind=="provider" else 0,
+                             external_calls=1 if kind=="provider" else 0,response=[])
+                value["raw"]["response"]=[]
+                if kind=="local":value["reason_code"]="LOCAL_ACCOUNT_TIME_BUDGET"
+            elif kind=="identity":
+                value["response"][0]["teams"]["home"]["id"]=999
+            elif kind=="response":
+                value["response"][0]["predictions"]["win_or_draw"]="true"
+            else:
+                value["response"][0]["predictions"]={}
+        return value
+    monkeypatch.setattr(base,"_api_get",reply)
+    result=base.run_api_exploitation_if_due(statistics_db,**args)
+    trace=result["capabilities"]["predictions"]
+    assert trace["state"]==expected and trace["persisted"]==0
+    receipt=_natural_forecast_pipeline_receipt(app_module,result,now)
+    capability=receipt["coverage"]["capabilities"]["predictions"]
+    assert capability["state"]==("NOT_REQUESTED" if kind=="local" else expected)
+    assert capability["persisted"]==0
+    assert receipt["provider_access"]["state"]=="AUTHENTICATED"
+    assert result["external_calls"]==(1 if kind=="local" else 2) and len(calls)==9
+
+
+
+@pytest.mark.parametrize("unknown",[None,[],"FUTURE_UNKNOWN"])
+def test_natural_forecast_receipt_unknown_state_is_not_received(statistics_db,app_module,monkeypatch,unknown):
+    now,calls,row,args=_forecast_only_setup(statistics_db,app_module,monkeypatch)
+    result=base.run_api_exploitation_if_due(statistics_db,**args)
+    assert result["metrics"]["predictions_inserted"]==1
+    result["capabilities"]["predictions"]["state"]=unknown
+    receipt=_natural_forecast_pipeline_receipt(app_module,result,now)
+    capability=receipt["coverage"]["capabilities"]["predictions"]
+    assert capability["state"]=="UNKNOWN"
+    assert capability["received"]==1 and capability["persisted"]==1 and len(calls)==9
