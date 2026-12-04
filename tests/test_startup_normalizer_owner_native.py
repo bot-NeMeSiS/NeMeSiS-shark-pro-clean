@@ -74,7 +74,7 @@ def _stop(proc,*,group=False):
 
 
 def _waiting_child(lease):
-    script="""import os,resource,sys
+    script=r"""import os,resource,sys
 for kind,cap in ((resource.RLIMIT_AS,48*1024*1024),(resource.RLIMIT_CPU,2),(resource.RLIMIT_CORE,0)):
  soft,hard=resource.getrlimit(kind)
  cap=min([cap]+[n for n in (soft,hard) if n!=resource.RLIM_INFINITY])
@@ -164,7 +164,7 @@ def test_native_existing_index(tmp_path,kind,expected):
 def test_gunicorn_exit1(tmp_path):
     assert len(str(tmp_path/'s').encode())<100
     lease=owner._acquire_process_lease();assert lease is not None
-    script="""import importlib.util,os,sys
+    script=r"""import importlib.util,os,sys
 from pathlib import Path
 from gunicorn.app.base import BaseApplication
 from gunicorn.workers.sync import SyncWorker
