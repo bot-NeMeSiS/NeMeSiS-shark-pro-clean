@@ -2354,7 +2354,7 @@ def _build_sports_pipeline_diagnostics(sports_result, deep_history=None, entity_
                 if "missing" in reason.lower() or "unavailable" in reason.lower()
                 else "NOT_REQUESTED"
             )
-        elif access_state == "ACCESS_FAILED":
+        elif access_state == "ACCESS_FAILED" and access_source == "CURRENT_DEEP_RUN":
             state = "ACCESS_FAILED"
         elif name == "predictions":
             forecast_state = value.get("state")

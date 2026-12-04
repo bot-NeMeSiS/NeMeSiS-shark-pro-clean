@@ -723,3 +723,25 @@ def test_natural_forecast_receipt_unknown_state_is_not_received(statistics_db,ap
     capability=receipt["coverage"]["capabilities"]["predictions"]
     assert capability["state"]=="UNKNOWN"
     assert capability["received"]==1 and capability["persisted"]==1 and len(calls)==9
+
+
+
+def test_natural_forecast_receipt_old_failed_access_cannot_override_current_data(statistics_db,app_module,monkeypatch):
+    now,calls,row,args=_forecast_only_setup(statistics_db,app_module,monkeypatch)
+    original=base._api_get
+    def cached(endpoint,params=None,timeout=18):
+        value=original(endpoint,params,timeout)
+        if endpoint=="status":value["external_calls"]=0
+        return value
+    monkeypatch.setattr(base,"_api_get",cached)
+    result=base.run_api_exploitation_if_due(statistics_db,**args)
+    assert result["metrics"]["predictions_inserted"]==1 and result["external_calls"]==1
+    history={"latest_account":{"ok":False,"external_calls":1,"http_status":401},
+             "latest_run":{"finished_at":(now-timedelta(hours=1)).isoformat()}}
+    receipt=_natural_forecast_pipeline_receipt(app_module,result,now,history)
+    assert receipt["provider_access"]["state"]=="ACCESS_FAILED"
+    assert receipt["provider_access"]["is_current"] is False
+    assert receipt["provider_access"]["source"]=="LAST_PERSISTED_DEEP_SAMPLE"
+    assert receipt["coverage"]["source"]=="CURRENT_DEEP_RUN"
+    assert receipt["coverage"]["capabilities"]["predictions"]["state"]=="RECEIVED"
+    assert len(calls)==9
