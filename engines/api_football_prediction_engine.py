@@ -259,7 +259,10 @@ def sync_prediction(conn, row, transport, now):
                       (received+RECEIPT_TTL).isoformat(), subject["fixture_id"], token))
     else:
         conn.execute(f"UPDATE {TABLE} SET lease_token='',lease_until='' WHERE fixture_id=? AND lease_token=?", (subject["fixture_id"], token))
+    response = payload.get("response")
+    response_count = len(response) if actual and isinstance(response, list) else 0
     return int(status == "AVAILABLE" and actual == 1), None, {"requested": actual == 1, "external_calls": actual,
+        "received": response_count,
         "fixture_id": subject["fixture_id"], "state": status, "received_at": received.isoformat() if actual else None,
         "clock_scope": "RECEIPT_ONLY", "persisted": int(status == "AVAILABLE" and actual == 1)}
 
