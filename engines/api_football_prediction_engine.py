@@ -252,19 +252,21 @@ def sync_prediction(conn, row, transport, now):
         status, forecast = "INVALID_RESPONSE", None
         body = packed({"contract": CONTRACT, "identity": subject, "forecast": None})
     conn.execute("UPDATE api_usage_guard SET estimated_calls=?,actual_calls=? WHERE id=?", (actual, actual, reservation))
+    persisted = 0
     if actual:
-        conn.execute(f"UPDATE {TABLE} SET identity_json=?,received_at=?,status=?,forecast_json=?,payload_hash=?,"
+        written = conn.execute(f"UPDATE {TABLE} SET identity_json=?,received_at=?,status=?,forecast_json=?,payload_hash=?,"
                      "next_due_at=?,lease_token='',lease_until='' WHERE fixture_id=? AND lease_token=?",
                      (packed(subject), received.isoformat(), status, body, hashlib.sha256(body.encode()).hexdigest(),
                       (received+RECEIPT_TTL).isoformat(), subject["fixture_id"], token))
+        persisted = int(status == "AVAILABLE" and written.rowcount == 1)
     else:
         conn.execute(f"UPDATE {TABLE} SET lease_token='',lease_until='' WHERE fixture_id=? AND lease_token=?", (subject["fixture_id"], token))
     response = payload.get("response")
     response_count = len(response) if actual and isinstance(response, list) else 0
-    return int(status == "AVAILABLE" and actual == 1), None, {"requested": actual == 1, "external_calls": actual,
+    return persisted, None, {"requested": actual == 1, "external_calls": actual,
         "received": response_count,
         "fixture_id": subject["fixture_id"], "state": status, "received_at": received.isoformat() if actual else None,
-        "clock_scope": "RECEIPT_ONLY", "persisted": int(status == "AVAILABLE" and actual == 1)}
+        "clock_scope": "RECEIPT_ONLY", "persisted": persisted}
 
 
 def read_predictions(path, *, match_id=None, now=None, limit=6):

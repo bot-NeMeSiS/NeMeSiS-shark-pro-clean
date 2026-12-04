@@ -217,3 +217,69 @@ def test_deep_subject_cannot_borrow_another_fixture_or_new_slot(subject,monkeypa
     monkeypatch.setattr(deep,'_api_get',transport)
     deep.run_api_exploitation_cycle(path,deep_limit=1,max_external_calls=7)
     assert 'predictions' not in calls
+
+
+
+def _change_owned_prediction_claim(path, action):
+    with sqlite3.connect(path) as other:
+        if action == 'changed':
+            other.execute('UPDATE '+prediction.TABLE+' SET lease_token=?,lease_until=? WHERE fixture_id=?',
+                          ('other-owner',(NOW+timedelta(minutes=5)).isoformat(),'123'))
+        elif action == 'deleted':
+            other.execute('DELETE FROM '+prediction.TABLE+' WHERE fixture_id=?',('123',))
+        elif action == 'ignored':
+            other.execute('CREATE TRIGGER owned_ignore_forecast BEFORE UPDATE ON '+prediction.TABLE+
+                          " WHEN NEW.status='AVAILABLE' BEGIN SELECT RAISE(IGNORE); END")
+        return other.execute('SELECT * FROM '+prediction.TABLE+' WHERE fixture_id=?',('123',)).fetchone()
+
+
+@pytest.mark.parametrize('action',['changed','deleted','ignored','unchanged'])
+def test_lost_prediction_write_is_not_reported_persisted(subject,action):
+    path,_=subject;calls=[];after_transport=[]
+    def transport(endpoint,params,timeout):
+        calls.append((endpoint,params,timeout))
+        after_transport.append(_change_owned_prediction_claim(path,action))
+        return response()
+    inserted,error,trace=sync(subject,transport)
+    expected=int(action=='unchanged')
+    assert inserted==expected and error is None
+    assert trace['persisted']==expected
+    assert trace['received']==1 and trace['requested'] is True and trace['external_calls']==1
+    assert trace['state']=='AVAILABLE' and trace['received_at']==NOW.isoformat()
+    assert calls==[('predictions',{'fixture':'123'},4)]
+    with sqlite3.connect(path) as conn:
+        stored=conn.execute('SELECT * FROM '+prediction.TABLE+' WHERE fixture_id=?',('123',)).fetchone()
+        if not expected:assert stored==after_transport[0]
+        else:assert conn.execute('SELECT status,lease_token,lease_until FROM '+prediction.TABLE).fetchone()==('AVAILABLE','','')
+        assert conn.execute("SELECT estimated_calls,actual_calls FROM api_usage_guard WHERE job_key='api_football_prediction'").fetchall()==[(1,1)]
+    assert len(prediction.read_predictions(path,now=NOW))==expected
+
+
+@pytest.mark.parametrize('action',['changed','deleted'])
+def test_actual_deep_runner_persists_the_failed_write_count_without_refund(subject,monkeypatch,action):
+    path,_=subject;calls=[];after_transport=[]
+    monkeypatch.setattr(deep,'_api_football_enabled',lambda:True)
+    def transport(endpoint,params=None,timeout=18):
+        calls.append(endpoint)
+        if endpoint=='status':
+            return {'ok':True,'response':{'subscription':{'plan':'Pro'},'requests':{}},'quota':{}}
+        if endpoint=='predictions':
+            after_transport.append(_change_owned_prediction_claim(path,action))
+            return response()
+        return {'ok':True,'response':[]}
+    monkeypatch.setattr(deep,'_api_get',transport)
+    result=deep.run_api_exploitation_cycle(path,deep_limit=1,fixture_ids=['123'],max_external_calls=7)
+    assert calls.count('predictions')==1 and result['metrics']['external_calls']==len(calls)<=7
+    assert result['metrics']['predictions_inserted']==0
+    trace=result['capabilities']['predictions']
+    assert trace['persisted']==0 and trace['received']==1 and trace['external_calls']==1
+    with sqlite3.connect(path) as conn:
+        stored=conn.execute('SELECT * FROM '+prediction.TABLE+' WHERE fixture_id=?',('123',)).fetchone()
+        assert stored==after_transport[0]
+        runs=conn.execute("SELECT payload_json FROM api_exploitation_runs WHERE scope='deep_enrichment'").fetchall()
+        assert len(runs)==1
+        saved=json.loads(runs[0][0])
+        assert saved['capabilities']['predictions']['persisted']==0
+        assert saved['metrics']['predictions_inserted']==0
+        assert conn.execute("SELECT estimated_calls,actual_calls FROM api_usage_guard WHERE job_key='api_football_prediction'").fetchall()==[(1,1)]
+    assert prediction.read_predictions(path,now=NOW)==[]
