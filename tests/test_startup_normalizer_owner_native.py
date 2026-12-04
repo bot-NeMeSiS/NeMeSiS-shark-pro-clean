@@ -182,14 +182,14 @@ def application(environ,start_response):
  start_response('200 OK',[('Content-Type','text/plain')]);return [b'OWNED']
 class Probe(BaseApplication):
  def load_config(self):
-  for key,value in {'workers':1,'worker_class':OwnedWorker,'bind':'unix:'+sys.argv[3],'preload_app':False,'post_fork':post_fork,'worker_exit':worker_exit,'errorlog':sys.argv[4],'accesslog':None,'graceful_timeout':1}.items():self.cfg.set(key,value)
+  for key,value in {'workers':1,'worker_class':'__main__.OwnedWorker','bind':'unix:'+sys.argv[3],'preload_app':False,'post_fork':post_fork,'worker_exit':worker_exit,'errorlog':sys.argv[4],'accesslog':None,'graceful_timeout':1}.items():self.cfg.set(key,value)
  def load(self):
   os.write(1,b'LOAD\n');return application
 Probe().run()
 """
     proc=subprocess.Popen([sys.executable,'-I','-c',script,str(Path(owner.__file__).resolve()),
         str(owner._lease_path()),str(tmp_path/'s'),str(tmp_path/'g.log')],env={},close_fds=True,
-        stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,start_new_session=True)
+        stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,start_new_session=True)
     try:
         blocked=_read_until(proc,b'EXIT:0')
         assert b'LOAD' not in blocked and b'RUNNING' not in blocked and proc.poll() is None
