@@ -8,7 +8,7 @@ threads = 2
 
 
 def post_worker_init(worker):
-    """Compile the initial client shell before accepting traffic, without rendering."""
+    """Prepare templates and the existing initializer before accepting traffic."""
     app = worker.wsgi
     for name in (
         'home.html', 'base.html', 'components/v936_product.html',
@@ -21,3 +21,18 @@ def post_worker_init(worker):
         'client_app_center.html', 'components/sports_search.html',
     ):
         app.jinja_env.get_template(name)
+
+    # Reuse the complete existing initializer, never a partial init_db call.
+    # Only the actual app:app object loaded by this worker may be initialized.
+    # Exceptions retain the request fallback; this call does not bound readiness time.
+    import sys
+    module = sys.modules.get("app")
+    if module is None or getattr(module, "app", None) is not app:
+        return
+    try:
+        module.initialize_once()
+    except Exception:
+        try:
+            worker.log.warning("Application initialization deferred to existing request fallback")
+        except Exception:
+            pass
