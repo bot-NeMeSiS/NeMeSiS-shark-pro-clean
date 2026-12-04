@@ -36,8 +36,8 @@ def qa_record(event,**extra):
     with open(os.environ["QA_BOOT_TRACE"],"a",encoding="utf-8") as handle:
         handle.write(json.dumps(item,sort_keys=True)+"\n")
 with sqlite3.connect(real.DB_PATH) as c:
-    c.execute("CREATE TABLE owned_confirmed(v)")
-    c.execute("INSERT INTO owned_confirmed VALUES(7)")
+    c.execute("CREATE TABLE IF NOT EXISTS owned_confirmed(v)")
+    c.execute("INSERT INTO owned_confirmed SELECT 7 WHERE NOT EXISTS(SELECT 1 FROM owned_confirmed)")
 original_connect=real.sqlite_connect
 def qa_connect(*args,**kwargs):
     if os.environ["QA_BOOT_MODE"]=="before_connection" and not qa_state["injected"]:
@@ -158,8 +158,12 @@ def test_real_bootstrap_precedes_wsgi_and_preserves_fallback(tmp_path,mode):
                     assert time.monotonic()<deadline
                     assert process.poll() is None
                     time.sleep(.02)
-                process.wait(timeout=2)
-                assert process.returncode==3
+                while (tmp_path/"server.log").read_text(encoding="utf-8").count("Booting worker with pid:")<2:
+                    assert time.monotonic()<deadline
+                    assert process.poll() is None
+                    time.sleep(.02)
+                assert process.poll() is None
+                assert "exited with code 1" in (tmp_path/"server.log").read_text(encoding="utf-8")
                 rows=records(trace)
                 assert not any(row["event"]=="WSGI_ENTER" for row in rows)
                 assert not any(row.get("initialized") is True for row in rows)
@@ -169,7 +173,8 @@ def test_real_bootstrap_precedes_wsgi_and_preserves_fallback(tmp_path,mode):
                 assert not network.exists()
                 print('BOOTSTRAP_TIMEOUT '+json.dumps({"owned_cli_timeout_seconds":1,
                     "owned_seed_pause_seconds":4,"master_worker_timeout_observed":True,
-                    "master_exit_code":3,"first_wsgi_entered":False,
+                    "master_still_running":True,"timed_out_worker_exit_code":1,
+                    "replacement_worker_observed":True,"first_wsgi_entered":False,
                     "exception_fallback_prevents_master_timeout":False,
                     "production_adoption_admitted":False},sort_keys=True),flush=True)
                 return
