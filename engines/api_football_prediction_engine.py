@@ -269,6 +269,38 @@ def sync_prediction(conn, row, transport, now):
         "clock_scope": "RECEIPT_ONLY", "persisted": persisted}
 
 
+def _read_predictions_from_connection(conn, *, match_id=None, now, limit=6, native_reader=None):
+    """Existing bounded projection on a caller-owned connection; no transaction ownership."""
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (TABLE,)).fetchone():
+        return []
+    projection = '*'
+    if native_reader is not None:
+        # Scheduler hints only: retain the exact original top12 order, while
+        # malformed/wide cached values never cross into Python unbounded.
+        fields = []
+        for name,bound in (('match_id',27),('received_at',64),('forecast_json',MAX_BYTES),
+                           ('payload_hash',64),('identity_json',MAX_BYTES)):
+            fields.append("CASE WHEN typeof("+name+")='text' AND length(CAST("+name+
+                          " AS BLOB))<="+str(bound)+" THEN "+name+" END AS "+name)
+        projection = ','.join(fields)
+    rows = conn.execute(f"SELECT {projection} FROM {TABLE} WHERE status='AVAILABLE' " +
+        ("AND match_id=? " if match_id else "") + f"ORDER BY {TABLE}.received_at DESC LIMIT 12",
+        (match_id,) if match_id else ()).fetchall()
+    result = []
+    for row in rows:
+        received, subject = clock(row["received_at"]), (native_reader or canonical)(conn, row["match_id"], now)
+        body = row["forecast_json"] or ""
+        if (not received or not 0 <= (now-received).total_seconds() < RECEIPT_TTL.total_seconds()
+                or not subject or len(body.encode()) > MAX_BYTES
+                or hashlib.sha256(body.encode()).hexdigest() != row["payload_hash"]):
+            continue
+        data = json.loads(body)
+        if data.get("contract") != CONTRACT or data.get("identity") != subject or packed(subject) != row["identity_json"]:
+            continue
+        result.append({**subject, **data["forecast"], "received_at": received.isoformat(), "clock_scope": "RECEIPT_ONLY"})
+    return result[:max(0, min(6, limit))]
+
+
 def read_predictions(path, *, match_id=None, now=None, limit=6):
     """Existing-file/RO only: no schema, provider, approval, or clock refresh."""
     now = clock(now) if now is not None else utc_now()
@@ -279,23 +311,6 @@ def read_predictions(path, *, match_id=None, now=None, limit=6):
         with closing(sqlite3.connect(target.as_uri()+"?mode=ro", uri=True, timeout=.3)) as conn:
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA query_only=ON");conn.execute("BEGIN")
-            if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (TABLE,)).fetchone():
-                return []
-            rows = conn.execute(f"SELECT * FROM {TABLE} WHERE status='AVAILABLE' " +
-                ("AND match_id=? " if match_id else "") + "ORDER BY received_at DESC LIMIT 12",
-                (match_id,) if match_id else ()).fetchall()
-            result = []
-            for row in rows:
-                received, subject = clock(row["received_at"]), canonical(conn, row["match_id"], now)
-                body = row["forecast_json"] or ""
-                if (not received or not 0 <= (now-received).total_seconds() < RECEIPT_TTL.total_seconds()
-                        or not subject or len(body.encode()) > MAX_BYTES
-                        or hashlib.sha256(body.encode()).hexdigest() != row["payload_hash"]):
-                    continue
-                data = json.loads(body)
-                if data.get("contract") != CONTRACT or data.get("identity") != subject or packed(subject) != row["identity_json"]:
-                    continue
-                result.append({**subject, **data["forecast"], "received_at": received.isoformat(), "clock_scope": "RECEIPT_ONLY"})
-            return result[:max(0, min(6, limit))]
+            return _read_predictions_from_connection(conn,match_id=match_id,now=now,limit=limit)
     except (sqlite3.Error, ValueError, TypeError, KeyError, OSError):
         return []
