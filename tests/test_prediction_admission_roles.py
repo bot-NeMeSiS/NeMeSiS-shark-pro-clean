@@ -557,3 +557,124 @@ def test_natural_forecasts_cannot_displace_the_existing_price_refresh(statistics
         assert result["deep_enrichment"]["metrics"]["predictions_inserted"]==1
         assert result["deep_external_calls"]==2 and len(calls)==9
     assert ticks[0]<=16
+
+
+
+def _natural_forecast_pipeline_receipt(app, result, now, history=None):
+    from tools.render_cron_master_tick import sanitized_sports_pipeline
+    stamp=now.isoformat()
+    run={"ok":True,"status":"OK","deep_enrichment":result,"finished_at":stamp}
+    diagnostics=app._build_sports_pipeline_diagnostics(run,history or {})
+    compact=app._cron_compact_payload("sports_sync",{"ok":True,"sports_pipeline":diagnostics},stamp,stamp)
+    return sanitized_sports_pipeline(compact,"owned-secret-canary")
+
+
+@pytest.mark.parametrize("observation",["account","forecast"])
+def test_natural_forecast_receipt_preserves_observed_success(statistics_db,app_module,monkeypatch,observation):
+    now,calls,row,args=_forecast_only_setup(statistics_db,app_module,monkeypatch)
+    result=base.run_api_exploitation_if_due(statistics_db,**args)
+    assert result["metrics"]["predictions_inserted"]==1 and len(calls)==9
+    receipt=_natural_forecast_pipeline_receipt(app_module,result,now)
+    if observation=="account":
+        assert receipt["provider_access"]["state"]=="AUTHENTICATED"
+        assert receipt["provider_access"]["authenticated"] is True
+    else:
+        item=receipt["coverage"]["capabilities"]["predictions"]
+        assert item["received"]==1 and item["persisted"]==1
+        assert item["state"]=="RECEIVED"
+    assert "owned-secret-canary" not in str(receipt)
+
+
+def test_natural_forecast_receipt_shared_deferral_is_not_failed_access(statistics_db,app_module,monkeypatch):
+    now,calls,row,args=_forecast_only_setup(statistics_db,app_module,monkeypatch)
+    from engines import api_usage_guard_engine as usage
+    with sqlite3.connect(statistics_db) as conn:
+        conn.execute("INSERT INTO api_usage_guard(provider,window_key,job_key,estimated_calls,actual_calls,status,created_at) VALUES(?,?,?,?,?,?,?)",
+            ("api_football",now.astimezone(usage.TZ).date().isoformat(),"owned-filled-budget",100000,100000,"ALLOWED",now.isoformat()))
+    result=base.run_api_exploitation_if_due(statistics_db,**args)
+    assert result["external_calls"]==0 and len(calls)==7
+    receipt=_natural_forecast_pipeline_receipt(app_module,result,now)
+    assert receipt["provider_access"]["state"]=="NOT_CHECKED"
+    assert receipt["provider_access"]["authenticated"] is None
+
+
+def test_natural_forecast_receipt_keeps_an_actual_failed_access(statistics_db,app_module,monkeypatch):
+    now,calls,row,args=_forecast_only_setup(statistics_db,app_module,monkeypatch)
+    original=base._api_get
+    def failed(endpoint,params=None,timeout=18):
+        if endpoint=="status":
+            calls.append((endpoint,params))
+            return {"ok":False,"http_status":401,"external_calls":1,"response":[],"error":"owned-secret-canary"}
+        return original(endpoint,params,timeout)
+    monkeypatch.setattr(base,"_api_get",failed)
+    result=base.run_api_exploitation_if_due(statistics_db,**args)
+    assert result["external_calls"]==1 and len(calls)==8
+    receipt=_natural_forecast_pipeline_receipt(app_module,result,now)
+    assert receipt["provider_access"]["state"]=="ACCESS_FAILED"
+    assert receipt["provider_access"]["authenticated"] is False
+    assert "owned-secret-canary" not in str(receipt)
+
+
+@pytest.mark.parametrize("cached_ok",[False,True])
+def test_natural_forecast_receipt_zero_call_account_is_not_current_access(statistics_db,app_module,monkeypatch,cached_ok):
+    now,calls,row,args=_forecast_only_setup(statistics_db,app_module,monkeypatch)
+    original=base._api_get
+    def local(endpoint,params=None,timeout=18):
+        value=original(endpoint,params,timeout)
+        if endpoint=="status":
+            value.update(ok=cached_ok,external_calls=0,http_status=200 if cached_ok else 0)
+            if not cached_ok:value["reason_code"]="LOCAL_ACCOUNT_TIME_BUDGET"
+        return value
+    monkeypatch.setattr(base,"_api_get",local)
+    result=base.run_api_exploitation_if_due(statistics_db,**args)
+    receipt=_natural_forecast_pipeline_receipt(app_module,result,now)
+    assert receipt["provider_access"]["state"]=="NOT_CHECKED"
+    assert receipt["provider_access"]["authenticated"] is None
+    assert result["external_calls"]==int(cached_ok)
+    assert len(calls)==8+int(cached_ok)
+
+
+def test_natural_forecast_receipt_empty_response_is_known_empty(statistics_db,app_module,monkeypatch):
+    now,calls,row,args=_forecast_only_setup(statistics_db,app_module,monkeypatch)
+    original=base._api_get
+    def empty(endpoint,params=None,timeout=18):
+        value=original(endpoint,params,timeout)
+        if endpoint=="predictions" and params=={"fixture":"99003"}:
+            value["response"]=[];value["raw"]["response"]=[]
+        return value
+    monkeypatch.setattr(base,"_api_get",empty)
+    result=base.run_api_exploitation_if_due(statistics_db,**args)
+    receipt=_natural_forecast_pipeline_receipt(app_module,result,now)
+    assert result["capabilities"]["predictions"]["state"]=="NO_DATA"
+    item=receipt["coverage"]["capabilities"]["predictions"]
+    assert item["received"]==0 and item["persisted"]==0 and item["state"]=="EMPTY_RESPONSE"
+    assert len(calls)==9
+
+
+
+@pytest.mark.parametrize("count",[None,False,"0",-1,2])
+def test_natural_forecast_receipt_unverified_count_is_not_current_access(statistics_db,app_module,monkeypatch,count):
+    now,calls,row,args=_forecast_only_setup(statistics_db,app_module,monkeypatch)
+    result=base.run_api_exploitation_if_due(statistics_db,**args)
+    result["capabilities"]["account"]["external_calls"]=count
+    receipt=_natural_forecast_pipeline_receipt(app_module,result,now)
+    assert receipt["provider_access"]["authenticated"] is None
+    assert receipt["provider_access"]["is_current"] is False
+    assert len(calls)==9
+
+
+def test_natural_forecast_receipt_historical_access_stays_historical(statistics_db,app_module,monkeypatch):
+    now,calls,row,args=_forecast_only_setup(statistics_db,app_module,monkeypatch)
+    from engines import api_usage_guard_engine as usage
+    with sqlite3.connect(statistics_db) as conn:
+        conn.execute("INSERT INTO api_usage_guard(provider,window_key,job_key,estimated_calls,actual_calls,status,created_at) VALUES(?,?,?,?,?,?,?)",
+            ("api_football",now.astimezone(usage.TZ).date().isoformat(),"owned-filled-budget",100000,100000,"ALLOWED",now.isoformat()))
+    result=base.run_api_exploitation_if_due(statistics_db,**args)
+    history={"latest_account":{"ok":True,"external_calls":1,"http_status":200},
+             "latest_run":{"finished_at":(now-timedelta(hours=1)).isoformat()}}
+    receipt=_natural_forecast_pipeline_receipt(app_module,result,now,history)
+    access=receipt["provider_access"]
+    assert access["state"]=="AUTHENTICATED" and access["authenticated"] is True
+    assert access["is_current"] is False and access["source"]=="LAST_PERSISTED_DEEP_SAMPLE"
+    assert receipt["provider_access_freshness"]=="LAST_OBSERVED_NOT_CURRENT"
+    assert result["external_calls"]==0 and len(calls)==7

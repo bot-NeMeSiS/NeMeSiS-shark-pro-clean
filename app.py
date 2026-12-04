@@ -2234,6 +2234,8 @@ def _build_sports_pipeline_diagnostics(sports_result, deep_history=None, entity_
 
     current_account = deep.get("account")
     current_account = dict(current_account) if isinstance(current_account, dict) else {}
+    if not current_account and isinstance(current_capabilities.get("account"), dict):
+        current_account = dict(current_capabilities["account"])
     historical_account = deep_history.get("latest_account")
     historical_account = (
         dict(historical_account)
@@ -2241,21 +2243,20 @@ def _build_sports_pipeline_diagnostics(sports_result, deep_history=None, entity_
         else {}
     )
 
-    def account_checked(account, capabilities):
-        trace = capabilities.get("account")
-        if isinstance(trace, dict):
-            return True
+    def account_checked(account):
+        # A trace alone, cache hit or unverified explicit call counter is not
+        # a new single-status observation. Historical evidence keeps its scope.
         if not account:
+            return False
+        if "external_calls" in account and (
+                type(account["external_calls"]) is not int or account["external_calls"] != 1):
             return False
         if bool(account.get("ok")) or as_int(account.get("http_status"), 0) > 0:
             return True
         return bool(account.get("configured") and account.get("error"))
 
-    current_account_checked = account_checked(current_account, current_capabilities)
-    historical_account_checked = account_checked(
-        historical_account,
-        historical_capabilities,
-    )
+    current_account_checked = account_checked(current_account)
+    historical_account_checked = account_checked(historical_account)
     if current_account_checked:
         observed_account = current_account
         access_source = "CURRENT_DEEP_RUN"
