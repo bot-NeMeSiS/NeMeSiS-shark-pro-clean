@@ -611,6 +611,33 @@ def _persist_fixture(conn, item, event, observed_at, snapshot_callback=None):
             "capture_reason": capture_reason, "callback_errors": callback_errors, "quote_updated_at": update_text if valid else None}
 
 
+def _settle_usage(conn, reservation, feature_day, reserved, actual_calls, *, release_unused):
+    """Settle the admitted run once on its owned connection, even after a write error.
+
+    Never retry a provider request or refund a physical attempt. Unknown settlement
+    remains explicit; an uncertain commit may have released known unused slots,
+    but every charged attempt stays covered. Error-interrupted loops release none.
+    """
+    try:
+        conn.execute('PRAGMA busy_timeout='+str(sqlite_busy_timeout(500)))
+        with conn:
+            guard = conn.execute('UPDATE api_usage_guard SET actual_calls=? WHERE id=?', (actual_calls,reservation))
+            daily = conn.execute(f'UPDATE {DAILY_TABLE} SET actual_calls=actual_calls+?,updated_at=? WHERE day_utc=?',
+                                 (actual_calls,_stamp(_now()),feature_day))
+            if guard.rowcount != 1 or daily.rowcount != 1:
+                raise sqlite3.OperationalError('usage reservation no longer bound')
+            if release_unused and actual_calls < reserved:
+                delta = reserved-actual_calls
+                conn.execute('UPDATE api_usage_guard SET estimated_calls=? WHERE id=?', (actual_calls,reservation))
+                conn.execute(f'UPDATE {DAILY_TABLE} SET estimated_calls=MAX(0,estimated_calls-?),updated_at=? WHERE day_utc=?',
+                             (delta,_stamp(_now()),feature_day))
+        return 'PERSISTED'
+    except CronTimeBudget:
+        return 'TIME_BUDGET'
+    except (sqlite3.Error,OSError,ValueError,TypeError,OverflowError):
+        return 'UNKNOWN'
+
+
 def refresh_api_football_odds_if_due(db_path, *, limit=None, env=None, transport=None, snapshot_callback=None):
     """Refresh only due, upcoming API-Football fixtures; never force-bypass cache or caps."""
     env = os.environ if env is None else env
@@ -664,106 +691,108 @@ def refresh_api_football_odds_if_due(db_path, *, limit=None, env=None, transport
             result.update(skipped=False, selected_fixture_ids=[item["fixture_id"] for item in selected])
             caller = transport or _api_get
             stop = False
-            for item in selected:
-                if exhausted() or stop:
-                    with conn:
-                        result["items"].append(_finish(conn, item, "TIME_BUDGET" if not stop else "DEFERRED_PROVIDER_FAILURE",
-                                                        cfg, _now(), observed=False))
-                    continue
-                try:
-                    payload = caller("odds", {"fixture": item["fixture_id"]}, timeout=4)
-                    if isinstance(payload, dict) and type(payload.get("external_calls")) is int and payload["external_calls"] == 0:
+            loop_finished = False
+            result['local_usage_settlement'] = 'PENDING'
+            try:
+                for item in selected:
+                    if exhausted() or stop:
                         with conn:
-                            result["items"].append(_finish(conn, item, "OFFLINE_SAFE", cfg, _now(), observed=False))
+                            result["items"].append(_finish(conn, item, "TIME_BUDGET" if not stop else "DEFERRED_PROVIDER_FAILURE",
+                                                            cfg, _now(), observed=False))
                         continue
-                    result["external_calls"] += 1
-                except CronTimeBudget as exc:
-                    if getattr(exc,"reason_code","").startswith("LOCAL_ACCOUNT_"):
-                        result["reason_code"] = exc.reason_code
-                    attempted_calls = max(0, int(getattr(exc, "external_calls", 0) or 0))
-                    result["external_calls"] += attempted_calls
-                    result["provider_http_statuses"].extend([None] * attempted_calls)
-                    with conn:
-                        result["items"].append(_finish(conn, item, "TIME_BUDGET", cfg, _now(), observed=False))
-                    continue
-                except Exception:
-                    # _api_get returns transport failures as closed error labels;
-                    # an unexpected transport exception is conservatively charged.
-                    result["external_calls"] += 1
-                    payload = {"ok": False, "error": "PROVIDER_RESPONSE"}
+                    try:
+                        payload = caller("odds", {"fixture": item["fixture_id"]}, timeout=4)
+                        if isinstance(payload, dict) and type(payload.get("external_calls")) is int and payload["external_calls"] == 0:
+                            with conn:
+                                result["items"].append(_finish(conn, item, "OFFLINE_SAFE", cfg, _now(), observed=False))
+                            continue
+                        result["external_calls"] += 1
+                    except CronTimeBudget as exc:
+                        if getattr(exc,"reason_code","").startswith("LOCAL_ACCOUNT_"):
+                            result["reason_code"] = exc.reason_code
+                        attempted_calls = max(0, int(getattr(exc, "external_calls", 0) or 0))
+                        result["external_calls"] += attempted_calls
+                        result["provider_http_statuses"].extend([None] * attempted_calls)
+                        with conn:
+                            result["items"].append(_finish(conn, item, "TIME_BUDGET", cfg, _now(), observed=False))
+                        continue
+                    except Exception:
+                        # _api_get returns transport failures as closed error labels;
+                        # an unexpected transport exception is conservatively charged.
+                        result["external_calls"] += 1
+                        payload = {"ok": False, "error": "PROVIDER_RESPONSE"}
 
-                http_status = payload.get("http_status") if isinstance(payload, dict) else None
-                if type(http_status) is not int or not 100 <= http_status <= 599:
-                    http_status = None
-                result["provider_http_statuses"].append(http_status)
-                observed_http = result["provider_http_statuses"]
-                result["provider_http"] = (
-                    observed_http[0]
-                    if observed_http and observed_http[0] is not None
-                    and all(status == observed_http[0] for status in observed_http)
-                    else None
-                )
+                    http_status = payload.get("http_status") if isinstance(payload, dict) else None
+                    if type(http_status) is not int or not 100 <= http_status <= 599:
+                        http_status = None
+                    result["provider_http_statuses"].append(http_status)
+                    observed_http = result["provider_http_statuses"]
+                    result["provider_http"] = (
+                        observed_http[0]
+                        if observed_http and observed_http[0] is not None
+                        and all(status == observed_http[0] for status in observed_http)
+                        else None
+                    )
 
-                observed_at = _now()
-                result.update(provider_observation_current=True, provider_observed_at=_stamp(observed_at))
-                if not isinstance(payload, dict) or (payload.get("ok") and not isinstance(payload.get("response"), list)):
-                    payload = {"ok": False, "errors": {"response": "INVALID_RESPONSE_SHAPE"}}
-                if not payload.get("ok"):
-                    failure = _failure(payload)
-                    with conn:
-                        result["items"].append(_finish(conn, item, "PROVIDER_FAILURE_" + failure, cfg,
-                                                        observed_at, failure=failure, observed=True))
-                    result["failure_categories"] = sorted(set(result.get("failure_categories", []) + [failure]))
-                    stop = failure in GLOBAL_FAILURES
-                    continue
+                    observed_at = _now()
+                    result.update(provider_observation_current=True, provider_observed_at=_stamp(observed_at))
+                    if not isinstance(payload, dict) or (payload.get("ok") and not isinstance(payload.get("response"), list)):
+                        payload = {"ok": False, "errors": {"response": "INVALID_RESPONSE_SHAPE"}}
+                    if not payload.get("ok"):
+                        failure = _failure(payload)
+                        with conn:
+                            result["items"].append(_finish(conn, item, "PROVIDER_FAILURE_" + failure, cfg,
+                                                            observed_at, failure=failure, observed=True))
+                        result["failure_categories"] = sorted(set(result.get("failure_categories", []) + [failure]))
+                        stop = failure in GLOBAL_FAILURES
+                        continue
 
-                responses = payload.get("response")
-                if len(responses) > 20 or any(not isinstance(row, dict) for row in responses):
-                    with conn:
-                        result["items"].append(_finish(conn, item, "PROVIDER_FAILURE_INVALID_RESPONSE", cfg,
-                                                        observed_at, failure="PROVIDER_RESPONSE", observed=True))
-                    result["failure_categories"] = sorted(set(result.get("failure_categories", []) + ["PROVIDER_RESPONSE"]))
-                    continue
-                matches = [row for row in responses if isinstance(row.get("fixture"), dict)
-                           and str(row["fixture"].get("id") or "") == item["fixture_id"]]
-                if len(matches) > 1:
-                    outcome = {"status": "INVALID_RESPONSE", "inserted": 0, "valid": 0, "skipped": 0, "callback_errors": 0,
-                               "capture_reason": "INVALID_FIXTURE_RESPONSE"}
-                elif not matches:
-                    outcome = {"status": "NO_DATA", "inserted": 0, "valid": 0, "skipped": 0, "callback_errors": 0,
-                               "capture_reason": "FIXTURE_NOT_RETURNED" if responses else "EMPTY_PROVIDER_RESPONSE"}
-                else:
-                    with conn:
-                        outcome = _persist_fixture(conn, item, matches[0], observed_at, snapshot_callback)
-                if outcome["status"] == "INVALID_RESPONSE":
-                    with conn:
-                        finished = _finish(conn, item, "PROVIDER_FAILURE_INVALID_RESPONSE", cfg,
-                                           observed_at, failure="PROVIDER_RESPONSE", observed=True)
-                        finished["capture_reason"] = outcome["capture_reason"]
-                        result["items"].append(finished)
-                    result["failure_categories"] = sorted(set(result.get("failure_categories", []) + ["PROVIDER_RESPONSE"]))
-                else:
-                    with conn:
-                        finished = _finish(conn, item, outcome["status"], cfg, observed_at,
-                                           observed=True, inserted=outcome["inserted"],
-                                           quote_updated_at=outcome.get("quote_updated_at"))
-                        finished.update({"capture_reason": outcome["capture_reason"],
-                                         "bookmakers_received": len(matches[0].get("bookmakers") or []) if matches else 0,
-                                         "bookmakers_with_1x2": outcome["valid"],
-                                         "market_forecast_snapshot_errors": outcome["callback_errors"]})
-                        result["items"].append(finished)
-                    result["snapshots_inserted"] += outcome["inserted"]
-                    result["bookmakers_with_1x2"] = result.get("bookmakers_with_1x2", 0) + outcome["valid"]
+                    responses = payload.get("response")
+                    if len(responses) > 20 or any(not isinstance(row, dict) for row in responses):
+                        with conn:
+                            result["items"].append(_finish(conn, item, "PROVIDER_FAILURE_INVALID_RESPONSE", cfg,
+                                                            observed_at, failure="PROVIDER_RESPONSE", observed=True))
+                        result["failure_categories"] = sorted(set(result.get("failure_categories", []) + ["PROVIDER_RESPONSE"]))
+                        continue
+                    matches = [row for row in responses if isinstance(row.get("fixture"), dict)
+                               and str(row["fixture"].get("id") or "") == item["fixture_id"]]
+                    if len(matches) > 1:
+                        outcome = {"status": "INVALID_RESPONSE", "inserted": 0, "valid": 0, "skipped": 0, "callback_errors": 0,
+                                   "capture_reason": "INVALID_FIXTURE_RESPONSE"}
+                    elif not matches:
+                        outcome = {"status": "NO_DATA", "inserted": 0, "valid": 0, "skipped": 0, "callback_errors": 0,
+                                   "capture_reason": "FIXTURE_NOT_RETURNED" if responses else "EMPTY_PROVIDER_RESPONSE"}
+                    else:
+                        with conn:
+                            outcome = _persist_fixture(conn, item, matches[0], observed_at, snapshot_callback)
+                    if outcome["status"] == "INVALID_RESPONSE":
+                        with conn:
+                            finished = _finish(conn, item, "PROVIDER_FAILURE_INVALID_RESPONSE", cfg,
+                                               observed_at, failure="PROVIDER_RESPONSE", observed=True)
+                            finished["capture_reason"] = outcome["capture_reason"]
+                            result["items"].append(finished)
+                        result["failure_categories"] = sorted(set(result.get("failure_categories", []) + ["PROVIDER_RESPONSE"]))
+                    else:
+                        with conn:
+                            finished = _finish(conn, item, outcome["status"], cfg, observed_at,
+                                               observed=True, inserted=outcome["inserted"],
+                                               quote_updated_at=outcome.get("quote_updated_at"))
+                            finished.update({"capture_reason": outcome["capture_reason"],
+                                             "bookmakers_received": len(matches[0].get("bookmakers") or []) if matches else 0,
+                                             "bookmakers_with_1x2": outcome["valid"],
+                                             "market_forecast_snapshot_errors": outcome["callback_errors"]})
+                            result["items"].append(finished)
+                        result["snapshots_inserted"] += outcome["inserted"]
+                        result["bookmakers_with_1x2"] = result.get("bookmakers_with_1x2", 0) + outcome["valid"]
 
-            with conn:
-                conn.execute("UPDATE api_usage_guard SET actual_calls=? WHERE id=?", (result["external_calls"], reservation))
-                conn.execute(f"UPDATE {DAILY_TABLE} SET actual_calls=actual_calls+?,updated_at=? WHERE day_utc=?",
-                             (result["external_calls"], _stamp(_now()), feature_day))
-                if result["external_calls"] < reserved:
-                    delta = reserved - result["external_calls"]
-                    conn.execute("UPDATE api_usage_guard SET estimated_calls=? WHERE id=?", (result["external_calls"], reservation))
-                    conn.execute(f"UPDATE {DAILY_TABLE} SET estimated_calls=MAX(0,estimated_calls-?),updated_at=? WHERE day_utc=?",
-                                 (delta, _stamp(_now()), feature_day))
+                loop_finished = True
+            finally:
+                settled = _settle_usage(conn, reservation, feature_day, reserved,
+                                        result['external_calls'], release_unused=loop_finished)
+                result['local_usage_settlement'] = settled
+                if settled != 'PERSISTED':
+                    result.update(ok=False, status='TIME_BUDGET' if settled == 'TIME_BUDGET' else 'LOCAL_STORAGE_UNAVAILABLE',
+                                  errors=['API_FOOTBALL_ODDS_USAGE_SETTLEMENT_UNCONFIRMED'])
     except CronTimeBudget as exc:
         result["external_calls"] += max(0, int(getattr(exc, "external_calls", 0) or 0))
         result["status"] = "TIME_BUDGET"
@@ -775,7 +804,11 @@ def refresh_api_football_odds_if_due(db_path, *, limit=None, env=None, transport
     result["fixtures_count"] = sum(item["status"] == "AVAILABLE" for item in items)
     result["failed_count"] = sum(item["status"].startswith("PROVIDER_FAILURE_") for item in items)
     result["data_contributed"] = result["snapshots_inserted"] > 0
-    if result["failed_count"]:
+    if result['status'] in {'LOCAL_STORAGE_UNAVAILABLE','TIME_BUDGET'}:
+        # A committed quote is still data; it does not prove usage settlement.
+        result.update(ok=False,
+                      status='PARTIAL' if result['data_contributed'] else result['status'])
+    elif result["failed_count"]:
         result.update(ok=result["data_contributed"], status="PARTIAL" if result["data_contributed"] else "PROVIDER_FAILURE",
                       errors=result.get("failure_categories") or ["PROVIDER_RESPONSE"])
     elif result["data_contributed"]:

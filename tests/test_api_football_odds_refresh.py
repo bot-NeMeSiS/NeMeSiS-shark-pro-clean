@@ -415,3 +415,131 @@ def test_verified_account_allocation_unblocks_existing_odds_runner(store):
     assert status["local_daily_budget"]==500
     assert status["local_daily_remaining_estimate"]==401
     assert status["account_policy_mode"]=="VERIFIED_NATURAL_CAPACITY"
+
+@pytest.mark.parametrize('action',['ABORT','ROLLBACK'])
+def test_canonical_storage_failure_keeps_actual_transport_in_existing_usage_ledgers(store,action):
+    with sqlite3.connect(store) as conn:
+        conn.execute("CREATE TRIGGER own_fail_1x2 BEFORE INSERT ON odds_snapshots WHEN NEW.market='1x2' BEGIN SELECT RAISE("+action+",'OWNED_STORAGE_FAILURE'); END")
+    calls=[]
+    def transport(endpoint,params,timeout):calls.append((endpoint,params,timeout));return payload()
+    result=odds.refresh_api_football_odds_if_due(store,env=ENV,transport=transport)
+    assert calls==[('odds',{'fixture':'501'},4)]
+    assert result['external_calls']==1 and result['provider_http']==200
+    assert result['status']=='LOCAL_STORAGE_UNAVAILABLE' and result['snapshots_inserted']==0
+    with sqlite3.connect(store) as conn:
+        assert conn.execute('SELECT COUNT(*) FROM odds_snapshots').fetchone()[0]==0
+        assert conn.execute('SELECT estimated_calls,actual_calls FROM '+odds.DAILY_TABLE).fetchall()==[(1,1)]
+        assert conn.execute('SELECT estimated_calls,actual_calls FROM api_usage_guard').fetchall()==[(1,1)]
+
+
+@pytest.mark.parametrize('bad',['daily_write_denied','guard_deleted'])
+def test_usage_settlement_unknown_keeps_reservation_and_never_masks_committed_quote(store,bad):
+    with sqlite3.connect(store) as conn:
+        odds._ensure_schema(conn)
+        if bad=='daily_write_denied':
+            conn.execute('CREATE TRIGGER own_deny_usage BEFORE UPDATE OF actual_calls ON '+odds.DAILY_TABLE+" BEGIN SELECT RAISE(ABORT,'OWNED_USAGE_DENIAL'); END")
+    calls=[]
+    def transport(endpoint,params,timeout):
+        calls.append((endpoint,params,timeout))
+        if bad=='guard_deleted':
+            with sqlite3.connect(store) as conn:conn.execute('DELETE FROM api_usage_guard')
+        return payload()
+    result=odds.refresh_api_football_odds_if_due(store,env=ENV,transport=transport)
+    assert calls==[('odds',{'fixture':'501'},4)] and result['external_calls']==1
+    assert result['snapshots_inserted']==1 and result['data_contributed'] is True
+    assert result['local_usage_settlement']=='UNKNOWN' and result['status']=='PARTIAL'
+    assert result['errors']==['API_FOOTBALL_ODDS_USAGE_SETTLEMENT_UNCONFIRMED']
+    with sqlite3.connect(store) as conn:
+        assert conn.execute('SELECT COUNT(*) FROM odds_snapshots').fetchone()[0]==1
+        assert conn.execute('SELECT estimated_calls,actual_calls FROM '+odds.DAILY_TABLE).fetchall()==[(1,0)]
+        guard=conn.execute('SELECT estimated_calls,actual_calls FROM api_usage_guard').fetchall()
+        assert guard==([] if bad=='guard_deleted' else [(1,0)])
+
+
+def test_usage_settlement_obeys_original_remaining_clock_without_new_attempt(store):
+    from engines.cron_request_budget import CronRequestBudget
+    elapsed=[0.0];calls=[]
+    def transport(endpoint,params,timeout):
+        calls.append((endpoint,params,timeout));elapsed[0]=1.0;return payload()
+    with CronRequestBudget(seconds=1,clock=lambda:elapsed[0]):
+        result=odds.refresh_api_football_odds_if_due(store,env=ENV,transport=transport)
+    assert calls==[('odds',{'fixture':'501'},4)] and result['external_calls']==1
+    assert result['local_usage_settlement']=='TIME_BUDGET' and result['status']=='PARTIAL'
+    assert result['snapshots_inserted']==1 and result['errors']==['API_FOOTBALL_ODDS_USAGE_SETTLEMENT_UNCONFIRMED']
+    with sqlite3.connect(store) as conn:
+        assert conn.execute('SELECT estimated_calls,actual_calls FROM '+odds.DAILY_TABLE).fetchall()==[(1,0)]
+        assert conn.execute('SELECT estimated_calls,actual_calls FROM api_usage_guard').fetchall()==[(1,0)]
+
+
+def test_usage_settlement_after_error_does_not_refund_unused_uncertain_reservation(store):
+    kickoff=NOW+timedelta(days=2)
+    with sqlite3.connect(store) as conn:
+        conn.execute("INSERT INTO matches(id,external_id,source,match_date,kickoff_iso,status,home_team,away_team,league_name) VALUES(?,?,?,?,?,?,?,?,?)",
+                     ('af-502','502','API-Football',kickoff.date().isoformat(),kickoff.isoformat(),'NS','Own next home','Own next away','LaLiga QA'))
+        conn.execute("CREATE TRIGGER own_abort_1x2 BEFORE INSERT ON odds_snapshots BEGIN SELECT RAISE(ABORT,'OWNED_STORAGE_FAILURE'); END")
+    calls=[]
+    def transport(endpoint,params,timeout):calls.append((endpoint,params,timeout));return payload()
+    result=odds.refresh_api_football_odds_if_due(store,env=ENV,transport=transport)
+    assert calls==[('odds',{'fixture':'501'},4)] and result['external_calls']==1
+    assert result['local_usage_settlement']=='PERSISTED' and result['status']=='LOCAL_STORAGE_UNAVAILABLE'
+    with sqlite3.connect(store) as conn:
+        assert conn.execute('SELECT estimated_calls,actual_calls FROM '+odds.DAILY_TABLE).fetchall()==[(2,1)]
+        assert conn.execute('SELECT estimated_calls,actual_calls FROM api_usage_guard').fetchall()==[(2,1)]
+        assert conn.execute('SELECT COUNT(*) FROM '+odds.STATE_TABLE+' WHERE lease_token IS NOT NULL AND lease_until IS NOT NULL').fetchone()[0]==2
+
+
+@pytest.mark.parametrize('bad',['ledger_denied','deadline'])
+def test_actual_app_odds_aggregation_cannot_hide_usage_uncertainty_as_ok(store,app_module,monkeypatch,bad):
+    from engines.cron_request_budget import CronRequestBudget
+    elapsed=[0.0];calls=[]
+    with sqlite3.connect(store) as conn:
+        odds._ensure_schema(conn)
+        if bad=='ledger_denied':
+            conn.execute('CREATE TRIGGER own_deny_app_usage BEFORE UPDATE OF actual_calls ON '+odds.DAILY_TABLE+" BEGIN SELECT RAISE(ABORT,'OWNED_APP_USAGE_DENIED'); END")
+    def transport(endpoint,params,timeout):
+        calls.append((endpoint,params,timeout))
+        if bad=='deadline':elapsed[0]=1.0
+        return payload()
+    def real_engine(*a,**kw):return odds.refresh_api_football_odds_if_due(store,env=ENV,transport=transport)
+    monkeypatch.setattr(app_module,'refresh_api_football_odds_if_due',real_engine)
+    monkeypatch.setattr(app_module,'odds_enabled',lambda:False)
+    with CronRequestBudget(seconds=1,clock=lambda:elapsed[0]):
+        result=app_module.sync_provider_odds()
+    assert calls==[('odds',{'fixture':'501'},4)]
+    assert result['external_calls']==1 and result['snapshots_inserted']==1
+    assert result['api_football']['local_usage_settlement']==('TIME_BUDGET' if bad=='deadline' else 'UNKNOWN')
+    assert result['status']=='PARTIAL' and result['ok'] is False
+    assert any('USAGE_SETTLEMENT_UNCONFIRMED' in value for value in result['errors'])
+
+def test_uncertain_commit_keeps_known_attempt_charge_without_provider_replay(store,monkeypatch):
+    kickoff=NOW+timedelta(days=2)
+    with sqlite3.connect(store) as conn:
+        conn.execute("INSERT INTO matches(id,external_id,source,match_date,kickoff_iso,status,home_team,away_team,league_name) VALUES(?,?,?,?,?,?,?,?,?)",
+            ('af-502','502','API-Football',kickoff.date().isoformat(),kickoff.isoformat(),'NS','Own next home','Own next away','LaLiga QA'))
+    class AfterCommit(sqlite3.Connection):
+        uncertain=False
+        def execute(self,sql,*a,**kw):
+            value=super().execute(sql,*a,**kw)
+            if sql.startswith('UPDATE api_usage_guard SET actual_calls='):self.uncertain=True
+            return value
+        def __exit__(self,typ,val,tb):
+            value=super().__exit__(typ,val,tb)
+            if typ is None and self.uncertain:
+                self.uncertain=False
+                raise sqlite3.OperationalError('OWNED_AFTER_COMMIT_UNCERTAIN')
+            return value
+    original=sqlite3.connect
+    def owned_connect(*a,**kw):kw['factory']=AfterCommit;return original(*a,**kw)
+    monkeypatch.setattr(odds.sqlite3,'connect',owned_connect)
+    calls=[]
+    def transport(endpoint,params,timeout):
+        calls.append((endpoint,params,timeout))
+        return payload() if params['fixture']=='501' else {'external_calls':0}
+    result=odds.refresh_api_football_odds_if_due(store,env=ENV,transport=transport)
+    assert calls==[('odds',{'fixture':'501'},4),('odds',{'fixture':'502'},4)]
+    assert result['external_calls']==1 and result['snapshots_inserted']==1
+    assert result['local_usage_settlement']=='UNKNOWN' and result['status']=='PARTIAL' and result['ok'] is False
+    with sqlite3.connect(store) as conn:
+        assert conn.execute('SELECT estimated_calls,actual_calls FROM '+odds.DAILY_TABLE).fetchall()==[(1,1)]
+        assert conn.execute('SELECT estimated_calls,actual_calls FROM api_usage_guard').fetchall()==[(1,1)]
+        assert conn.execute('SELECT COUNT(*) FROM odds_snapshots').fetchone()[0]==1
