@@ -62,7 +62,7 @@ original_seed=real._seed_core_unlocked
 def qa_seed():
     qa_state["seed_calls"]+=1
     qa_record("SEED_ENTER")
-    if os.environ["QA_BOOT_MODE"]=="slow_boot_timeout":time.sleep(4)
+    if os.environ["QA_BOOT_MODE"]=="slow_boot_beyond_master_timeout":time.sleep(4)
     if os.environ["QA_BOOT_MODE"]=="locked" and qa_state["seed_calls"]==1:
         Path(os.environ["QA_ENTERED"]).write_text("entered")
         until=time.monotonic()+12
@@ -123,7 +123,7 @@ def get(port,path):
 
 
 @NATIVE
-@pytest.mark.parametrize("mode",["success","before_connection","after_commit","locked","slow_boot_timeout"])
+@pytest.mark.parametrize("mode",["success","before_connection","after_commit","locked","slow_boot_beyond_master_timeout"])
 def test_real_bootstrap_precedes_wsgi_and_preserves_fallback(tmp_path,mode):
     assert "app" not in sys.modules
     database=tmp_path/"boot.sqlite"
@@ -145,39 +145,28 @@ def test_real_bootstrap_precedes_wsgi_and_preserves_fallback(tmp_path,mode):
         QA_LOCK_READY=str(ready),QA_NETWORK_ATTEMPT=str(network))
     cmd=[sys.executable,"-m","gunicorn","--bind=127.0.0.1:"+str(port),
          "--config="+str(ROOT/"gunicorn.conf.py"),"queue_boot_app:application"]
-    if mode=="slow_boot_timeout":cmd[3:3]=["--timeout=1"]
+    if mode=="slow_boot_beyond_master_timeout":cmd[3:3]=["--timeout=1"]
     process=None;holder=None
     with (tmp_path/"server.log").open("w",encoding="utf-8") as log:
         process=subprocess.Popen(cmd,cwd=ROOT,env=env,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
         try:
             deadline=time.monotonic()+18
-            if mode=="slow_boot_timeout":
-                # Shorter owned CLI timeout demonstrates the unchanged master's
-                # boot-kill path; this does not change a service setting.
-                while "WORKER TIMEOUT" not in (tmp_path/"server.log").read_text(encoding="utf-8"):
-                    assert time.monotonic()<deadline
-                    assert process.poll() is None
+            slow_health=None
+            if mode=="slow_boot_beyond_master_timeout":
+                while not any(row["event"]=="SEED_ENTER" for row in records(trace)):
+                    assert time.monotonic()<deadline and process.poll() is None
                     time.sleep(.02)
-                while (tmp_path/"server.log").read_text(encoding="utf-8").count("Booting worker with pid:")<2:
-                    assert time.monotonic()<deadline
-                    assert process.poll() is None
-                    time.sleep(.02)
+                light_started=time.monotonic()
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    health_future=pool.submit(get,port,"/api/health")
+                    admin_future=pool.submit(get,port,"/admin/control-center")
+                    for future in (health_future,admin_future):
+                        with pytest.raises(FutureTimeout):future.result(timeout=.6)
+                    slow_health=health_future.result(timeout=15)
+                    assert admin_future.result(timeout=15)["status"] in (200,302,403)
+                assert time.monotonic()-light_started>1
                 assert process.poll() is None
-                assert "exited with code 1" in (tmp_path/"server.log").read_text(encoding="utf-8")
-                rows=records(trace)
-                assert not any(row["event"]=="WSGI_ENTER" for row in rows)
-                assert not any(row.get("initialized") is True for row in rows)
-                with sqlite3.connect(database) as c:
-                    assert c.execute("PRAGMA integrity_check").fetchone()[0]=="ok"
-                    assert c.execute("SELECT v FROM owned_confirmed").fetchall()==[(7,)]
-                assert not network.exists()
-                print('BOOTSTRAP_TIMEOUT '+json.dumps({"owned_cli_timeout_seconds":1,
-                    "owned_seed_pause_seconds":4,"master_worker_timeout_observed":True,
-                    "master_still_running":True,"timed_out_worker_exit_code":1,
-                    "replacement_worker_observed":True,"first_wsgi_entered":False,
-                    "exception_fallback_prevents_master_timeout":False,
-                    "production_adoption_admitted":False},sort_keys=True),flush=True)
-                return
+                assert "WORKER TIMEOUT" not in (tmp_path/"server.log").read_text(encoding="utf-8")
             while not any(r["event"]=="INITIALIZE_RETURN" for r in records(trace)):
                 assert process.poll() is None, "Owned Gunicorn exited before bootstrap observation"
                 if mode=="locked" and entered.exists():break
@@ -198,7 +187,8 @@ def test_real_bootstrap_precedes_wsgi_and_preserves_fallback(tmp_path,mode):
                 assert admin["status"] in (200,302,403)
             else:
                 health=get(port,"/api/health")
-                assert health=={"status":200,"initialized":mode=="success"}
+                assert health=={"status":200,"initialized":mode in {"success","slow_boot_beyond_master_timeout"}}
+                if slow_health is not None:assert slow_health==health
             # This real dynamic GET is the unchanged retry path in failed modes.
             assert get(port,"/picks")["status"]==200
             if mode!="locked":
@@ -212,7 +202,7 @@ def test_real_bootstrap_precedes_wsgi_and_preserves_fallback(tmp_path,mode):
             before=rows[:first_wsgi]
             end=next(r for r in before if r["event"]=="INITIALIZE_RETURN")
             assert end["closed"]==end["connections"] and not end["seeding_current"]
-            if mode in {"success","locked"}:
+            if mode in {"success","locked","slow_boot_beyond_master_timeout"}:
                 assert end["initialized"] and end["seeded_current"]
                 assert end["seed_calls"]==end["sync_calls"]==1
             else:
@@ -222,7 +212,7 @@ def test_real_bootstrap_precedes_wsgi_and_preserves_fallback(tmp_path,mode):
                 else:assert end["commits"]==0
             final=next(r for r in reversed(rows) if r["event"]=="WSGI_EXIT" and r.get("path")=="/picks")
             assert final["initialized"] and final["seeded_current"]
-            assert final["seed_calls"]==(1 if mode in {"success","locked"} else 2)
+            assert final["seed_calls"]==(1 if mode in {"success","locked","slow_boot_beyond_master_timeout"} else 2)
             assert final["sync_calls"]==1
             with sqlite3.connect(database) as c:
                 assert c.execute("PRAGMA integrity_check").fetchone()[0]=="ok"
@@ -231,7 +221,8 @@ def test_real_bootstrap_precedes_wsgi_and_preserves_fallback(tmp_path,mode):
             assert "OWNED_PRIVATE_BOOT_CANARY" not in (tmp_path/"server.log").read_text(encoding="utf-8")
             print("BOOTSTRAP_NATIVE "+json.dumps({"mode":mode,"bootstrap":end,"after_dynamic":final,
                 "health":health,"provider_network_attempts":0,"integrity":"ok",
-                "successful_boot_delays_light_routes":mode=="locked",
+                "successful_boot_delays_light_routes":mode in {"locked","slow_boot_beyond_master_timeout"},
+                "master_timeout_does_not_bound_initial_hook":mode=="slow_boot_beyond_master_timeout",
                 "same_existing_timeout_and_queue_harness":True,
                 "production_performance_claim":False},sort_keys=True),flush=True)
         finally:
