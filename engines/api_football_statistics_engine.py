@@ -140,6 +140,28 @@ def _identity(match):
 
 
 def _candidates(conn, now, fixture_id=None):
+    """Cooperatively bound pre-admission SELECTs on the collector's own connection."""
+    if exhausted():
+        raise CronTimeBudget()
+    deadline_hit = False
+    def progress():
+        nonlocal deadline_hit
+        if exhausted():
+            deadline_hit = True
+            return 1
+        return 0
+    conn.set_progress_handler(progress, 1000)
+    try:
+        return _candidate_rows(conn, now, fixture_id)
+    except sqlite3.OperationalError as exc:
+        if deadline_hit and getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_INTERRUPT:
+            raise CronTimeBudget() from None
+        raise
+    finally:
+        conn.set_progress_handler(None, 0)
+
+
+def _candidate_rows(conn, now, fixture_id=None):
     """Use proven provider identities, newest evidence first, with bounded reads."""
     found, sources, identities = {}, [], set()
     for table, identity, clock in (
@@ -499,7 +521,8 @@ def refresh_api_football_statistics_if_due(db_path, *, limit=None, env=None, ren
     if cfg["transport"] not in {"batch", "individual"}:
         return {**result, "ok": False, "status": "INVALID_CONFIGURATION", "errors": ["INVALID_STATISTICS_TRANSPORT"]}
     if exhausted():
-        return {**result, "status": "TIME_BUDGET"}
+        return {**result, "status": "TIME_BUDGET", "candidate_scan_performed": False,
+                "eligible_count": None, "due_count": None}
     try:
         with closing(_connect_existing(db_path) if renewal else _connect(db_path)) as conn:
             if renewal and not all(_exists(conn, table) for table in (
@@ -525,6 +548,9 @@ def refresh_api_football_statistics_if_due(db_path, *, limit=None, env=None, ren
                 return {**result, "status": "SKIPPED_NO_API_FOOTBALL_FIXTURE"}
             if renewal and any(len(item["team_ids"]) != 2 for item in candidates):
                 return {**result, "ok": False, "status": "RENEWAL_IDENTITY_UNVERIFIED"}
+            result["due_count"] = None  # Eligibility is known; admission has not completed.
+            if exhausted():
+                return {**result, "status": "TIME_BUDGET"}
             if not renewal:
                 with conn:
                     _ensure_schema(conn)
@@ -612,6 +638,8 @@ def refresh_api_football_statistics_if_due(db_path, *, limit=None, env=None, ren
                 conn.execute("UPDATE api_usage_guard SET actual_calls=? WHERE id=?", (result["external_calls"], reservation))
     except CronTimeBudget:
         result["status"] = "TIME_BUDGET"
+        if result.get("candidate_scan_performed") is not True:
+            result.update(candidate_scan_performed=False, eligible_count=None, due_count=None)
     except (sqlite3.Error, OSError, ValueError, TypeError, OverflowError):
         result.update(ok=False, status="LOCAL_STORAGE_UNAVAILABLE", errors=["STATISTICS_LOCAL_STORAGE_UNAVAILABLE"])
     items = result["items"]
