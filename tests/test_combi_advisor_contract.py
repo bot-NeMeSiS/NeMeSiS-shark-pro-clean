@@ -438,3 +438,28 @@ def test_editorial_quote_does_not_authorize_a_truncated_latest_cohort(db,count,t
         assert 'p1' not in {p['id'] for p in center['candidates']}
         blocked=next(p for p in center['blocked'] if p['id']=='p1')
         assert any('comprobar toda' in reason for reason in blocked['reasons'])
+
+
+
+@pytest.mark.parametrize('scope,label', [
+    ('PROVIDER_QUOTE_TIME', 'Hora de cuota confirmada por proveedor'),
+    ('RECEIPT_ONLY', 'Hora de recepción; hora de cuota no confirmada'),
+    ('RECORDED_QUOTE_TIME', 'Hora registrada; hora original no confirmada'),
+    ('UNVERIFIED_CLOCK', 'Hora disponible; tipo no confirmado'),
+])
+def test_copied_draft_preserves_quote_source_clock_kind_and_full_legs(scope, label):
+    legs = [leg(i, source='API-Football', clock_scope=scope) for i in (1, 2)]
+    original = deepcopy(legs)
+    assert all(item['eligible'] for item in legs)
+    result = eng.preview(legs, '0.10', user={'membership': 'ELITE'}, now=NOW)
+    copied = result['copy_text']
+    assert copied.count('Fuente de cuota: API-Football') == 2
+    assert copied.count(label + ': ' + NOW.isoformat()) == 2
+    if scope != 'PROVIDER_QUOTE_TIME':
+        assert 'Hora de cuota confirmada por proveedor' not in copied
+    for item in original:
+        assert item['match'] in copied and item['selection_label'] in copied
+        assert 'cuota ' + item['odds'] in copied and item['bookmaker'] in copied
+    assert legs == original and result['legs'] == original
+    assert result['total_odds'] == '2.25' and result['stake'] == '0.10'
+    assert result['probability'] is None and result['not_a_bet'] is True

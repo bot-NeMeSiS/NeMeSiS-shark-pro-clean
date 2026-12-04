@@ -18,6 +18,11 @@ from engines.v935_launch_trust_engine import get_odds_freshness, match_kickoff_m
 
 CONTRACT = 'NEMESIS-COMBI-ADVICE-V1'
 MAX_LEGS = 15
+_QUOTE_CLOCK_LABELS = {
+    'PROVIDER_QUOTE_TIME': 'Hora de cuota confirmada por proveedor',
+    'RECEIPT_ONLY': 'Hora de recepción; hora de cuota no confirmada',
+    'RECORDED_QUOTE_TIME': 'Hora registrada; hora original no confirmada',
+}
 RANK = {'FREE': 0, 'PRO': 1, 'ELITE': 2, 'ADMIN': 3}
 
 
@@ -247,7 +252,9 @@ def preview(legs, stake, *, user, now=None):
     evidence = {k: result[k] for k in ('contract', 'legs', 'stake', 'total_odds', 'bookmaker')}
     result['revision'] = hashlib.sha256(json.dumps(evidence, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
     result['copy_text'] = '\n'.join(['Combinada 1X2 · BORRADOR · no es una apuesta', *[
-        f"{i}. {p['match']} · {p['selection_label']} · cuota {p['odds']} · {p['bookmaker']} · {p['observed_at']}"
+        f"{i}. {p['match']} · {p['selection_label']} · cuota {p['odds']} · {p['bookmaker']} · "
+        f"Fuente de cuota: {text(p.get('odds_source'), 120) or 'No identificada'} · "
+        f"{_QUOTE_CLOCK_LABELS.get(text(p.get('quote_clock_scope')), 'Hora disponible; tipo no confirmado')}: {p['observed_at']}"
         for i,p in enumerate(legs,1)], f"Producto orientativo: {total_string} · Importe simulado: {result['stake']} EUR",
         'Confirmar cuotas y condiciones en la casa. Sin beneficio garantizado.'])
     return result

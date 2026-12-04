@@ -174,7 +174,9 @@ def test_actual_combi_clock_is_readable_without_js(clock_probe,browser,width,tmp
     try:
         page.goto("https://owned-combi.invalid/combinadas",wait_until="networkidle")
         preview=page.locator("#combi-preview")
-        assert preview.get_by_text(LABELS["RECEIPT_ONLY"],exact=False).count()==2
+        legs=preview.locator("ol > li")
+        assert legs.count()==2
+        assert legs.get_by_text(LABELS["RECEIPT_ONLY"],exact=False).count()==2
         assert page.locator(".ns-editorial-options").get_by_text(LABELS["RECEIPT_ONLY"],exact=False).count()==2
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         assert page.evaluate("matchMedia('(prefers-reduced-motion: reduce)').matches")
@@ -184,6 +186,16 @@ def test_actual_combi_clock_is_readable_without_js(clock_probe,browser,width,tmp
             if link.evaluate("(e)=>e===document.activeElement"):
                 break
         assert link.evaluate("(e)=>e===document.activeElement")
+        copied=preview.locator("#combi-copy")
+        summary=preview.locator("details:has(#combi-copy) > summary")
+        summary.focus()
+        page.keyboard.press("Enter")
+        assert copied.is_visible()
+        copy_value=copied.input_value()
+        assert copy_value.count(LABELS["RECEIPT_ONLY"]+": "+p["received_at"])==2
+        assert copy_value.count("Fuente de cuota: The Odds API")==2
+        assert "Hora de cuota confirmada por proveedor" not in copy_value
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         assert not blocked
         if width in (320,1440):page.screenshot(path=str(tmp_path/("clock-"+str(width)+".png")),full_page=True)
     finally:
