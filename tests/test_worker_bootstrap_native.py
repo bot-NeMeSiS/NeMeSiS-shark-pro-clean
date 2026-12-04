@@ -50,18 +50,19 @@ def qa_connect(*args,**kwargs):
     qa_connections.append(c)
     return c
 real.sqlite_connect=qa_connect
-original_step=real._startup_step
-def qa_step(name,callback,*args,**kwargs):
-    if os.environ["QA_BOOT_MODE"]==name and not qa_state["injected"]:
+original_catalog=real._seed_catalog_on_connection
+def qa_catalog(connection):
+    if os.environ["QA_BOOT_MODE"]=="after_commit" and not qa_state["injected"]:
         qa_state["injected"]=True
         qa_state["commits_at_injection"]=qa_state["commits"]
         raise RuntimeError("OWNED_PRIVATE_BOOT_CANARY")
-    return original_step(name,callback,*args,**kwargs)
-real._startup_step=qa_step
+    return original_catalog(connection)
+real._seed_catalog_on_connection=qa_catalog
 original_seed=real._seed_core_unlocked
 def qa_seed():
     qa_state["seed_calls"]+=1
     qa_record("SEED_ENTER")
+    if os.environ["QA_BOOT_MODE"]=="slow_boot_timeout":time.sleep(4)
     if os.environ["QA_BOOT_MODE"]=="locked" and qa_state["seed_calls"]==1:
         Path(os.environ["QA_ENTERED"]).write_text("entered")
         until=time.monotonic()+12
@@ -122,7 +123,7 @@ def get(port,path):
 
 
 @NATIVE
-@pytest.mark.parametrize("mode",["success","before_connection","startup_memory_schema","locked"])
+@pytest.mark.parametrize("mode",["success","before_connection","after_commit","locked","slow_boot_timeout"])
 def test_real_bootstrap_precedes_wsgi_and_preserves_fallback(tmp_path,mode):
     assert "app" not in sys.modules
     database=tmp_path/"boot.sqlite"
@@ -144,11 +145,34 @@ def test_real_bootstrap_precedes_wsgi_and_preserves_fallback(tmp_path,mode):
         QA_LOCK_READY=str(ready),QA_NETWORK_ATTEMPT=str(network))
     cmd=[sys.executable,"-m","gunicorn","--bind=127.0.0.1:"+str(port),
          "--config="+str(ROOT/"gunicorn.conf.py"),"queue_boot_app:application"]
+    if mode=="slow_boot_timeout":cmd[3:3]=["--timeout=1"]
     process=None;holder=None
     with (tmp_path/"server.log").open("w",encoding="utf-8") as log:
         process=subprocess.Popen(cmd,cwd=ROOT,env=env,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
         try:
             deadline=time.monotonic()+18
+            if mode=="slow_boot_timeout":
+                # Shorter owned CLI timeout demonstrates the unchanged master's
+                # boot-kill path; this does not change a service setting.
+                while "WORKER TIMEOUT" not in (tmp_path/"server.log").read_text(encoding="utf-8"):
+                    assert time.monotonic()<deadline
+                    assert process.poll() is None
+                    time.sleep(.02)
+                process.wait(timeout=2)
+                assert process.returncode==3
+                rows=records(trace)
+                assert not any(row["event"]=="WSGI_ENTER" for row in rows)
+                assert not any(row.get("initialized") is True for row in rows)
+                with sqlite3.connect(database) as c:
+                    assert c.execute("PRAGMA integrity_check").fetchone()[0]=="ok"
+                    assert c.execute("SELECT v FROM owned_confirmed").fetchall()==[(7,)]
+                assert not network.exists()
+                print('BOOTSTRAP_TIMEOUT '+json.dumps({"owned_cli_timeout_seconds":1,
+                    "owned_seed_pause_seconds":4,"master_worker_timeout_observed":True,
+                    "master_exit_code":3,"first_wsgi_entered":False,
+                    "exception_fallback_prevents_master_timeout":False,
+                    "production_adoption_admitted":False},sort_keys=True),flush=True)
+                return
             while not any(r["event"]=="INITIALIZE_RETURN" for r in records(trace)):
                 assert process.poll() is None, "Owned Gunicorn exited before bootstrap observation"
                 if mode=="locked" and entered.exists():break
@@ -189,7 +213,7 @@ def test_real_bootstrap_precedes_wsgi_and_preserves_fallback(tmp_path,mode):
             else:
                 assert not end["initialized"] and not end["seeded_current"]
                 assert end["seed_calls"]==1 and end["sync_calls"]==0
-                if mode=="startup_memory_schema":assert end["commits_at_injection"]>0
+                if mode=="after_commit":assert end["commits_at_injection"]>0
                 else:assert end["commits"]==0
             final=next(r for r in reversed(rows) if r["event"]=="WSGI_EXIT" and r.get("path")=="/picks")
             assert final["initialized"] and final["seeded_current"]

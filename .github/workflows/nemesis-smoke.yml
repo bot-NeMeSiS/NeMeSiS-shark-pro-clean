@@ -70,9 +70,9 @@ jobs:
           python - <<'PY'
           import xml.etree.ElementTree as ET
           cases = list(ET.parse('data/local_dev/ci-native-worker-bootstrap.xml').getroot().iter('testcase'))
-          assert len(cases) == 4, 'Expected four actual Gunicorn/App/SQLite cases'
+          assert len(cases) == 5, 'Expected five actual Gunicorn/App/SQLite cases, including boot timeout'
           assert all(case.find(kind) is None for case in cases for kind in ('failure', 'error', 'skipped')), 'Native bootstrap cases must execute'
-          print('BOOTSTRAP_NATIVE_CASES=4;SKIPPED=0;REAL_GUNICORN_APP=1')
+          print('BOOTSTRAP_NATIVE_CASES=5;SKIPPED=0;REAL_GUNICORN_APP=1')
           PY
 
   standard:

@@ -24,7 +24,7 @@ def post_worker_init(worker):
 
     # Reuse the complete existing initializer, never a partial init_db call.
     # Only the actual app:app object loaded by this worker may be initialized.
-    # Failure preserves the current request fallback; no new EXIT policy.
+    # Exceptions retain the request fallback. Slow boot still faces the master timeout.
     import sys
     module = sys.modules.get("app")
     if module is None or getattr(module, "app", None) is not app:

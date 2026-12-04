@@ -87,21 +87,23 @@ def test_first_health_and_dynamic_get_do_not_repeat_seed_or_local_sync(boot):
     assert state["seed"]==seed==1 and state["sync"]==sync==1
 
 
-@pytest.mark.parametrize("stage",["before_connection","startup_memory_schema"])
+@pytest.mark.parametrize("stage",["before_connection","after_commit"])
 def test_failed_boot_preserves_existing_request_retry_and_confirmed_work(boot,monkeypatch,stage):
     a,hook,worker,state,fresh=boot;path=fresh("failure")
-    actual_connect=a.sqlite_connect;actual_step=a._startup_step;failed=[]
+    actual_connect=a.sqlite_connect;actual_catalog=a._seed_catalog_on_connection;failed=[]
     if stage=="before_connection":
         def connect(*args,**kwargs):
             if not failed:failed.append(True);raise RuntimeError("OWNED_PRIVATE_BOOT_CANARY")
             return actual_connect(*args,**kwargs)
         monkeypatch.setattr(a,"sqlite_connect",connect)
     else:
-        def step(name,callback,*args,**kwargs):
-            if name==stage and not failed:
-                failed.append(True);raise RuntimeError("OWNED_PRIVATE_BOOT_CANARY")
-            return actual_step(name,callback,*args,**kwargs)
-        monkeypatch.setattr(a,"_startup_step",step)
+        def catalog(connection):
+            if not failed:
+                failed.append(True)
+                assert any(statement.strip().upper()=="COMMIT" for statement in state["sql"])
+                raise RuntimeError("OWNED_PRIVATE_BOOT_CANARY")
+            return actual_catalog(connection)
+        monkeypatch.setattr(a,"_seed_catalog_on_connection",catalog)
     hook(worker)
     assert failed and not a.APP_INITIALIZED and a._SEEDING_DB_PATH is None
     assert a._SEEDED_DB_PATH!=str(path)
