@@ -8,6 +8,7 @@ the shared application guard reserve calls before the request.
 from __future__ import annotations
 
 from contextlib import closing
+from decimal import Decimal
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
@@ -538,7 +539,7 @@ def _claim(conn, candidates, cfg, env, now, *, allocation_evidence=None):
     return selected, reservation, None, len(due), count, now.date().isoformat()
 
 
-def _persist_fixture(conn, item, event, observed_at, snapshot_callback=None):
+def _persist_1x2_fixture(conn, item, event, observed_at, snapshot_callback=None):
     bookmakers = event.get("bookmakers")
     if not isinstance(bookmakers, list) or len(bookmakers) > 60:
         return {"status": "NO_DATA", "inserted": 0, "valid": 0, "skipped": 0, "callback_errors": 0, "capture_reason": "BOOKMAKERS_UNAVAILABLE"}
@@ -609,6 +610,139 @@ def _persist_fixture(conn, item, event, observed_at, snapshot_callback=None):
         "NO_VERIFIED_1X2" if bookmakers else "BOOKMAKERS_UNAVAILABLE")
     return {"status": status, "inserted": inserted, "valid": valid, "skipped": skipped,
             "capture_reason": capture_reason, "callback_errors": callback_errors, "quote_updated_at": update_text if valid else None}
+
+
+def _exact_dc_price(value):
+    raw = str(value).strip().replace(',', '.')
+    if type(value) is bool or len(raw) > 32 or (not re.fullmatch('[0-9]+(?:\\.[0-9]+)?', raw)):
+        return None
+    price = Decimal(raw)
+    if not price.is_finite() or not 1 < price <= 1000:
+        return None
+    rendered = format(price, 'f')
+    return rendered.rstrip('0').rstrip('.') if '.' in rendered else rendered
+
+def _dc_prices(bookmaker):
+    bets = bookmaker.get('bets')
+    if not isinstance(bets, list) or len(bets) > 100:
+        return None
+    candidates = []
+    aliases = {'home/draw': '1X', '1x': '1X', 'draw/away': 'X2', 'x2': 'X2', 'home/away': '12', '12': '12'}
+    for bet in bets:
+        if exhausted():
+            return None
+        if not isinstance(bet, dict):
+            continue
+        name = ''.join(str(bet.get('name') or '').casefold().replace('_', ' ').replace('-', ' ').split())
+        if name != 'doublechance':
+            continue
+        values = bet.get('values')
+        prices = {}
+        if not isinstance(values, list) or len(values) > 30:
+            return None
+        for value in values:
+            if exhausted():
+                return None
+            if not isinstance(value, dict):
+                return None
+            selection = aliases.get(str(value.get('value') or '').strip().casefold())
+            rendered = _exact_dc_price(value.get('odd'))
+            if selection is None or rendered is None:
+                return None
+            if selection in prices and prices[selection] != rendered:
+                return None
+            prices[selection] = rendered
+        if set(prices) != {'1X', 'X2', '12'}:
+            return None
+        market_id = str(bet.get('id') or '')[:80]
+        if type(bet.get('id')) is bool:
+            return None
+        candidates.append((market_id, prices))
+    signatures = {(mid, tuple(sorted(prices.items()))) for mid, prices in candidates}
+    return candidates[0] if candidates and len(signatures) == 1 else None
+
+def _persist_fixture(conn, item, event, observed_at, snapshot_callback=None):
+    result = _persist_1x2_fixture(conn, item, event, observed_at, snapshot_callback)
+    if exhausted():
+        return {**result, 'dc_deferred': 'TIME_BUDGET'}
+    books = event.get('bookmakers')
+    fixture = event.get('fixture')
+    update = _provider_time(event)
+    if result.get('status') == 'INVALID_RESPONSE' or not isinstance(books, list) or len(books) > 60 or (not isinstance(fixture, dict)) or (str(fixture.get('id') or '') != item['fixture_id']) or (update is None):
+        return result
+    columns = {row[1]: row for row in conn.execute('PRAGMA table_info(odds_snapshots)')}
+    if any((name not in columns or columns[name][3] for name in ('home_price', 'draw_price', 'away_price'))):
+        return {**result, 'dc_deferred': 'INCOMPATIBLE_NULL_PRICE_SCHEMA'}
+    groups = {}
+    conflicts = set()
+    for book in books:
+        if exhausted():
+            return {**result, 'dc_deferred': 'TIME_BUDGET'}
+        if not isinstance(book, dict):
+            continue
+        name = str(book.get('name') or '').strip()[:160]
+        parsed = _dc_prices(book)
+        if exhausted():
+            return {**result, 'dc_deferred': 'TIME_BUDGET'}
+        if not name:
+            continue
+        if parsed is None:
+            bets = book.get('bets')
+            explicit_or_unknown = not isinstance(bets, list) or len(bets) > 100 or any((isinstance(bet, dict) and ''.join(str(bet.get('name') or '').casefold().replace('_', ' ').replace('-', ' ').split()) == 'doublechance' for bet in bets))
+            if explicit_or_unknown:
+                conflicts.add(name.casefold())
+            continue
+        book_id = str(book.get('id') or name)[:80]
+        if type(book.get('id')) is bool:
+            conflicts.add(name.casefold())
+            continue
+        mid, prices = parsed
+        key = name.casefold()
+        proposal = (book_id, mid, prices, name)
+        if key in groups and groups[key] != proposal:
+            conflicts.add(key)
+        else:
+            groups[key] = proposal
+    inserted = valid = 0
+    update_text = _stamp(update)
+    room = max(0, 60 - int(result.get('valid') or 0))
+    if room <= 0 or not any((key not in conflicts for key in groups)):
+        return result
+    if exhausted():
+        return {**result, 'dc_deferred': 'TIME_BUDGET'}
+    conn.execute('PRAGMA busy_timeout=' + str(sqlite_busy_timeout(500)))
+    if not conn.in_transaction:
+        conn.execute('BEGIN')
+    conn.execute('SAVEPOINT ns_owned_dc_write')
+    try:
+        for key, (book_id, mid, prices, name) in groups.items():
+            if exhausted():
+                raise CronTimeBudget()
+            if key in conflicts or valid >= room:
+                continue
+            body = {'provider': 'API-Football', 'source': 'API-Football', 'market': 'double_chance', 'market_id': mid, 'bookmaker': name, 'bookmaker_id': book_id, 'prices': prices, 'odds_updated_at': update_text, 'last_update': update_text}
+            packed = json.dumps(body, ensure_ascii=False, separators=(',', ':'))
+            if len(packed.encode('utf-8')) > 5000:
+                continue
+            material = json.dumps(['double_chance', item['fixture_id'], book_id, mid, update_text, sorted(prices.items())], ensure_ascii=False, separators=(',', ':'))
+            sid = hashlib.sha256(material.encode()).hexdigest()[:40]
+            existed = conn.execute('SELECT 1 FROM odds_snapshots WHERE id=?', (sid,)).fetchone()
+            written = conn.execute('INSERT OR IGNORE INTO odds_snapshots\n                    (id,match_id,external_id,source,sport_key,league_name,bookmaker,market,\n                     home_team,away_team,home_price,draw_price,away_price,commence_time,payload_json,created_at)\n                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)', (sid, item['id'], item['fixture_id'], 'API-Football', 'soccer', str(item.get('league_name') or item.get('competition_name') or '')[:160], name, 'double_chance', str(item.get('home_team') or '')[:160], str(item.get('away_team') or '')[:160], None, None, None, str(item.get('kickoff_iso') or item.get('match_date') or '')[:80], packed, _stamp(observed_at)))
+            if written.rowcount != 1 and (not existed):
+                continue
+            inserted += int(written.rowcount == 1)
+            valid += 1
+    except (sqlite3.Error, CronTimeBudget) as exc:
+        if not conn.in_transaction:
+            raise
+        conn.execute('ROLLBACK TO ns_owned_dc_write')
+        conn.execute('RELEASE ns_owned_dc_write')
+        return {**result, 'dc_deferred': 'TIME_BUDGET' if isinstance(exc, CronTimeBudget) else 'STORAGE_UNAVAILABLE'}
+    else:
+        conn.execute('RELEASE ns_owned_dc_write')
+    if not valid:
+        return result
+    return {**result, 'status': 'AVAILABLE', 'inserted': result['inserted'] + inserted, 'valid': result['valid'], 'dc_inserted': inserted, 'dc_valid': valid, 'capture_reason': 'SNAPSHOT_INSERTED' if result['inserted'] + inserted else 'EXACT_SNAPSHOT_ALREADY_STORED', 'quote_updated_at': update_text}
 
 
 def _settle_usage(conn, reservation, feature_day, reserved, actual_calls, *, release_unused):

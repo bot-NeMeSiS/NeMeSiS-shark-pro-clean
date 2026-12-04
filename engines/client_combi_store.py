@@ -15,7 +15,7 @@ import sqlite3
 import uuid
 
 from engines.combi_advisor_engine import (CONTRACT, CombiError, assess_pick, capabilities,
-    clock, decimal, key, outcome, preview, suggest, text, visible_pick)
+    clock, decimal, key, outcome, preview, suggest, text, visible_pick, market_family)
 from engines.v935_launch_trust_engine import (
     match_status_truth, match_kickoff_madrid, _FINISHED_STATUS_KEYS,
     _POSTPONED_STATUS_KEYS, _RESULT_PENDING_STATUS_KEYS, _SUSPENDED_STATUS_KEYS,
@@ -256,10 +256,22 @@ def _market_closed(*records):
     return False
 
 
+def _selection_price(row,selection,family):
+    if family!='double_chance':return row.get({'1':'home_price','X':'draw_price','2':'away_price'}.get(selection))
+    raw=_json(row.get('payload_json'));prices=raw.get('prices')
+    if market_family(raw.get('market'))!='double_chance' or not isinstance(prices,dict) or set(prices)!={'1X','X2','12'}:
+        raise CombiError('INVALID_DC_MARKET','Mercado de doble oportunidad incompleto.')
+    for value in prices.values():decimal(value)
+    if any(row.get(k) is not None for k in ('home_price','draw_price','away_price')):
+        raise CombiError('INVALID_DC_MARKET','Los precios de doble oportunidad no son precios 1X2.')
+    return prices.get(selection)
+
+
 def _quote(pick, match, observations, *, complete=True):
     if not complete:
         return {'observations_complete': False}
     selection = outcome(pick, match)
+    family=market_family(pick.get('market') or pick.get('pick_type'))
     book = key(pick.get('bookmaker'))
     if not selection or not book:
         return {}
@@ -269,7 +281,7 @@ def _quote(pick, match, observations, *, complete=True):
     for row in observations:
         if str(row.get('match_id')) != str(match.get('id')) or key(row.get('bookmaker')) != book:
             continue
-        if key(row.get('market')) not in {'h2h','1x2'}:
+        if market_family(row.get('market')) != family:
             continue
         if any(key(row.get(side+'_team')) != key(match.get(side+'_team')) for side in ('home','away')):
             continue
@@ -278,20 +290,25 @@ def _quote(pick, match, observations, *, complete=True):
             matching.append((dt, str(row.get('id')), row))
     if matching:
         latest = max(item[0] for item in matching)
-        field = {'1':'home_price','X':'draw_price','2':'away_price'}[selection]
+        field = {'1':'home_price','X':'draw_price','2':'away_price'}.get(selection)
         latest_rows = [item[2] for item in matching if item[0] == latest]
         closed = closed or any(_market_closed(row, _json(row.get('payload_json')))
                                for row in latest_rows)
         try:
-            prices = {decimal(row.get(field)) for row in latest_rows}
+            if family=='double_chance' and len({tuple(decimal(_selection_price(row,side,family)) for side in ('1X','X2','12')) for row in latest_rows}) != 1:
+                return {}  # One conflicting DC outcome invalidates this entire market cohort.
+            prices = {decimal(_selection_price(row,selection,family)) for row in latest_rows}
         except CombiError:
             return {}
         if len(prices) != 1:
             return {}  # Conflicting prices at the same receipt time are not a quote.
         row = max(matching, key=lambda item:(item[0],item[1]))[2]
         stamp, clock_scope = _quote_stamp(row,book)
-        return {'id': row['id'], 'odds': row.get({'1':'home_price','X':'draw_price','2':'away_price'}[selection]),
+        return {'id': row['id'], 'market': family,
+                **({'prices': dict(_json(row.get('payload_json'))['prices'])} if family == 'double_chance' else {}),
+                'odds': _selection_price(row,selection,family),
                 'observed_at': stamp, 'clock_scope':clock_scope, 'received_at':row.get('created_at'), 'source': row.get('source'), 'bookmaker': row.get('bookmaker'), 'closed':closed}
+    if family=='double_chance':return {}  # A single editorial price cannot prove a complete DC market.
     # No fabrication of a quote clock from a pick's editorial updated_at.
     return {'id': 'pick:'+str(pick.get('id')), 'odds': pick.get('odds'),
             'observed_at': pick.get('odds_updated_at') or raw.get('odds_updated_at'), 'clock_scope':'RECORDED_QUOTE_TIME',

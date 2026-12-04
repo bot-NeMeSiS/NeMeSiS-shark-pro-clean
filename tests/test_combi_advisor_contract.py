@@ -82,7 +82,7 @@ def test_nonpublished_pick_is_excluded(status):
     assert not eng.assess_pick(p,fixture(),dict(odds='2',bookmaker='Q',source='Q',observed_at=NOW.isoformat()),{'membership':'ELITE'},now=NOW)['eligible']
 
 
-@pytest.mark.parametrize('market,selection',[('dnb','1'),('double chance','1X'),('over 2.5','over'),('1x2','1X'),('1x2','gana local quizá'),('h2h_lay','1')])
+@pytest.mark.parametrize('market,selection',[('dnb','1'),('double chance first half','1X'),('over 2.5','over'),('1x2','1X'),('1x2','gana local quizá'),('h2h_lay','1')])
 def test_no_market_guessing(market,selection):
     assert not eng.outcome(pick(market=market,selection=selection),fixture())
 

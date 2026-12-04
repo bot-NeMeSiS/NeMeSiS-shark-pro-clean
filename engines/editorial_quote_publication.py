@@ -12,7 +12,7 @@ import hashlib
 import json
 
 from engines import client_combi_store as store
-from engines.combi_advisor_engine import CombiError, clock, key
+from engines.combi_advisor_engine import CombiError, clock, key, market_family
 from engines.combi_match_catalogue import choice_id
 
 CONTRACT = 'NEMESIS-EDITORIAL-PREDICTION-V1'
@@ -77,10 +77,10 @@ def read_choices(path, user_id, match_id, *, now=None):
         # neither full payloads nor a second quote-history list are retained here.
         anchors = {}
         for row in observations:
-            book = key(row.get('bookmaker'))
-            if book and book not in anchors and key(row.get('market')) in {'h2h', '1x2'}:
+            book = (key(row.get('bookmaker')),market_family(row.get('market')))
+            if book[0] and book[1] and book not in anchors:
                 anchors[book] = row
-        ids = [choice_id(row, side) for row in list(anchors.values())[:8] for side in ('1','X','2')]
+        ids = [choice_id(row, side) for row in list(anchors.values())[:8] for side in (('1X','X2','12') if market_family(row.get('market'))=='double_chance' else ('1','X','2'))]
         legs = store.candidates(conn, user, now, ids=ids)
         return [{**leg, 'review_revision': _revision(leg)} for leg in legs if _eligible(leg)]
 
@@ -109,7 +109,7 @@ def publish_choice(path, user_id, ident, revision, reason, *, now=None):
         record = {
             'id': pid, 'match_id': leg['match_id'], 'match_date': leg['date'],
             'competition_key': original.get('competition_key'), 'competition_name': leg['competition'],
-            'home_team': leg['home'], 'away_team': leg['away'], 'pick_type': '1x2', 'market': '1x2',
+            'home_team': leg['home'], 'away_team': leg['away'], 'pick_type': market_family(leg['market']), 'market': market_family(leg['market']),
             'selection': leg['selection'], 'odds': leg['odds'], 'bookmaker': leg['bookmaker'],
             'confidence': None, 'stake_units': None, 'stake_euros_example': None, 'risk_level': None,
             'status': 'published', 'result_status': 'pending', 'source': SOURCE,

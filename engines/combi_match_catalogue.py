@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from urllib.parse import quote
 
 from engines.combi_advisor_engine import (
-    CombiError, assess_market_choice, capabilities, clock, key, text,
+    CombiError, assess_market_choice, capabilities, clock, key, text, market_family,
 )
 from engines.market_forecast_engine import normalized_market_probabilities
 from engines.picks_quality_engine import competition_priority
@@ -37,7 +37,7 @@ def _anchor(row):
 
 def choice_id(row, selection):
     sid = str(row.get('id') or '')
-    if not sid or len(sid) > 140 or selection not in {'1','X','2'}:
+    if not sid or len(sid) > 140 or selection not in ({'1X','X2','12'} if market_family(row.get('market'))=='double_chance' else {'1','X','2'}):
         return ''
     return PREFIX + sid + ':' + selection + ':' + _anchor(row)
 
@@ -186,16 +186,17 @@ def _market_reading(choices, user):
 
 def _assess_market_group(anchor, match, observations, user, now):
     choices = []
-    for selection in ('1', 'X', '2'):
+    family=market_family(anchor.get('market'))
+    for selection in (('1X','X2','12') if family=='double_chance' else ('1','X','2')):
         ident = choice_id(anchor, selection)
         if not ident:
             continue
-        choice = {'id': ident, 'match_id': str(match['id']), 'market': '1x2',
+        choice = {'id': ident, 'match_id': str(match['id']), 'market': family,
                   'selection': selection, 'bookmaker': anchor.get('bookmaker'),
                   'membership_required': 'PRO'}
         price = _market_quote(choice, match, observations)
         choices.append(assess_market_choice(choice, match, price, user, now=now))
-    reading = _market_reading(choices, user)
+    reading = (_market_reading(choices,user) if family=='1x2' else {'available':False,'state':'OVERLAPPING_OUTCOMES','probabilities':{},'message':'Doble oportunidad: las opciones se solapan; no se normalizan como tres resultados 1X2.'})
     if reading['available']:
         probability_key = {'1': 'home', 'X': 'draw', '2': 'away'}
         for leg in choices:
@@ -214,7 +215,7 @@ def resolve_choices(conn, user, now, ids):
             sid, selection, fingerprint = ident[len(PREFIX):].rsplit(':', 2)
         except ValueError:
             continue
-        if selection in {'1','X','2'} and sid and len(ident) <= 180:
+        if selection in {'1','X','2','1X','X2','12'} and sid and len(ident) <= 180:
             parsed[ident] = (sid,selection,fingerprint)
     if not parsed:
         return []
@@ -239,7 +240,7 @@ def resolve_choices(conn, user, now, ids):
             continue
         anchor = group[0]
         match = matches.get(str(anchor.get('match_id')))
-        if not match or key(anchor.get('market')) not in {'1x2','h2h'}:
+        if not match or not market_family(anchor.get('market')):
             continue
         if any(key(anchor.get(side+'_team')) != key(match.get(side+'_team')) for side in ('home','away')):
             continue
@@ -383,7 +384,7 @@ def read_catalogue(conn, user, *, filters=None, selected=None, now=None):
         quotes={}
         for r in observations:
             match_id=str(r.get('match_id') or '')
-            if match_id not in member_ids or key(r.get('market')) not in {'h2h','1x2'}:
+            if match_id not in member_ids or not market_family(r.get('market')):
                 continue
             quote_match=member_items.get(match_id)
             if not quote_match:
@@ -391,8 +392,8 @@ def read_catalogue(conn, user, *, filters=None, selected=None, now=None):
             quote_match=quote_match[0]
             if any(key(r.get(side+'_team'))!=key(quote_match.get(side+'_team')) for side in ('home','away')):
                 continue
-            book=key(r.get('bookmaker'))
-            if book and (book not in quotes or _quote_clock(r) > _quote_clock(quotes[book])):
+            book=(key(r.get('bookmaker')),market_family(r.get('market')))
+            if book[0] and (book not in quotes or _quote_clock(r) > _quote_clock(quotes[book])):
                 quotes[book]=r
         groups=[]
         for book,anchor in sorted(quotes.items()):
@@ -400,7 +401,7 @@ def read_catalogue(conn, user, *, filters=None, selected=None, now=None):
             choices, reading = _assess_market_group(anchor,quote_match,observations,user,now) if not truncated else ([], {
                 'available': False, 'state': 'QUOTE_WINDOW_LIMIT',
                 'message': 'Omitimos la lectura porcentual para mantener acotada esta consulta.'})
-            groups.append({'bookmaker':text(anchor.get('bookmaker')), 'choices':choices,
+            groups.append({'bookmaker':text(anchor.get('bookmaker')), 'market':market_family(anchor.get('market')), 'choices':choices,
                            'market_reading':reading})
         info={'id':str(m['id']), 'home':text(m.get('home_team')),'away':text(m.get('away_team')),
               'competition':competition,

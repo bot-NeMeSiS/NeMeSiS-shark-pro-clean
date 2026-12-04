@@ -103,20 +103,25 @@ def visible_pick(pick, plan):
     return RANK[plan] >= max(RANK['PRO'], RANK[needed])
 
 
-def outcome(pick, match):
-    # No substring guessing: "draw no bet" and "double chance" are not 1X2.
-    market = key(pick.get('market') or pick.get('pick_type'))
-    if market not in {'1x2', 'h2h', 'match winner', 'match result', 'resultado final', 'ganador del partido'}:
-        return ''
-    value = key(pick.get('selection'))
-    home, away = key(match.get('home_team')), key(match.get('away_team'))
-    if value in {'1', 'home', 'local'} or (home and value == home):
-        return '1'
-    if value in {'x', 'draw', 'empate'}:
-        return 'X'
-    if value in {'2', 'away', 'visitante'} or (away and value == away):
-        return '2'
+def market_family(value):
+    value=key(value)
+    if value in {'1x2','h2h','match winner','match result','resultado final','ganador del partido'}:return '1x2'
+    if value in {'double_chance','double chance','doble oportunidad'}:return 'double_chance'
     return ''
+
+
+def outcome(pick, match):
+    market=market_family(pick.get('market') or pick.get('pick_type'))
+    value=key(pick.get('selection'))
+    if market=='double_chance':
+        return {'1x':'1X','x2':'X2','12':'12','home/draw':'1X','draw/away':'X2','home/away':'12'}.get(value,'')
+    if market!='1x2':return ''
+    home,away=key(match.get('home_team')),key(match.get('away_team'))
+    if value in {'1','home','local'} or (home and value==home):return '1'
+    if value in {'x','draw','empate'}:return 'X'
+    if value in {'2','away','visitante'} or (away and value==away):return '2'
+    return ''
+
 
 
 def _assess_selection(pick, match, odds_record, user, *, now=None, editorial=True):
@@ -141,13 +146,23 @@ def _assess_selection(pick, match, odds_record, user, *, now=None, editorial=Tru
         issues.append('El encuentro no está confirmado como próximo.')
     selection = outcome(pick, match)
     if not selection:
-        issues.append('Mercado o selección 1X2 sin identificar.')
+        issues.append('Mercado o selección sin identificar.')
     # Team identity, not the pick's denormalized labels, drives every link and label.
     for side in ('home', 'away'):
         if pick.get(side + '_team') and key(pick[side + '_team']) != key(match.get(side + '_team')):
             issues.append('Los equipos del pick y del partido no coinciden.')
             break
     quote_row = dict(odds_record or {})
+    if market_family(pick.get('market') or pick.get('pick_type')) == 'double_chance':
+        prices = quote_row.get('prices')
+        try:
+            if market_family(quote_row.get('market')) != 'double_chance' or not isinstance(prices, dict) or set(prices) != {'1X','X2','12'}:
+                raise CombiError('INVALID_DC_MARKET', 'Falta el mercado completo de doble oportunidad.')
+            values = {side: decimal(value) for side,value in prices.items()}
+            if values.get(selection) != decimal(quote_row.get('odds')):
+                raise CombiError('INVALID_DC_MARKET', 'El precio no corresponde a esta selección de doble oportunidad.')
+        except CombiError:
+            issues.append('Falta una cuota propia y completa de doble oportunidad para esta selección.')
     if quote_row.get('observations_complete') is False:
         issues.append('No se pudo comprobar toda la evidencia de cuotas de esta lectura.')
     bookmaker = text(quote_row.get('bookmaker'), 120)
@@ -175,8 +190,8 @@ def _assess_selection(pick, match, odds_record, user, *, now=None, editorial=Tru
               'competition': text(match.get('competition_name') or match.get('league_name'), 160),
               'kickoff': kickoff.isoformat() if kickoff else '',
               'date': kickoff.date().isoformat() if kickoff else '',
-              'market': '1X2', 'selection': selection,
-              'selection_label': {'1': f'Gana {home}', 'X': 'Empate', '2': f'Gana {away}'}.get(selection, 'Selección pendiente'),
+              'market': ('DOUBLE_CHANCE' if market_family(pick.get('market') or pick.get('pick_type'))=='double_chance' else '1X2'), 'selection': selection,
+              'selection_label': {'1': f'Gana {home}', 'X': 'Empate', '2': f'Gana {away}', '1X':f'{home} o empate', 'X2':f'Empate o {away}', '12':f'{home} o {away} (sin empate)'}.get(selection, 'Selección pendiente'),
               'odds': format(odd, 'f') if odd else None, 'bookmaker': bookmaker,
               'odds_source': source, 'observed_at': stamp.isoformat() if stamp else '',
               'quote_id': text(quote_row.get('id'), 180),
@@ -265,7 +280,7 @@ def preview(legs, stake, *, user, now=None):
     result['fragile_explanation'] = 'La cuota individual más alta implica un umbral de acierto menor en el precio, no una predicción validada de SHARK.'
     evidence = {k: result[k] for k in ('contract', 'legs', 'stake', 'total_odds', 'bookmaker')}
     result['revision'] = hashlib.sha256(json.dumps(evidence, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-    result['copy_text'] = '\n'.join(['Combinada 1X2 · BORRADOR · no es una apuesta', *[
+    result['copy_text'] = '\n'.join([('Combinada · BORRADOR · no es una apuesta' if any(p['market']=='DOUBLE_CHANCE' for p in legs) else 'Combinada 1X2 · BORRADOR · no es una apuesta'), *[
         f"{i}. {p['match']} · {p['selection_label']} · cuota {p['odds']} · {p['bookmaker']} · "
         f"Fuente de cuota: {text(p.get('odds_source'), 120) or 'No identificada'} · "
         f"{_copied_quote_clock(p)}"
