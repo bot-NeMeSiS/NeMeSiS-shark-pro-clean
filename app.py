@@ -1801,7 +1801,13 @@ def run_sports_sync_cycle(force=False, trigger_type="sports_cron", include_odds=
         close_request_read_db()
     from engines.cron_request_budget import exhausted
     window_started = time.monotonic()
-    after_fixtures = before if exhausted() else sports_sync_window_state()
+    if live is not None:
+        # The second window only decides whether to attempt the first tracker.
+        # Retain the original observation clock when that attempt already ran.
+        after_fixtures = {**before, "observation_scope": "BEFORE_REFRESH_REUSED",
+                          "reuse_reason": "TRACKER_ALREADY_ATTEMPTED"}
+    else:
+        after_fixtures = before if exhausted() else sports_sync_window_state()
     _log_sports_stage_duration("window_after", window_started)
     if has_request_context():
         close_request_read_db()
