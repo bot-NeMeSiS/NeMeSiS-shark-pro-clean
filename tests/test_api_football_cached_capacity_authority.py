@@ -22,7 +22,7 @@ def test_opaque_success_does_not_erase_a_same_day_complete_authority_with_its_ow
     a.finish(permit,{'Date':formatdate(t[0],usegmt=True)},200)
     current=policy(a,t)
     assert current['mode']==guard.VERIFIED_CAPACITY
-    assert current['feature']==500 and current['shared']==788
+    assert current['feature']==500 and current['shared']==500+288+288
     assert current['numeric_capacity_observation']['observed_at_utc']==original['observed_at_utc']
     assert current['provider_usage']>=original['provider_used_upper']+1
     assert a.refund_before_network(permit) is False

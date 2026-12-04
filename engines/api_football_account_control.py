@@ -542,8 +542,10 @@ def observe_status_plan(response, payload):
 def adaptive_allocation(conn, env, now, *, legacy_feature=60, legacy_shared=600):
     """Read existing evidence inside the caller transaction; no schema/HTTP.
 
-    Demand ceilings retain the existing five-minute cadence, two odds fixtures,
-    batch statistics and feature cap500. They are allocations, not account
+    Demand ceilings retain the existing five-minute full rounds, two odds fixtures,
+    batch statistics, at most one enabled forecast and feature cap500. LIVE-only
+    minute ticks use the physical account and do not multiply this shared ledger.
+    These are potential allocations, not used calls or account
     balances. Explicit operator overrides remain ceilings until removed/auto.
     """
     timestamp = now.timestamp() if isinstance(now,datetime) else float(now)
@@ -578,8 +580,14 @@ def adaptive_allocation(conn, env, now, *, legacy_feature=60, legacy_shared=600)
         odds_per_tick=bounded("API_FOOTBALL_ODDS_FIXTURES_PER_TICK",2,5)
         stats_per_tick=(bounded("API_FOOTBALL_STATISTICS_INDIVIDUAL_LIMIT",2,4)
                         if env.get("API_FOOTBALL_STATISTICS_TRANSPORT","batch")=="individual" else 1)
-        feature_demand=min(500,odds_per_tick*288)
-        shared_demand=feature_demand+stats_per_tick*288
+        full_rounds_per_day=24*60//5
+        feature_demand=min(500,odds_per_tick*full_rounds_per_day)
+        # App admits at most one forecast in each existing full round, also
+        # between detail refreshes. It uses this ledger; substituted H2H did not.
+        forecast_enabled=str(env.get("ENABLE_API_FOOTBALL_PROVIDER", "true")).strip().lower() in {
+            "1", "true", "yes", "on", "si", "sí"}
+        forecast_demand=full_rounds_per_day if forecast_enabled else 0
+        shared_demand=feature_demand+stats_per_tick*full_rounds_per_day+forecast_demand
         verified=mode==VERIFIED_CAPACITY
         feature=min(cap,feature_demand) if verified else min(cap,legacy_feature)
         shared=min(cap,shared_demand) if verified else min(cap,legacy_shared)

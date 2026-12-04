@@ -207,7 +207,7 @@ def test_allocation_adapts_to_contract_and_demand_without_erasing_operator_cap(a
     t[0]+=2
     receipt(a,t[0],limit=7500,remaining=7498)
     assert policy()["feature"]==500
-    assert policy()["shared"]==788
+    assert policy()["shared"]==500+288+288
     env["API_FOOTBALL_ODDS_DAILY_CALL_BUDGET"]="98"
     assert policy()["feature"]==98
     env["API_FOOTBALL_ODDS_DAILY_CALL_BUDGET"]="auto"
