@@ -76,36 +76,67 @@ def test_directo_does_not_build_unused_global_value(owned_directo, monkeypatch, 
 def test_whole_live_html_matches_legacy_supplements_same_request_and_cohort(owned_directo, monkeypatch, role):
     a, database, users, _ = owned_directo
     client = client_for(owned_directo, role)
+    observed_at = datetime.now(timezone.utc)
+    class FrozenClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return observed_at.astimezone(tz) if tz else observed_at.replace(tzinfo=None)
+    monkeypatch.setattr(a, 'datetime', FrozenClock)
+    getter = a.get_public_home_sports_summary
     dashboard = a.v931_safe_dashboard_data
-    render = a.render_template
-    captured = []
-    def observed_dashboard(*args, **kwargs):
-        data, summary = dashboard(*args, **kwargs)
-        captured.append(summary)
-        return data, summary
-    comparisons = []
-    def compare(template, *, data, **kwargs):
-        if template != 'live.html':
-            return render(template, data=data, **kwargs)
-        summary = captured[0]
-        assert summary['raw_matches_count'] >= 2
-        full, owner = a.v932_safe_dashboard_data('/directo', 'today', data['date'],
-            compact=True, sports_summary=summary, _directo_minimal=True)
-        assert owner is summary
-        full.update(live_experience=data['live_experience'], v934_realtime=data['v934_realtime'])
-        # Each first rendering starts with the same real per-request anchor counts.
-        counts = dict(g.get('match_return_counts', {}))
-        expected = render(template, data=full, **kwargs)
-        g.match_return_counts = dict(counts)
-        actual = render(template, data=data, **kwargs)
-        assert actual == expected
+    from engines.v934_realtime_sports_engine import invalidate_realtime_cache
+    from flask import template_rendered
+    contexts = []
+    def capture(sender, template, context, **kwargs):
+        if template.name == 'live.html':
+            contexts.append(context['data'])
+    template_rendered.connect(capture, a.app, weak=False)
+    try:
+        invalidate_realtime_cache()
+        actual = client.get('/directo')
+        assert actual.status_code == 200
+        # Reproduce only the original request's Home derivation; the private
+        # cache-acceptance producer remains real in both requests.
+        def legacy_getter(*args, **kwargs):
+            if kwargs.get('_prepare_only') is True:
+                kwargs.pop('_prepare_only')
+                kwargs['_home_only'] = True
+            return getter(*args, **kwargs)
+        monkeypatch.setattr(a, 'get_public_home_sports_summary', legacy_getter)
+        def legacy_dashboard(*args, **kwargs):
+            with monkeypatch.context() as previous:
+                previous.setattr(a, 'v931_safe_dashboard_data', dashboard)
+                return a.v932_safe_dashboard_data(*args, **kwargs)
+        monkeypatch.setattr(a, 'v931_safe_dashboard_data', legacy_dashboard)
+        invalidate_realtime_cache()
+        expected = client.get('/directo')
+        assert expected.status_code == 200
+        assert actual.get_data() == expected.get_data()
+    finally:
+        template_rendered.disconnect(capture, a.app)
+    assert len(contexts) == 2
+    for data in contexts:
         assert data['sports_metrics'] is data['live_experience']['sports_metrics']
         assert data['v932_authenticated_scope'] == 'client'
-        current = a.current_session_user()
-        assert (current is None) if role == 'anonymous' else current['id'] == users['admin' if role == 'ADMIN' else 'client']['id']
-        comparisons.append(True)
-        return actual
-    monkeypatch.setattr(a, 'v931_safe_dashboard_data', observed_dashboard)
-    monkeypatch.setattr(a, 'render_template', compare)
-    assert client.get('/directo').status_code == 200
-    assert comparisons == [True]
+        assert len(data['v934_realtime']['matches']) == 2
+    with sqlite3.connect(database) as conn:
+        assert conn.execute('SELECT COUNT(*) FROM matches WHERE id IN (?,?)',
+                            ('af-980000021', 'af-980000022')).fetchone()[0] == 2
+
+
+@pytest.mark.parametrize('path', PATHS)
+def test_directo_does_not_build_discarded_home_sections(owned_directo, monkeypatch, path):
+    a, *_ = owned_directo
+    home = a.build_sports_home_sections
+    calls = []
+    def forbidden(*args, **kwargs):
+        private = a._v991_cache_acceptance.get() is True
+        calls.append(private)
+        if not private:
+            pytest.fail('Directo built unused per-request Home sections')
+        return home(*args, **kwargs)
+    monkeypatch.setattr(a, 'build_sports_home_sections', forbidden)
+    response = a.app.test_client().get(path)
+    assert response.status_code == 200
+    assert calls and all(calls), 'Private cache acceptance must remain; request Home rebuild must not run'
+    assert 'NEMESIS-DIRECTO-LIVE-ONLY-V1' in response.get_data(as_text=True)

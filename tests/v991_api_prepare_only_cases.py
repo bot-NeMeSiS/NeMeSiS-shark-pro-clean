@@ -274,7 +274,7 @@ class ApiPrepareOnlyContracts(unittest.TestCase):
             self.assert_full(second);self.assertEqual(digest(stored),before)
             self.assertFalse(any(r['source']=='synthetic-mutated-request-only' for r in second['all_valid_matches']))
 
-    def test_actual_HTTP_activation_closed_and_other_consumers_remain_FULL(self):
+    def test_actual_HTTP_activation_closed_and_Directo_uses_prepared_context(self):
         matrix = [(consumer,'matches','GET',True) for consumer in ('directo-v2','fixture-metrics-v1')]
         matrix += [(consumer,scope,'GET',False) for consumer in ('directo-v2','fixture-metrics-v1')
                    for scope in ('all','live','picks','odds','combis')]
@@ -298,7 +298,7 @@ class ApiPrepareOnlyContracts(unittest.TestCase):
         self.r.invalidate()
         response,_,probe = self.r.request({'consumer':'directo-v2','scope':'matches'},path='/live')
         self.assertEqual(response.status_code,200)
-        self.assertTrue(all(not r['prepare_only'] for r in probe['calls'] if r['function']=='get_public_home_sports_summary'))
+        self.assertTrue(all(r['prepare_only'] for r in probe['calls'] if r['function']=='get_public_home_sports_summary'))
 
     def test_explicit_prepared_summary_does_not_select_getter_mode(self):
         for consumer in ('directo-v2','fixture-metrics-v1'):
