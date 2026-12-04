@@ -162,3 +162,18 @@ def test_file_sorter_failure_does_not_certify_temporary_or_cache_peak(tmp_path,m
     assert value["child_returncode"]==0 and value["child_result"]["error_name"] in {
         "SQLITE_IOERR_WRITE","SQLITE_FULL","SQLITE_IOERR"}
     assert value["cgroup_cache_upper_bound"] is None
+
+
+@pytest.mark.parametrize("fails",[False,True])
+def test_pin_is_not_released_before_confirmed_sqlite_close(monkeypatch,fails):
+    from types import SimpleNamespace
+    from tools import startup_fsize_containment_probe as probe
+    closed=[]
+    class OwnConnection:
+        def close(self):
+            if fails:raise sqlite3.OperationalError("OWNED_CLOSE_UNKNOWN")
+    monkeypatch.setattr(probe,"os",SimpleNamespace(close=closed.append))
+    result={"close_returned":False}
+    probe._close_target(OwnConnection(),17,result)
+    assert closed==([] if fails else [17])
+    assert result["close_returned"] is (not fails)

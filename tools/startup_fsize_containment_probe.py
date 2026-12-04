@@ -16,6 +16,17 @@ def _emit(value):
     print(json.dumps(value,sort_keys=True),flush=True)
 
 
+def _close_target(conn,pin,result):
+    if conn is not None:
+        try:conn.close();result["close_returned"]=True
+        except sqlite3.Error as exc:result["close_error_name"]=getattr(exc,"sqlite_errorname","SQLITE_ERROR")
+    if pin is not None and (conn is None or result["close_returned"]):
+        os.close(pin)
+    elif pin is not None:
+        # Preserve the pin through process exit when SQLite close is unknown.
+        result["pin_retained_until_exit"]=True
+
+
 def child_main():
     import fcntl
     import resource
@@ -90,10 +101,7 @@ def child_main():
             try:conn.rollback();result["rollback_returned"]=True
             except sqlite3.Error:result["rollback_returned"]=False
     finally:
-        if conn is not None:
-            try:conn.close();result["close_returned"]=True
-            except sqlite3.Error as exc:result["close_error_name"]=getattr(exc,"sqlite_errorname","SQLITE_ERROR")
-        if pin is not None:os.close(pin)
+        _close_target(conn,pin,result)
         result["maxrss_kib"]=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         result["finished_before_deadline"]=time.monotonic()<deadline
     _emit(result)
