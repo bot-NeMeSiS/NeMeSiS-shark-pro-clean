@@ -179,6 +179,11 @@ def _fixture_id(row):
 
 
 
+def _candidate_identity_valid(match_id, external_id):
+    """Use the existing provider-ID contract before the candidate LIMIT."""
+    return int(bool(_fixture_id({"id": match_id, "external_id": external_id})))
+
+
 def _candidate_clock_in_window(kickoff_iso, match_date, kickoff_time, match_time,
                                lower_bound, upper_bound):
     """SQL admission over the same four inputs/parser as the final clock check.
@@ -210,6 +215,9 @@ def _candidates(conn, now, days_ahead):
         "id", "external_id", "source", "match_date", "kickoff_iso", "kickoff_time", "match_time",
         "status", "home_team", "away_team", "league_name", "competition_name") if name in columns]
     source_clause = "lower(replace(COALESCE(source,''),'-','_')) IN (" + ",".join("?" for _ in SOURCE_ALIASES) + ")"
+    external_column = "external_id" if "external_id" in columns else "NULL"
+    conn.create_function("ns_odds_candidate_identity", 2, _candidate_identity_valid, deterministic=True)
+    identity_clause = f" AND ns_odds_candidate_identity(id,{external_column})=1"
     date_columns = [name for name in ("kickoff_iso", "match_date") if name in columns]
     order_expr = ("COALESCE(" + ",".join(date_columns) + ")") if len(date_columns) > 1 else date_columns[0]
     upper = now + timedelta(days=days_ahead)
@@ -244,7 +252,7 @@ def _candidates(conn, now, days_ahead):
     conn.create_function("ns_odds_candidate_clock", 6, _candidate_clock_in_window, deterministic=True)
     clock_clause = f" AND ns_odds_candidate_clock({clock_arguments},?,?)=1"
     clock_params = [now.isoformat(), upper.isoformat()]
-    sql = (f"SELECT {','.join(selected)} FROM matches WHERE {source_clause}{date_clause}{status_clause}{clock_clause} "
+    sql = (f"SELECT {','.join(selected)} FROM matches WHERE {source_clause}{identity_clause}{date_clause}{status_clause}{clock_clause} "
            f"ORDER BY {order_expr} LIMIT 3000")
     rows = [dict(row) for row in conn.execute(sql, [
         *sorted(SOURCE_ALIASES), *date_params, *status_params, *clock_params])]
