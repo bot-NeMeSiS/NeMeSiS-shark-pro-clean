@@ -24,7 +24,9 @@ def _owned_run(a,tmp_path,monkeypatch,*,early=True,live_error=False,calendar_fin
     queries=[]; windows=[]; elapsed=[0.0]
     class FrozenClock(datetime):
         @classmethod
-        def now(cls,tz=None):return NOW.astimezone(tz) if tz else NOW.replace(tzinfo=None)
+        def now(cls,tz=None):
+            at=NOW+timedelta(seconds=elapsed[0])
+            return at.astimezone(tz) if tz else at.replace(tzinfo=None)
     monkeypatch.setattr(a,'datetime',FrozenClock)
     def read(query,params=()):
         queries.append(query)
@@ -71,6 +73,7 @@ def test_early_tracker_avoids_unused_second_real_window_read(app_module,tmp_path
     assert result['window_after']['observation_scope']=='BEFORE_REFRESH_REUSED'
     assert result['window_after']['checked_at_madrid']==result['window_before']['checked_at_madrid']
     assert 'observation_scope' not in result['window_before']
+    assert result['window_after']['checked_at_madrid']!=app_module.datetime.now(app_module.TZ).isoformat(timespec='seconds')
 
 
 def test_real_cadence_receipt_reaches_master_before_unchanged_24s_transport(app_module,tmp_path,monkeypatch):
