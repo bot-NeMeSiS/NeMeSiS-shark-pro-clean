@@ -223,7 +223,8 @@ def test_real_bootstrap_precedes_wsgi_and_preserves_fallback(tmp_path,mode):
                 "health":health,"provider_network_attempts":0,"integrity":"ok",
                 "successful_boot_delays_light_routes":mode in {"locked","slow_boot_beyond_master_timeout"},
                 "master_timeout_does_not_bound_initial_hook":mode=="slow_boot_beyond_master_timeout",
-                "same_existing_timeout_and_queue_harness":True,
+                "same_original_queue_harness":True,"production_timeouts_changed":False,
+                "owned_cli_timeout_seconds":1 if mode=="slow_boot_beyond_master_timeout" else None,
                 "production_performance_claim":False},sort_keys=True),flush=True)
         finally:
             if holder is not None:holder.rollback();holder.close()
