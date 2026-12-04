@@ -192,7 +192,13 @@ def test_actual_combi_clock_is_readable_without_js(clock_probe,browser,width,tmp
         page.keyboard.press("Enter")
         assert copied.is_visible()
         copy_value=copied.input_value()
-        assert copy_value.count(LABELS["RECEIPT_ONLY"]+": "+p["received_at"])==2
+        # Independent timezone expectation; keep the original receipt separately.
+        from zoneinfo import ZoneInfo
+        stamp=datetime.fromisoformat(p["received_at"]).astimezone(ZoneInfo("Europe/Madrid"))
+        month=("ene","feb","mar","abr","may","jun","jul","ago","sep","oct","nov","dic")[stamp.month-1]
+        human=f"{stamp.day:02d} {month} {stamp.year}, {stamp:%H:%M} · Madrid"
+        assert copy_value.count(LABELS["RECEIPT_ONLY"]+": "+human)==2
+        assert copy_value.count("Original: "+p["received_at"])==2
         assert copy_value.count("Fuente de cuota: The Odds API")==2
         assert "Hora de cuota confirmada por proveedor" not in copy_value
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
