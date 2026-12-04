@@ -615,7 +615,8 @@ def _settle_usage(conn, reservation, feature_day, reserved, actual_calls, *, rel
     """Settle the admitted run once on its owned connection, even after a write error.
 
     Never retry a provider request or refund a physical attempt. Unknown settlement
-    retains the full conservative reservation and is distinct from a counted zero.
+    remains explicit; an uncertain commit may have released known unused slots,
+    but every charged attempt stays covered. Error-interrupted loops release none.
     """
     try:
         conn.execute('PRAGMA busy_timeout='+str(sqlite_busy_timeout(500)))

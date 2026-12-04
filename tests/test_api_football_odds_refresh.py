@@ -510,3 +510,36 @@ def test_actual_app_odds_aggregation_cannot_hide_usage_uncertainty_as_ok(store,a
     assert result['api_football']['local_usage_settlement']==('TIME_BUDGET' if bad=='deadline' else 'UNKNOWN')
     assert result['status']=='PARTIAL' and result['ok'] is False
     assert any('USAGE_SETTLEMENT_UNCONFIRMED' in value for value in result['errors'])
+
+def test_uncertain_commit_keeps_known_attempt_charge_without_provider_replay(store,monkeypatch):
+    kickoff=NOW+timedelta(days=2)
+    with sqlite3.connect(store) as conn:
+        conn.execute("INSERT INTO matches(id,external_id,source,match_date,kickoff_iso,status,home_team,away_team,league_name) VALUES(?,?,?,?,?,?,?,?,?)",
+            ('af-502','502','API-Football',kickoff.date().isoformat(),kickoff.isoformat(),'NS','Own next home','Own next away','LaLiga QA'))
+    class AfterCommit(sqlite3.Connection):
+        uncertain=False
+        def execute(self,sql,*a,**kw):
+            value=super().execute(sql,*a,**kw)
+            if sql.startswith('UPDATE api_usage_guard SET actual_calls='):self.uncertain=True
+            return value
+        def __exit__(self,typ,val,tb):
+            value=super().__exit__(typ,val,tb)
+            if typ is None and self.uncertain:
+                self.uncertain=False
+                raise sqlite3.OperationalError('OWNED_AFTER_COMMIT_UNCERTAIN')
+            return value
+    original=sqlite3.connect
+    def owned_connect(*a,**kw):kw['factory']=AfterCommit;return original(*a,**kw)
+    monkeypatch.setattr(odds.sqlite3,'connect',owned_connect)
+    calls=[]
+    def transport(endpoint,params,timeout):
+        calls.append((endpoint,params,timeout))
+        return payload() if params['fixture']=='501' else {'external_calls':0}
+    result=odds.refresh_api_football_odds_if_due(store,env=ENV,transport=transport)
+    assert calls==[('odds',{'fixture':'501'},4),('odds',{'fixture':'502'},4)]
+    assert result['external_calls']==1 and result['snapshots_inserted']==1
+    assert result['local_usage_settlement']=='UNKNOWN' and result['status']=='PARTIAL' and result['ok'] is False
+    with sqlite3.connect(store) as conn:
+        assert conn.execute('SELECT estimated_calls,actual_calls FROM '+odds.DAILY_TABLE).fetchall()==[(1,1)]
+        assert conn.execute('SELECT estimated_calls,actual_calls FROM api_usage_guard').fetchall()==[(1,1)]
+        assert conn.execute('SELECT COUNT(*) FROM odds_snapshots').fetchone()[0]==1
