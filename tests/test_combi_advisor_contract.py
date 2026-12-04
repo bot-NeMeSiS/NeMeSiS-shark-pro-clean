@@ -454,7 +454,8 @@ def test_copied_draft_preserves_quote_source_clock_kind_and_full_legs(scope, lab
     result = eng.preview(legs, '0.10', user={'membership': 'ELITE'}, now=NOW)
     copied = result['copy_text']
     assert copied.count('Fuente de cuota: API-Football') == 2
-    assert copied.count(label + ': ' + NOW.isoformat()) == 2
+    assert copied.count(label + ': 22 sep 2026, 12:00 · Madrid') == 2
+    assert copied.count('Original: ' + NOW.isoformat()) == 2
     if scope != 'PROVIDER_QUOTE_TIME':
         assert 'Hora de cuota confirmada por proveedor' not in copied
     for item in original:
@@ -463,3 +464,73 @@ def test_copied_draft_preserves_quote_source_clock_kind_and_full_legs(scope, lab
     assert legs == original and result['legs'] == original
     assert result['total_odds'] == '2.25' and result['stake'] == '0.10'
     assert result['probability'] is None and result['not_a_bet'] is True
+
+
+
+@pytest.mark.parametrize('scope,label',[
+    ('PROVIDER_QUOTE_TIME','Hora de cuota confirmada por proveedor'),
+    ('RECEIPT_ONLY','Hora de recepción; hora de cuota no confirmada'),
+    ('RECORDED_QUOTE_TIME','Hora registrada; hora original no confirmada'),
+    ('UNVERIFIED_CLOCK','Hora disponible; tipo no confirmado'),
+])
+@pytest.mark.parametrize('stamp,human',[
+    ('2026-01-15T10:00:00+00:00','15 ene 2026, 11:00 · Madrid'),
+    ('2026-07-15T10:00:00+00:00','15 jul 2026, 12:00 · Madrid'),
+    ('2026-07-15T12:00:00+02:00','15 jul 2026, 12:00 · Madrid'),
+    ('2026-10-25T01:30:00+00:00','25 oct 2026, 02:30 · Madrid'),
+    ('2026-03-29T01:30:00+00:00','29 mar 2026, 03:30 · Madrid'),
+])
+def test_copied_clock_uses_madrid_without_changing_evidence(monkeypatch,tmp_path,scope,label,stamp,human):
+    import sys
+    at=datetime.fromisoformat(stamp).astimezone(timezone.utc)
+    monkeypatch.setattr(sys.modules[__name__],'NOW',at)
+    legs=[leg(i,source='API-Football',clock_scope=scope,observed_at=stamp) for i in (1,2)]
+    original=deepcopy(legs);assert all(p['eligible'] for p in legs)
+    result=eng.preview(legs,'0.10',user={'membership':'ELITE'},now=at)
+    (tmp_path/'copy_clock_record.json').write_text(json.dumps({'case':scope+'|'+stamp,'result':result},ensure_ascii=False),encoding='utf-8')
+    assert result['copy_text'].count(label+': '+human)==2
+    for p in original:assert 'Original: '+p['observed_at'] in result['copy_text']
+    assert legs==original and result['legs']==original
+    assert result['total_odds']=='2.25' and result['stake']=='0.10'
+    assert result['probability'] is None and result['not_a_bet'] is True
+
+
+
+@pytest.mark.parametrize('scope',['PROVIDER_QUOTE_TIME','RECEIPT_ONLY','RECORDED_QUOTE_TIME','UNVERIFIED_CLOCK'])
+@pytest.mark.parametrize('stamp',['2026-07-15T10:00:00','not-a-clock'])
+def test_copied_clock_never_turns_naive_or_invalid_time_into_confirmation(scope,stamp):
+    item={'observed_at':stamp,'quote_clock_scope':scope};original=deepcopy(item)
+    copied=eng._copied_quote_clock(item)
+    assert 'Hora no confirmada' in copied and 'Madrid' not in copied
+    assert 'Hora de cuota confirmada por proveedor' not in copied
+    assert 'Original guardado: '+stamp in copied and item==original
+    blocked=leg(1,observed_at=stamp,clock_scope=scope)
+    assert blocked['eligible'] is False
+    with pytest.raises(eng.CombiError):
+        eng.preview([blocked,leg(2)],'0.10',user={'membership':'ELITE'},now=NOW)
+
+
+def test_new_madrid_copy_preserves_legacy_saved_payload_and_financial_revision(db,monkeypatch):
+    def legacy_clock(item):
+        label=eng._QUOTE_CLOCK_LABELS.get(eng.text(item.get('quote_clock_scope')),'Hora disponible; tipo no confirmado')
+        return label+': '+item['observed_at']
+    with monkeypatch.context() as legacy:
+        legacy.setattr(eng,'_copied_quote_clock',legacy_clock)
+        old=store.make_preview(db,'a',preview_values(),now=NOW)
+        values={**preview_values(),'revision':old['revision'],'request_id':uuid.uuid4().hex}
+        saved=store.save_draft(db,'a',values,now=NOW)
+    assert 'Original: ' not in old['copy_text']
+    with sqlite3.connect(db) as conn:
+        original=conn.execute('SELECT revision,payload_json FROM client_combi_drafts WHERE id=?',(saved['id'],)).fetchone()
+    current=store.make_preview(db,'a',preview_values(),now=NOW)
+    assert 'Madrid' in current['copy_text'] and 'Original: ' in current['copy_text']
+    assert current['revision']==old['revision'] and current['legs']==old['legs']
+    assert {k:v for k,v in current.items() if k!='copy_text'}=={k:v for k,v in old.items() if k!='copy_text'}
+    reopened=store.read_center(db,'a',now=NOW)['saved']
+    assert reopened[0]['payload']['copy_text']==old['copy_text'] and reopened[0]['requires_revalidation'] is True
+    second=store.save_draft(db,'a',{**values,'request_id':uuid.uuid4().hex},now=NOW)
+    with sqlite3.connect(db) as conn:
+        assert conn.execute('SELECT revision,payload_json FROM client_combi_drafts WHERE id=?',(saved['id'],)).fetchone()==original
+        updated=json.loads(conn.execute('SELECT payload_json FROM client_combi_drafts WHERE id=?',(second['id'],)).fetchone()[0])
+        assert updated['copy_text']==current['copy_text'] and updated['revision']==old['revision']
+    assert store.save_draft(db,'a',values,now=NOW)['replayed'] is True

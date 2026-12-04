@@ -14,6 +14,7 @@ import unicodedata
 from urllib.parse import quote
 
 from engines.membership_engine import can_access_feature, get_membership_limits
+from engines.madrid_time_engine import format_madrid_sync_label
 from engines.v935_launch_trust_engine import get_odds_freshness, match_kickoff_madrid, match_status_truth
 
 CONTRACT = 'NEMESIS-COMBI-ADVICE-V1'
@@ -51,6 +52,19 @@ def clock(value):
         except (ValueError, TypeError):
             return None
     return dt.astimezone(timezone.utc) if dt.tzinfo else None
+
+
+def _copied_quote_clock(leg):
+    original = text(leg.get('observed_at'), 80) or 'No disponible'
+    try:
+        stamp = clock(leg.get('observed_at'))
+        human = format_madrid_sync_label(stamp) if stamp is not None else ''
+    except (ValueError, TypeError, OverflowError):
+        human = ''
+    if not human:
+        return f'Hora no confirmada · Original guardado: {original}'
+    label = _QUOTE_CLOCK_LABELS.get(text(leg.get('quote_clock_scope')), 'Hora disponible; tipo no confirmado')
+    return f'{label}: {human} · Original: {original}'
 
 
 def decimal(value, *, money=False):
@@ -254,7 +268,7 @@ def preview(legs, stake, *, user, now=None):
     result['copy_text'] = '\n'.join(['Combinada 1X2 · BORRADOR · no es una apuesta', *[
         f"{i}. {p['match']} · {p['selection_label']} · cuota {p['odds']} · {p['bookmaker']} · "
         f"Fuente de cuota: {text(p.get('odds_source'), 120) or 'No identificada'} · "
-        f"{_QUOTE_CLOCK_LABELS.get(text(p.get('quote_clock_scope')), 'Hora disponible; tipo no confirmado')}: {p['observed_at']}"
+        f"{_copied_quote_clock(p)}"
         for i,p in enumerate(legs,1)], f"Producto orientativo: {total_string} · Importe simulado: {result['stake']} EUR",
         'Confirmar cuotas y condiciones en la casa. Sin beneficio garantizado.'])
     return result
