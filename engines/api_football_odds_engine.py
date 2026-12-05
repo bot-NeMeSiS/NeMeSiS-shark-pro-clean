@@ -264,11 +264,11 @@ def _candidates(conn, now, days_ahead):
     selected = [name for name in (
         "id", "external_id", "source", "match_date", "kickoff_iso", "kickoff_time", "match_time",
         "status", "home_team", "away_team", "league_name", "competition_name") if name in columns]
-    source_clause = "lower(replace(COALESCE(source,''),'-','_')) IN (" + ",".join("?" for _ in SOURCE_ALIASES) + ")"
-    external_column = "external_id" if "external_id" in columns else "NULL"
+    source_clause = "lower(replace(COALESCE(m.source,''),'-','_')) IN (" + ",".join("?" for _ in SOURCE_ALIASES) + ")"
+    external_column = "m.external_id" if "external_id" in columns else "NULL"
     conn.create_function("ns_odds_candidate_identity", 2, _candidate_identity_valid, deterministic=True)
-    identity_clause = f" AND ns_odds_candidate_identity(id,{external_column})=1"
-    date_columns = [name for name in ("kickoff_iso", "match_date") if name in columns]
+    identity_clause = f" AND ns_odds_candidate_identity(m.id,{external_column})=1"
+    date_columns = ["m."+name for name in ("kickoff_iso", "match_date") if name in columns]
     order_expr = ("COALESCE(" + ",".join(date_columns) + ")") if len(date_columns) > 1 else date_columns[0]
     upper = now + timedelta(days=days_ahead)
     # Bound the SQL result by a broad calendar window before applying LIMIT.
@@ -279,10 +279,10 @@ def _candidates(conn, now, days_ahead):
     date_predicates = []
     date_params = []
     if "kickoff_iso" in columns:
-        date_predicates.append("substr(COALESCE(kickoff_iso,''),1,10) BETWEEN ? AND ?")
+        date_predicates.append("substr(COALESCE(m.kickoff_iso,''),1,10) BETWEEN ? AND ?")
         date_params.extend((date_floor, date_ceiling))
     if "match_date" in columns:
-        date_predicates.append("substr(COALESCE(match_date,''),1,10) BETWEEN ? AND ?")
+        date_predicates.append("substr(COALESCE(m.match_date,''),1,10) BETWEEN ? AND ?")
         date_params.extend((date_floor, date_ceiling))
     date_clause = " AND (" + " OR ".join(date_predicates) + ")" if date_predicates else ""
     # Exclude only explicit text lifecycle labels already rejected below.
@@ -292,21 +292,38 @@ def _candidates(conn, now, days_ahead):
     status_clause = ""
     status_params = []
     if "status" in columns:
-        status_clause = (" AND (typeof(status)!='text' OR lower(trim(status)) NOT IN ("
+        status_clause = (" AND (typeof(m.status)!='text' OR lower(trim(m.status)) NOT IN ("
                          + ",".join("?" for _ in terminal) + "))")
         status_params = list(terminal)
     # Elapsed/unknown clocks must not consume the bounded future cohort.
     # Only four clock columns cross this callback; no provider payload is read.
     clock_columns = ("kickoff_iso", "match_date", "kickoff_time", "match_time")
-    clock_arguments = ",".join(name if name in columns else "NULL" for name in clock_columns)
+    clock_arguments = ",".join("m."+name if name in columns else "NULL" for name in clock_columns)
     conn.create_function("ns_odds_candidate_clock", 6, _candidate_clock_in_window, deterministic=True)
     clock_clause = f" AND ns_odds_candidate_clock({clock_arguments},?,?)=1"
     clock_params = [now.isoformat(), upper.isoformat()]
     targets = _forecast_quote_targets(conn,now)
     target_ids = tuple(row['match_id'] for row in targets.values())
-    priority = ('CASE WHEN id IN ('+','.join('?' for _ in target_ids)+') THEN 0 ELSE 1 END,') if target_ids else ''
-    sql = (f"SELECT {','.join(selected)} FROM matches WHERE {source_clause}{identity_clause}{date_clause}{status_clause}{clock_clause} "
-           f"ORDER BY {priority}{order_expr} LIMIT 3000")
+    priority = ('CASE WHEN m.id IN ('+','.join('?' for _ in target_ids)+') THEN 0 ELSE 1 END,') if target_ids else ''
+    # Current due/lease state orders the bounded cohort; it is not claim authority.
+    # Keep non-due rows as fallback so an all-not-due cohort retains NO_DUE_ODDS.
+    # The transaction in _claim still rereads every selected subject before I/O.
+    refresh_join, due_priority = "", ""
+    state_columns = {row[1] for row in conn.execute(f"PRAGMA table_info({STATE_TABLE})")}
+    if "fixture_id" in state_columns:
+        conn.create_function("ns_odds_fixture_key", 2,
+            lambda ident, external: _fixture_id({"id": ident, "external_id": external}), deterministic=True)
+        conn.create_function("ns_odds_refresh_due", 2,
+            lambda due, lease: int(not any(at and at > now for at in (_parse_stamp(due), _parse_stamp(lease)))),
+            deterministic=True)
+        refresh_join = (f" LEFT JOIN {STATE_TABLE} AS refresh ON "
+                        f"refresh.fixture_id=ns_odds_fixture_key(m.id,{external_column})")
+        due_column = "refresh.next_due_at" if "next_due_at" in state_columns else "NULL"
+        lease_column = "refresh.lease_until" if "lease_until" in state_columns else "NULL"
+        due_priority = f"CASE WHEN ns_odds_refresh_due({due_column},{lease_column})=1 THEN 0 ELSE 1 END,"
+    projection = ','.join('m.'+name for name in selected)
+    sql = (f"SELECT {projection} FROM matches AS m{refresh_join} WHERE {source_clause}{identity_clause}{date_clause}{status_clause}{clock_clause} "
+           f"ORDER BY {due_priority}{priority}{order_expr} LIMIT 3000")
     rows = [dict(row) for row in conn.execute(sql, [
         *sorted(SOURCE_ALIASES), *date_params, *status_params, *clock_params, *target_ids])]
     found = {}
