@@ -16,6 +16,10 @@ FILTER_LIMITS = {'lane': 32, 'f': 32, 'filter': 32, 'date': 10, 'q': 90,
     'league': 80, 'team': 80, 'country': 60, 'status': 40, 'sort': 40,
     'with_pick': 5, 'tab': 32, 'sport': 40, 'competition': 160, 'season': 12, 'page': 6}
 ANCHOR = re.compile(r'match-return-[a-f0-9]{16}(?:-[1-9][0-9]{0,2})?\Z')
+RECOVERY_ROUTES = {**ROUTES, '/calendar': 'Volver al Calendario',
+    '/picks': 'Volver a Pronósticos', '/shark': 'Volver a SHARK',
+    '/combinadas': 'Volver a Combinadas', '/oportunidades': 'Volver al Mercado'}
+RECOVERY_FILTER_LIMITS = {**FILTER_LIMITS, 'day': 10, 'q': 100}
 
 
 def return_destination(value):
@@ -24,22 +28,31 @@ def return_destination(value):
     No redirect is performed. Never retain refresh, auth, payment, arbitrary
     nested URLs or an unrestricted fragment from a copied or crafted link.
     """
+    return _destination(value, ROUTES, FILTER_LIMITS)
+
+
+def refresh_recovery_destination(value):
+    """GET-only public list retry; no auth, refresh action or POST selection."""
+    return _destination(value, RECOVERY_ROUTES, RECOVERY_FILTER_LIMITS)
+
+
+def _destination(value, routes, filter_limits):
     if not isinstance(value, str) or not value or len(value) > 2048:
         return None
     if any(ord(char) < 32 or ord(char) == 127 for char in value) or '\\' in value:
         return None
     try:
         parsed = urlsplit(value)
-        if parsed.scheme or parsed.netloc or parsed.path not in ROUTES:
+        if parsed.scheme or parsed.netloc or parsed.path not in routes:
             return None
         pairs = parse_qsl(parsed.query, keep_blank_values=True, max_num_fields=24)
     except ValueError:
         return None
     selected = {}
     for key, item in pairs:
-        if key not in FILTER_LIMITS or key in selected:
+        if key not in filter_limits or key in selected:
             continue
-        if len(item) > FILTER_LIMITS[key] or any(ord(char) < 32 or ord(char) == 127 for char in item):
+        if len(item) > filter_limits[key] or any(ord(char) < 32 or ord(char) == 127 for char in item):
             return None
         selected[key] = item
     query = urlencode(selected)
@@ -47,7 +60,7 @@ def return_destination(value):
         return None
     anchor = parsed.fragment if ANCHOR.fullmatch(parsed.fragment) else ''
     href = parsed.path + ('?' + query if query else '') + ('#' + anchor if anchor else '')
-    return {'href': href, 'label': ROUTES[parsed.path]}
+    return {'href': href, 'label': routes[parsed.path]}
 
 
 def match_link(match_id, origin, occurrence=1, *, position=True):

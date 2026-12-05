@@ -8,6 +8,77 @@ from engines import v934_realtime_sports_engine as cache
 from test_statistics_refresh_integration import statistics_db, offline
 
 
+def test_refresh_html_recovery_keeps_public_filters_without_templates(app_module, monkeypatch):
+    from html.parser import HTMLParser
+    from urllib.parse import urlsplit, parse_qs
+    a = app_module
+    def busy(*args, **kwargs):
+        raise cache.SnapshotRefreshInProgress("PRIVATE_CANARY")
+    monkeypatch.setattr(a, "get_public_home_sports_summary", busy)
+    monkeypatch.setattr(a, "render_template", lambda *a, **k: pytest.fail("Recovery re-entered rendering"))
+    response = a.app.test_client().get('/?q=equipo+QA&date=2026-12-05&force=1&token=PRIVATE_CANARY')
+    assert response.status_code == 503 and response.headers["Cache-Control"] == "no-store"
+    assert response.mimetype == "text/html"
+    class Links(HTMLParser):
+        def __init__(self):
+            super().__init__(); self.hrefs = []
+        def handle_starttag(self, tag, attrs):
+            if tag == "a": self.hrefs.append(dict(attrs).get("href"))
+            assert tag not in {"script", "form", "iframe"}
+    links = Links(); links.feed(response.get_data(as_text=True))
+    assert len(links.hrefs) == 1
+    target = urlsplit(links.hrefs[0])
+    assert target.scheme == target.netloc == "" and target.path == "/"
+    assert parse_qs(target.query) == {"q": ["equipo QA"], "date": ["2026-12-05"]}
+    assert "PRIVATE_CANARY" not in response.get_data(as_text=True)
+
+
+@pytest.mark.parametrize("path", ["/calendar", "/picks", "/directo", "/combinadas"])
+def test_refresh_recovery_is_a_get_link_with_safe_display_filters(app_module, monkeypatch, path):
+    import html
+    import re
+    from urllib.parse import urlsplit, parse_qs
+    a = app_module
+    def forbidden(*args, **kwargs):
+        pytest.fail("Standalone recovery attempted data access or rendering")
+    for name in ("db", "rows", "one", "render_template", "get_public_home_sports_summary"):
+        monkeypatch.setattr(a, name, forbidden)
+    with a.app.test_request_context(path + '?q=%22%3E%3Cscript%3E&day=2026-12-05&page=2&force=1&token=PRIVATE_CANARY'):
+        response = a._snapshot_refresh_in_progress_response(cache.SnapshotRefreshInProgress("PRIVATE_CANARY"))
+    body = response.get_data(as_text=True)
+    target = urlsplit(html.unescape(re.search(r'<a href="([^"]+)">', body).group(1)))
+    assert response.status_code == 503 and response.headers["Cache-Control"] == "no-store"
+    assert target.scheme == target.netloc == "" and target.path == path
+    assert parse_qs(target.query) == {"q": ['"><script>'], "day": ["2026-12-05"], "page": ["2"]}
+    assert "&amp;" in body and "<script>" not in body and "PRIVATE_CANARY" not in body
+    assert "<form" not in body and "http-equiv" not in body
+
+
+@pytest.mark.parametrize("method", ["POST", "PUT", "DELETE"])
+def test_refresh_recovery_never_replays_a_mutation(app_module, method):
+    with app_module.app.test_request_context('/combinadas?action=save&pick_ids=PRIVATE_CANARY', method=method):
+        response = app_module._snapshot_refresh_in_progress_response(cache.SnapshotRefreshInProgress())
+    body = response.get_data(as_text=True)
+    assert response.status_code == 503 and '<a href="/">Ir a Inicio</a>' in body
+    assert "PRIVATE_CANARY" not in body and "<form" not in body and "action=" not in body
+
+
+@pytest.mark.parametrize("value", ['//example.invalid/path', 'https://example.invalid/',
+    '/\\example.invalid', '/picks?q=%0dheader', '/picks?' + 'q=x&' * 25,
+    '/picks?q=' + 'x' * 101, '/admin/picks?force=1'])
+def test_refresh_recovery_rejects_external_controls_oversized_and_privileged_targets(value):
+    from engines.match_return_navigation import refresh_recovery_destination
+    assert refresh_recovery_destination(value) is None
+
+
+def test_refresh_api_contract_is_unchanged(app_module):
+    with app_module.app.test_request_context('/api/realtime/sports?token=PRIVATE_CANARY'):
+        response = app_module._snapshot_refresh_in_progress_response(cache.SnapshotRefreshInProgress("PRIVATE_CANARY"))
+    assert response.status_code == 503 and response.headers["Cache-Control"] == "no-store"
+    assert response.get_json() == {"ok": False, "error": "sports_refresh_in_progress",
+        "message": "La agenda se está actualizando. Vuelve a abrir la página en unos instantes."}
+
+
 @pytest.mark.parametrize("path", ["/calendar", "/picks", "/directo", "/api/realtime/sports"])
 def test_calendar_does_not_wait_behind_home_cache_build(statistics_db, app_module, monkeypatch, path):
     a = app_module
