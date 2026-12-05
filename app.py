@@ -5071,6 +5071,17 @@ def v935_begin_route_budget_measurement():
             g.backup_request_started = time.monotonic()
 
 
+def _runtime_not_ready_response():
+    message = "La aplicación todavía no está disponible. Vuelve a abrir la página en unos instantes."
+    if request.path.startswith("/api/"):
+        response = jsonify({"ok": False, "error": "startup_not_ready", "message": message})
+        response.status_code = 503
+    else:
+        response = Response(message, status=503, mimetype="text/plain; charset=utf-8")
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 @app.before_request
 def ensure_runtime_ready_for_request():
     if request.endpoint == "admin_login_page" and request.method in {"GET", "HEAD"}:
@@ -5094,14 +5105,25 @@ def ensure_runtime_ready_for_request():
         except Exception:
             pass
     started = time.monotonic()
+    acquired = False
+    lock = SEED_LOCK
     try:
+        if not (_SEEDED_DB_PATH == DB_PATH and APP_INITIALIZED):
+            acquired = lock.acquire(blocking=False)
+            if not acquired:
+                return _runtime_not_ready_response()
         initialize_once()
+        if not (_SEEDED_DB_PATH == DB_PATH and APP_INITIALIZED):
+            return _runtime_not_ready_response()
     except Exception as exc:
         try:
             print("[STARTUP] initialize_once failed:", str(exc)[:240])
         except Exception:
             pass
+        return _runtime_not_ready_response()
     finally:
+        if acquired:
+            lock.release()
         _log_sports_stage_duration("runtime_initialize", started)
     return None
 

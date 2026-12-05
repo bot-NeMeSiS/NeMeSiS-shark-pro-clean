@@ -152,6 +152,8 @@ def test_cold_authenticated_http_request_defers_then_next_tick_runs(app_module, 
         if not initialized:
             now[0] += 19
             initialized.append(True)
+            monkeypatch.setattr(app, "APP_INITIALIZED", True)
+            monkeypatch.setattr(app, "_SEEDED_DB_PATH", app.DB_PATH)
         return True
     monkeypatch.setattr(app, "initialize_once", cold_once)
     monkeypatch.setattr(app, "seed_core", lambda: None)
