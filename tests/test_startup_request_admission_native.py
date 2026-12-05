@@ -11,7 +11,7 @@ pytestmark=pytest.mark.skipif(sys.platform!='linux',reason='Actual Gunicorn read
 
 CHILD = r"""LEGACY='def qa_legacy_readiness():\n    if request.endpoint == "admin_login_page" and request.method in {"GET", "HEAD"}:\n        # The private sign-in shell does not depend on catalogue initialization.\n        # POST still follows the existing initialization and security guards.\n        return None\n    if request.method == "HEAD" and request.path == "/":\n        return None\n    if request.method in {"GET", "HEAD", "OPTIONS"} and is_calendar_match_read_path(request.path):\n        # Even malformed calendar-download paths are non-mutating public reads.\n        return None\n    if request.path == "/team-crest.svg" or request.path.startswith("/asset/"):\n        return None\n    if request.endpoint in LIGHT_STARTUP_ENDPOINTS:\n        return None\n    authenticated_preflight = globals().get("v932_authenticated_request_preflight")\n    if callable(authenticated_preflight):\n        try:\n            if authenticated_preflight() == "database_locked":\n                return None\n        except Exception:\n            pass\n    started = time.monotonic()\n    try:\n        initialize_once()\n    except Exception as exc:\n        try:\n            print("[STARTUP] initialize_once failed:", str(exc)[:240])\n        except Exception:\n            pass\n    finally:\n        _log_sports_stage_duration("runtime_initialize", started)\n    return None'
 
-import json,os,socket,sqlite3,time
+import json,os,socket,sqlite3,time,threading
 from pathlib import Path
 def deny(*a,**k):
     Path(os.environ['QA_NETWORK_ATTEMPT']).write_text('blocked')
@@ -22,16 +22,18 @@ import app as real
 real.app.config.update(TESTING=True)
 state={'seed_calls':0,'sync_calls':0,'commits':0,'handler_calls':0}
 connections=[]
+record_lock=threading.Lock()
 def record(event):
-    closed=0
-    for conn in connections:
-        try:conn.execute('SELECT 1')
-        except sqlite3.ProgrammingError:closed+=1
-    item=dict(state,event=event,connections=len(connections),closed=closed,
-              initialized=bool(real.APP_INITIALIZED),seeded=real._SEEDED_DB_PATH==real.DB_PATH,
-              seeding=real._SEEDING_DB_PATH==real.DB_PATH)
-    with open(os.environ['QA_TRACE'],'a',encoding='utf-8') as out:
-        out.write(json.dumps(item)+'\n')
+    with record_lock:
+        closed=0
+        for conn in connections:
+            try:conn.execute('SELECT 1')
+            except sqlite3.ProgrammingError:closed+=1
+        item=dict(state,event=event,connections=len(connections),closed=closed,
+                  initialized=bool(real.APP_INITIALIZED),seeded=real._SEEDED_DB_PATH==real.DB_PATH,
+                  seeding=real._SEEDING_DB_PATH==real.DB_PATH)
+        with open(os.environ['QA_TRACE'],'a',encoding='utf-8') as out:
+            out.write(json.dumps(item)+'\n')
 with sqlite3.connect(real.DB_PATH) as c:
     c.execute('CREATE TABLE owned_confirmed(v)');c.execute('INSERT INTO owned_confirmed VALUES(7)')
 original_connect=real.sqlite_connect
@@ -85,7 +87,7 @@ def after(response):
     return response
 @real.app.get('/qa/startup-dependent')
 def dependent():
-    state['handler_calls']+=1
+    with record_lock:state['handler_calls']+=1
     return {'ok':True,'initialized':bool(real.APP_INITIALIZED)}
 application=real.app
 """

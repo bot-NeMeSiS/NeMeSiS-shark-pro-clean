@@ -181,3 +181,50 @@ def test_hidden_pause_and_503_are_safe_without_post_or_empty_success(browser,aut
         assert all(method=='GET' for method,_path,_query in requests)
         assert len(p['calls'])==2
     finally:context.close()
+
+
+def test_midnight_refresh_failure_respects_backoff_instead_of_repeating_at_thirty_seconds(browser,automatic_cohort):
+    p=automatic_cohort;context,page,requests=open_page(browser,p,'/combinadas?date_mode=today')
+    calls=[]
+    def fail(route):
+        calls.append(route.request.method)
+        route.fulfill(status=503,content_type='application/json',body='{"ok":false}')
+    page.route('**/api/client/combinadas?*',fail)
+    try:
+        p['clock']['now']=T0+timedelta(seconds=30)
+        page.clock.run_for(10000)
+        expect(page.locator('[data-combi-refresh-status]')).to_contain_text('No se pudo actualizar')
+        assert calls==['GET']
+        page.clock.run_for(31000)
+        page.wait_for_timeout(20)
+        assert calls==['GET'],'relative midnight bypassed the failed-read backoff'
+        page.clock.run_for(269000)
+        page.wait_for_timeout(20)
+        assert calls==['GET','GET']
+        assert len(p['calls'])==2
+    finally:context.close()
+
+
+def test_removed_unchecked_quote_id_moves_keyboard_focus_to_status_without_changing_selection(browser,automatic_cohort):
+    p=automatic_cohort;context,page,requests=open_page(browser,p)
+    try:
+        first=page.locator('[data-market-match="af-501"]')
+        first.locator('details.ns-market-quotes>summary').click()
+        chosen=first.locator('input[data-market-choice]:enabled').first
+        chosen_id=chosen.input_value();chosen.check()
+        second=page.locator('[data-market-match="af-502"]')
+        second.locator('details.ns-market-quotes>summary').click()
+        old=second.locator('input[data-market-choice]:enabled').first
+        old_id=old.input_value();old.focus()
+        with __import__('sqlite3').connect(p['path']) as conn:
+            due=conn.execute('SELECT next_due_at FROM '+odds.STATE_TABLE+' WHERE fixture_id=?',('502',)).fetchone()[0]
+        instant=datetime.fromisoformat(due.replace('Z','+00:00'))
+        p['clock'].update(now=instant,home_price='2.70')
+        assert odds.refresh_api_football_odds_if_due(p['path'],env=ENV,transport=p['transport'])['external_calls']==1
+        page.clock.fast_forward(int((instant-T0).total_seconds()*1000))
+        expect(page.locator('[data-combi-refresh-status]')).to_contain_text('Catálogo actualizado')
+        assert page.locator('#combi-manual-builder input:checked').evaluate_all('(nodes)=>nodes.map(n=>n.value)')==[chosen_id]
+        assert page.locator('input[name=pick_ids]').evaluate_all('(nodes)=>nodes.every(n=>n.value!=='+json.dumps(old_id)+')')
+        assert page.locator('[data-combi-refresh-status]').evaluate('(node)=>node===document.activeElement')
+        assert len(p['calls'])==3
+    finally:context.close()
