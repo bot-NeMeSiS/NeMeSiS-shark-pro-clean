@@ -625,3 +625,20 @@ def test_actual_pair_ack_survives_final_cron_output(owned_receipt, monkeypatch, 
         "saved": True, "state": "COMMITTED", "cycle_id": full["cycle_id"]}
     assert full["cycle_id"] == small["cycle_id"]
     assert "PRIVATE_CANARY" not in raw
+
+
+def test_actual_minute_producer_deferral_remains_known_without_an_attempt(owned_receipt, monkeypatch):
+    a, _database, users, password = owned_receipt
+    client = _login(a, users, password)
+    monkeypatch.setattr(a, "sports_sync_window_state", lambda **kw: {})
+    monkeypatch.setattr(a, "sync_api_football_live_tracker",
+        lambda *args, **kw: pytest.fail("No verified LIVE window must not call a tracker"))
+    minute = a._run_live_minute_cycle()
+    assert minute["deep_enrichment"]["status"] == "NOT_DUE_MINUTE_PROFILE"
+    _persist(a, minute["deep_enrichment"])
+    receipt = client.get("/api/admin/provider-health").get_json()["sports_deep_receipt"]
+    assert receipt["deep"]["status"] == "NOT_DUE_MINUTE_PROFILE"
+    assert receipt["deep"]["external_calls"] == 0
+    assert receipt["deep"]["forecast"]["requested"] is None
+    assert receipt["deep"]["attempted_forecast_fixture_ids"] == []
+    assert receipt["current_observation"] is False
