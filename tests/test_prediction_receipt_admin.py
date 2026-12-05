@@ -130,7 +130,7 @@ def test_actual_persisted_forecast_trace_stays_separate_from_planned_detail(owne
     original = a.automation_get_bounded
     reads = []
     def bounded(key, default=None, max_bytes=64 * 1024, *, read_state=None):
-        if key == "sports_sync_last_detail":
+        if key == "sports_sync_last_detail_compact_v1":
             reads.append((max_bytes, _CURRENT.get().remaining()))
         return original(key, default, max_bytes, read_state=read_state)
     monkeypatch.setattr(a, "automation_get_bounded", bounded)
@@ -158,7 +158,7 @@ def test_missing_or_oversized_existing_detail_stays_unknown(owned_receipt, overs
     a, _database, users, password = owned_receipt
     client = _login(a, users, password)
     if oversized:
-        _persist(a, {"status": "OK", "external_calls": 1}, padding="x" * (64 * 1024))
+        a.automation_set("sports_sync_last_detail_compact_v1", {"padding": "x" * (64 * 1024)})
     response = client.get("/api/admin/provider-health")
     assert response.status_code == 200
     receipt = response.get_json()["sports_deep_receipt"]
@@ -352,7 +352,7 @@ def test_owned_archive_decode_outcome_keeps_unknown_distinct(owned_receipt, raw,
     connection = a.db()
     try:
         connection.execute("INSERT OR REPLACE INTO automation_state(key,value_json,updated_at) VALUES (?,?,?)",
-                           ("sports_sync_last_detail", raw, a.now_iso()))
+                           ("sports_sync_last_detail_compact_v1", raw, a.now_iso()))
         connection.commit()
     finally:
         connection.close()
@@ -373,7 +373,7 @@ def test_owned_archive_sqlite_read_denial_stays_unknown(owned_receipt, monkeypat
     queries = []
     def denied(query, params=()):
         if ("length(CAST(value_json AS BLOB))" not in query
-                or params != (64 * 1024, "sports_sync_last_detail")):
+                or params != (64 * 1024, "sports_sync_last_detail_compact_v1")):
             return original(query, params)
         queries.append((query, params))
         connection = a.request_read_db()
@@ -399,3 +399,191 @@ def test_archive_metadata_cannot_echo_private_values_or_false_counts():
         "value_bytes": True, "error": "PRIVATE_CANARY", "raw": "PRIVATE_CANARY"})
     assert receipt["archive_read"] == {"state": "UNKNOWN", "value_bytes": None}
     assert "PRIVATE_CANARY" not in json.dumps(receipt)
+
+
+def test_large_full_cycle_keeps_small_deep_receipt_readable(owned_receipt):
+    import json
+    a, _database, users, password = owned_receipt
+    client = _login(a, users, password)
+    detail = _persist(a, {"status": "OK", "external_calls": 0,
+        "selected_fixture_ids": ["111"], "capabilities": {"predictions": {
+            "state": "PROVIDER_UNAVAILABLE", "fixture_id": "222", "requested": False,
+            "external_calls": 0, "persisted": 0}}}, padding="x" * 1_145_984)
+    assert len(json.dumps(detail).encode("utf-8")) > 1_145_984
+    response = client.get("/api/admin/provider-health")
+    assert response.status_code == 200
+    receipt = response.get_json()["sports_deep_receipt"]
+    assert receipt["state"] == "OBSERVED"
+    assert receipt["deep"]["status"] == "OK"
+    assert receipt["deep"]["forecast"]["requested"] is False
+    assert receipt["deep"]["forecast"]["external_calls"] == 0
+    assert receipt["deep"]["forecast"]["persisted"] == 0
+    assert receipt["deep"]["planned_detail_fixture_ids"] == ["111"]
+    assert receipt["deep"]["attempted_forecast_fixture_ids"] == []
+    assert receipt["called_at"] == detail["called_at"]
+    assert receipt["finished_at"] == detail["finished_at"]
+    assert receipt["source"] == "sports_sync_last_detail_compact_v1"
+    assert receipt["full_detail_source"] == "sports_sync_last_detail"
+    assert receipt["cycle_id"] == detail["cycle_id"]
+    assert len(receipt["cycle_id"]) == 32
+    stored = a.automation_get("sports_sync_last_detail_compact_v1")
+    assert len(json.dumps(stored).encode("utf-8")) < 2048
+    assert stored["result"]["deep_enrichment"]["status"] == "OK"
+    assert "deep" not in stored  # Producer input, not a projected response.
+    assert "padding" not in stored and detail["result"]["padding"] == "x" * 1_145_984
+
+
+def test_next_cycle_without_deep_does_not_inherit_the_last_forecast(owned_receipt):
+    a, _database, users, password = owned_receipt
+    client = _login(a, users, password)
+    before = _persist(a, {"status": "OK", "capabilities": {"predictions": {
+        "state": "AVAILABLE", "fixture_id": "222", "requested": True,
+        "external_calls": 1, "persisted": 1}}})
+    with a.app.test_request_context("/api/automation/sports/sync", method="POST"):
+        response, status = a.automation_cron_result("sports_sync", [],
+            lambda force=False: {"ok": True, "status": "OK"})
+    ack = response.get_json()
+    assert status == 200 and ack["detail_pair_saved"] is True
+    after = a.automation_get("sports_sync_last_detail")
+    assert after["cycle_id"] != before["cycle_id"]
+    assert "deep_enrichment" not in after["result"]
+    receipt = client.get("/api/admin/provider-health").get_json()["sports_deep_receipt"]
+    assert receipt["cycle_id"] == after["cycle_id"]
+    assert receipt["state"] == "UNKNOWN"
+    assert receipt["deep"]["forecast"]["fixture_id"] is None
+    assert receipt["deep"]["forecast"]["persisted"] is None
+    assert receipt["deep"]["attempted_forecast_fixture_ids"] == []
+
+
+@pytest.mark.parametrize("failure", ["second_insert", "commit_before", "commit_after", "close"])
+def test_pair_atomicity_and_commit_ack_are_not_invented(owned_receipt, monkeypatch, failure):
+    import json
+    import sqlite3
+    a, database, _users, _password = owned_receipt
+    def detail(cycle, fixture):
+        return {"cycle_id": cycle * 32, "called_at": "2026-01-01T10:00:00Z",
+            "finished_at": "2026-01-01T10:00:20Z", "result": {"deep_enrichment": {
+                "status": "OK", "selected_fixture_ids": [fixture]}}}
+    def observed_pair():
+        with sqlite3.connect(database) as observer:
+            rows = observer.execute("SELECT key,value_json FROM automation_state WHERE key IN (?,?)",
+                ("sports_sync_last_detail", "sports_sync_last_detail_compact_v1")).fetchall()
+        assert len(rows) == 2
+        return {json.loads(raw)["cycle_id"] for _key, raw in rows}
+    assert a.automation_save_sports_detail_pair(detail("a", "111"))["ok"] is True
+    original_db = a.db
+    during = []
+    opened = []
+    class Connection:
+        def __init__(self):
+            self.inner = original_db()
+            self.inserts = 0
+            opened.append(self.inner)
+        def execute(self, query, params=()):
+            if query.startswith("INSERT"):
+                self.inserts += 1
+                if self.inserts == 2:
+                    during.append(observed_pair())
+                    if failure == "second_insert":
+                        raise sqlite3.OperationalError("owned second insert")
+            return self.inner.execute(query, params)
+        def commit(self):
+            if failure == "commit_before":
+                raise sqlite3.OperationalError("owned pre-commit uncertainty")
+            self.inner.commit()
+            if failure == "commit_after":
+                raise sqlite3.OperationalError("owned committed but lost acknowledgement")
+        def rollback(self):
+            return self.inner.rollback()
+        def close(self):
+            self.inner.close()
+            if failure == "close":
+                raise OSError("owned close failure")
+    with monkeypatch.context() as patch:
+        patch.setattr(a, "db", Connection)
+        ack = a.automation_save_sports_detail_pair(detail("b", "222"))
+    assert during == [{"a" * 32}]  # Reader never sees one new row and one old row.
+    assert observed_pair() == ({"b" * 32} if failure in {"commit_after", "close"} else {"a" * 32})
+    expected = False if failure == "second_insert" else True if failure == "close" else None
+    assert ack["ok"] is expected
+    assert ack["state"] == ("NOT_COMMITTED" if failure == "second_insert"
+        else "COMMITTED" if failure == "close" else "COMMIT_UNCERTAIN")
+    assert len(opened) == 1
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        opened[0].execute("SELECT 1")
+
+
+def test_compact_roundtrip_keeps_original_interval_and_no_current_countdown():
+    from engines.prediction_receipt_projection import compact_sports_deep_detail, project_sports_deep_receipt
+    original = {"cycle_id": "c" * 32, "called_at": "2026-01-01T10:00:00Z",
+        "finished_at": "2026-01-01T10:00:20Z", "result": {"deep_enrichment": {
+            "status": "SKIPPED_NOT_DUE", "last_run_at": "2025-12-31T10:00:00Z",
+            "next_due_in_seconds": 7, "external_calls": 0}}}
+    small = compact_sports_deep_detail(original)
+    assert compact_sports_deep_detail(small) == small
+    assert project_sports_deep_receipt(small) == project_sports_deep_receipt(original)
+    receipt = project_sports_deep_receipt(small)
+    assert receipt["called_at"] == original["called_at"]
+    assert receipt["finished_at"] == original["finished_at"]
+    assert receipt["deep"]["next_due_in_seconds_observed"] == 7
+    assert receipt["deep"]["due_observed_at"] is None
+    assert receipt["deep"]["due_observation_interval"] == {
+        "called_at": original["called_at"], "finished_at": original["finished_at"]}
+    assert "next_due_at" not in receipt["deep"]
+
+
+def test_missing_compact_does_not_read_the_large_legacy_row(owned_receipt, monkeypatch):
+    a, _database, users, password = owned_receipt
+    client = _login(a, users, password)
+    a.automation_set("sports_sync_last_detail", {"padding": "x" * 1_145_984,
+        "result": {"deep_enrichment": {"status": "OK", "external_calls": 7}}})
+    original = a.automation_get_bounded
+    keys = []
+    def bounded(key, *args, **kwargs):
+        if key.startswith("sports_sync_last_detail"):
+            keys.append(key)
+            assert key == "sports_sync_last_detail_compact_v1"
+        return original(key, *args, **kwargs)
+    monkeypatch.setattr(a, "automation_get_bounded", bounded)
+    receipt = client.get("/api/admin/provider-health").get_json()["sports_deep_receipt"]
+    assert keys == ["sports_sync_last_detail_compact_v1"]
+    assert receipt["archive_read"]["state"] == "MISSING"
+    assert receipt["state"] == "UNKNOWN" and receipt["deep"]["external_calls"] is None
+
+
+def test_serialization_failure_never_opens_write_connection_or_replays_runner(owned_receipt, monkeypatch):
+    a, _database, _users, _password = owned_receipt
+    calls = []
+    original = a.automation_save_sports_detail_pair
+    acks = []
+    def capture(detail):
+        # Both JSONs must be prepared before the database lock is acquired.
+        with monkeypatch.context() as patch:
+            patch.setattr(a, "db", lambda: pytest.fail("Serialization failure opened a connection"))
+            ack = original(detail)
+        acks.append(ack)
+        return ack
+    monkeypatch.setattr(a, "automation_save_sports_detail_pair", capture)
+    def runner(force=False):
+        calls.append(force)
+        return {"ok": True, "status": "OK", "unserializable": {1, 2}}
+    with a.app.test_request_context("/api/automation/sports/sync", method="POST"):
+        response, status = a.automation_cron_result("sports_sync", [], runner)
+    assert calls == [False] and status == 200
+    assert acks == [{"ok": False, "state": "NOT_COMMITTED"}]
+    payload = response.get_json()
+    assert payload["detail_pair_saved"] is False
+    assert payload["state_saved"] is True  # Empty PRE-write list, not the pair acknowledgement.
+
+
+@pytest.mark.parametrize("patch", [{"schema_version": True}, {"schema_version": 2}, {"cycle_id": "invalid"}])
+def test_unknown_compact_envelope_cannot_claim_an_observed_cycle(owned_receipt, patch):
+    a, _database, users, password = owned_receipt
+    client = _login(a, users, password)
+    raw = {"schema_version": 1, "cycle_id": "d" * 32,
+        "result": {"deep_enrichment": {"status": "OK", "external_calls": 1}}, **patch}
+    a.automation_set("sports_sync_last_detail_compact_v1", raw)
+    receipt = client.get("/api/admin/provider-health").get_json()["sports_deep_receipt"]
+    assert receipt["archive_read"]["state"] == "DECODED"
+    assert receipt["state"] == "UNKNOWN" and receipt["cycle_id"] is None
+    assert receipt["deep"]["external_calls"] is None

@@ -1481,6 +1481,46 @@ def automation_safe_set(key, value):
         return {"ok": False, "key": key, "error": str(exc)[:300]}
 
 
+def automation_save_sports_detail_pair(detail):
+    """Publish full and closed compact metadata atomically on an owned connection."""
+    from engines.prediction_receipt_projection import (
+        FULL_DETAIL_KEY, COMPACT_DETAIL_KEY, compact_sports_deep_detail,
+    )
+    conn = None
+    commit_started = False
+    committed = False
+    try:
+        # Serialize before taking the write lock; the complete evidence is retained.
+        full_json = json.dumps(detail, ensure_ascii=False)
+        small_json = json.dumps(compact_sports_deep_detail(detail), ensure_ascii=False)
+        stamp = now_iso()
+        seed_core()
+        conn = db()
+        conn.execute("BEGIN IMMEDIATE")
+        for key, raw in ((FULL_DETAIL_KEY, full_json), (COMPACT_DETAIL_KEY, small_json)):
+            conn.execute("INSERT OR REPLACE INTO automation_state(key,value_json,updated_at) VALUES (?,?,?)",
+                         (key, raw, stamp))
+        commit_started = True
+        conn.commit()
+        committed = True
+        return {"ok": True, "state": "COMMITTED"}
+    except Exception:
+        # An exception from commit is not proof that the transaction rolled back.
+        return {"ok": None if commit_started else False,
+                "state": "COMMIT_UNCERTAIN" if commit_started else "NOT_COMMITTED"}
+    finally:
+        if conn is not None:
+            if not committed:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
 def telegram_diagnostics_safe():
     try:
         return telegram_diagnostics()
@@ -3499,13 +3539,22 @@ def automation_cron_result(endpoint, state_keys, runner, force=False):
             pass
     # El detalle largo queda solo para admin/diagnóstico interno, no en la respuesta pública del Cron.
     with timed_phase("sports_sync", "cron_detail_state"):
-        automation_safe_set(f"{endpoint}_last_detail", {
+        detail = {
             "called_at": called_at,
             "finished_at": finished_at,
             "compact": compact,
             "result": result,
             "state_save_results": state_results,
-        })
+        }
+        if endpoint == "sports_sync":
+            detail["cycle_id"] = uuid.uuid4().hex
+            pair = automation_save_sports_detail_pair(detail)
+            # state_saved above only acknowledges the earlier state-key writes.
+            compact["detail_pair_saved"] = pair["ok"]
+            compact["detail_pair_state"] = pair["state"]
+            compact["detail_pair_cycle_id"] = detail["cycle_id"]
+        else:
+            automation_safe_set(f"{endpoint}_last_detail", detail)
     if endpoint == "telegram_tick":
         automation_safe_set("last_automation_tick_at", called_at)
         automation_safe_set("last_automation_tick_madrid", compact.get("now_madrid"))
@@ -26879,16 +26928,17 @@ def admin_data_center_page():
 def api_admin_provider_health():
     if not is_admin_session():
         return admin_json_forbidden()
-    from engines.prediction_receipt_projection import project_sports_deep_receipt
+    from engines.prediction_receipt_projection import project_sports_deep_receipt, COMPACT_DETAIL_KEY
     from engines.cron_request_budget import CronRequestBudget
     snapshot = v945_provider_health_snapshot()
     # One bounded archived metadata read; no provider/schema/count fallback.
     read_state = {"state": "BUDGET_DEFERRED", "value_bytes": None}
     with CronRequestBudget(seconds=.5) as budget:
-        detail = (automation_get_bounded("sports_sync_last_detail", None, max_bytes=64 * 1024,
+        detail = (automation_get_bounded(COMPACT_DETAIL_KEY, None, max_bytes=64 * 1024,
                                          read_state=read_state)
                   if budget.remaining() >= .25 else None)
-    snapshot["sports_deep_receipt"] = project_sports_deep_receipt(detail, read_state=read_state)
+    snapshot["sports_deep_receipt"] = project_sports_deep_receipt(
+        detail, read_state=read_state, source=COMPACT_DETAIL_KEY)
     return jsonify(snapshot)
 
 
