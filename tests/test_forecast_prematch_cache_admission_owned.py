@@ -154,8 +154,8 @@ def test_projection_preserves_native_large_integer_and_unicode_without_wide_colu
             'bookmaker':book,'home':'2','draw':'3','away':'4','odds_updated_at':stamp,
             'last_update':stamp,'unused':'汉'*2000},ensure_ascii=False)
         assert len(hint)<5000 and len(hint.encode())>5000
-        conn.execute('UPDATE matches SET id=?,external_id=?,home_team=?,raw_json=?,owned_wide_unrelated=?,bookmaker=?,odds_h2h_json=?,odds_updated_at=?',
-            ('af-'+fid,fid,'家'*100,json.dumps(raw,ensure_ascii=False),sqlite3.Binary(b'x'*(4*1024*1024)),book,hint,stamp))
+        conn.execute('UPDATE matches SET id=?,external_id=?,home_team=?,raw_json=?,owned_wide_unrelated=?,bookmaker=?,odds_h2h_json=?,odds_updated_at=?,updated_at=?',
+            ('af-'+fid,fid,'家'*100,json.dumps(raw,ensure_ascii=False),sqlite3.Binary(b'x'*(4*1024*1024)),book,hint,stamp,'0'*(1024*1024)))
     real_connect=sqlite3.connect;read_columns=[]
     def connect(*args,**kwargs):
         conn=real_connect(*args,**kwargs)
@@ -169,6 +169,7 @@ def test_projection_preserves_native_large_integer_and_unicode_without_wide_colu
     rows=read_pool(prematch)
     assert len(rows)==1 and prediction.native_match(rows[0],now)['fixture_id']==fid
     assert rows[0]['home_team']=='家'*100 and len(rows[0]['raw_json'].encode())<8192
+    assert rows[0]['updated_at'] is None  # Unknown legacy metadata did not become a fresh clock.
     from engines.prediction_opportunity_hint import cached_1x2_hint
     assert cached_1x2_hint(rows[0],now) is True
     assert ('matches','owned_wide_unrelated') not in read_columns

@@ -42,7 +42,7 @@ def prematch_candidates(path, now, start_date, end_date):
                 columns={row[1] for row in conn.execute('PRAGMA table_info(matches)')}
                 if not {'id','external_id','source','status','kickoff_iso','match_date','updated_at','raw_json'} <= columns:
                     return []
-                projection=[]
+                projection=[];expressions={}
                 # Preserve native nested types, boolean coverage and integer IDs.
                 native="json_object('fixture',json_extract(raw_json,'$.fixture'),'teams',json_extract(raw_json,'$.teams'),'league',json_extract(raw_json,'$.league'))"
                 for field in FIELDS:
@@ -58,14 +58,16 @@ def prematch_candidates(path, now, start_date, end_date):
                         bound=5000 if field=='odds_h2h_json' else 200
                         expression=('CASE WHEN length(CAST("'+field+'" AS BLOB))<='+str(bound*4)
                             +' AND length("'+field+'")<='+str(bound)+' THEN "'+field+'" END')
+                    expressions[field]=expression
                     projection.append(expression+' AS "'+field+'"')
+                order='COALESCE('+','.join(expressions[field] for field in ('updated_at','kickoff_iso','match_date'))+')'
                 result=[dict(row) for row in conn.execute(
                     'SELECT '+','.join(projection)+" FROM matches WHERE upper(COALESCE(status,''))='NS' "
                     "AND lower(replace(COALESCE(source,''),'-','_')) IN "
                     "('api_football','api_football_live','api_sports','api_sports_api_football') "
                     "AND COALESCE(external_id,'')<>'' "
                     "AND COALESCE(match_date,substr(kickoff_iso,1,10)) BETWEEN ? AND ? "
-                    "ORDER BY COALESCE(updated_at,kickoff_iso,match_date) DESC LIMIT 160",
+                    'ORDER BY '+order+' DESC LIMIT 160',
                     (start_date,end_date))]
                 return result if budget.remaining()>0 else []
     except (sqlite3.Error,OSError,ValueError,TypeError,CronTimeBudget):
