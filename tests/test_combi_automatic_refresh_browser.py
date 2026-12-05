@@ -17,8 +17,9 @@ ROOT=Path(__file__).resolve().parents[1]
 def open_page(browser,p,url='/combinadas',width=390):
     context=browser.new_context(viewport={'width':width,'height':844},reduced_motion='reduce')
     page=context.new_page()
-    page.clock.install(time=int((T0-timedelta(seconds=1)).timestamp()*1000))
-    page.clock.pause_at(int(T0.timestamp()*1000))
+    page.clock.install(time=T0-timedelta(minutes=1))
+    page.clock.pause_at(T0)
+    assert page.evaluate('Date.now()')==int(T0.timestamp()*1000)
     requests=[]
     def handle(route):
         request=route.request; target=urlsplit(request.url)

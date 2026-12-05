@@ -155,7 +155,7 @@ def test_fresh_selection_remains_open_and_checked_after_real_browse(browser,comp
         page=context.new_page()
         # This cohort deliberately freezes the real server reader in December1.
         # The expiry-aware browser must share that owned clock, not CI wall time.
-        if javascript:page.clock.set_fixed_time(int(p['clock']['now'].timestamp()*1000))
+        if javascript:page.clock.set_fixed_time(p['clock']['now'])
         assert page.goto(p['base']+'/combinadas?q='+p['query'],wait_until='networkidle').status==200
         assert 'OWNED_PRIVATE_COMPACT_CANARY' not in page.content()
         first=page.locator('[data-market-match]').first
