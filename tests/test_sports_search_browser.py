@@ -14,6 +14,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def mount(browser, app_module, monkeypatch, sports_catalogue, width=390, language='es', javascript=True):
     monkeypatch.setattr(app_module, 'DB_PATH', str(sports_catalogue))
+    # This UI fixture models a warm runtime; native tests own real initialization.
+    monkeypatch.setattr(app_module, 'APP_INITIALIZED', True)
+    monkeypatch.setattr(app_module, '_SEEDED_DB_PATH', str(sports_catalogue))
     monkeypatch.setattr(app_module, 'initialize_once', lambda: None)
     monkeypatch.setattr(app_module, 'current_session_user', lambda: {'id':'search-owner','role':'CLIENT','membership':'FREE'})
     monkeypatch.setattr(app_module, 'is_admin_session', lambda: False)
