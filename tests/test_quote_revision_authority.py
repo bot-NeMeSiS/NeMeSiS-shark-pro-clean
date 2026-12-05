@@ -122,7 +122,7 @@ def test_revision_order_does_not_cross_identity_source_or_market(family):
     for field in ('match_id', 'bookmaker', 'home_team', 'away_team', 'market'):
         bad = {**foreign, field: 'unrelated'}
         assert _project([first, bad], family)['id'] == 'current'
-    different_source = _observation('other-source', NOW + timedelta(minutes=1), (NOW - timedelta(days=1)).isoformat(), family, source='Other provider')
+    different_source = _observation('other-source', NOW + timedelta(minutes=1), (NOW - timedelta(days=1)).isoformat(), family, source='The Odds API')
     assert _project([first, different_source], family)['id'] == 'other-source'
 
 
@@ -161,7 +161,7 @@ def test_full_observation_window_decodes_each_bound_revision_once(family, monkey
 def test_conflicting_latest_cohort_clock_or_source_is_unknown(family, field):
     first = _observation('one', NOW, (NOW - timedelta(minutes=5)).isoformat(), family)
     other = _observation('two', NOW, (NOW - timedelta(minutes=4 if field == 'clock' else 5)).isoformat(), family,
-                         source='Other provider' if field == 'source' else 'API-Football')
+                         source='The Odds API' if field == 'source' else 'API-Football')
     assert _project([first, other], family) == {}
 
 
@@ -229,10 +229,10 @@ def test_other_source_needs_original_after_closure_receipt_to_reopen(family, aft
     rows = [_observation('current', NOW, (NOW - timedelta(minutes=5)).isoformat(), family),
             _observation('closed', NOW + timedelta(minutes=1), (NOW - timedelta(minutes=4)).isoformat(), family, closed=True),
             _observation('other', NOW + timedelta(minutes=3),
-                (NOW + timedelta(minutes=2) if after else NOW - timedelta(minutes=2)).isoformat(), family, source='Other provider')]
+                (NOW + timedelta(minutes=2) if after else NOW - timedelta(minutes=2)).isoformat(), family, source='The Odds API')]
     if additional_close:
         rows.insert(2, _observation('second-closed', NOW + timedelta(minutes=2),
-                    (NOW - timedelta(minutes=6)).isoformat(), family, closed=True, source='Other provider'))
+                    (NOW - timedelta(minutes=6)).isoformat(), family, closed=True, source='The Odds API'))
     quote = _project(rows, family)
     assert quote['closed'] is (not after)
     assert quote['id'] == ('other' if after else 'second-closed' if additional_close else 'closed')
@@ -254,3 +254,25 @@ def test_adding_closure_never_admits_an_already_blocked_revision(family):
         after = _project(initial + [extra, final], family)
         if before['closed']:
             assert after['closed'], (first_clock, extra_source, extra_clock, final_source, final_clock)
+
+
+@pytest.mark.parametrize('family', ['1x2', 'double_chance'])
+def test_extra_closure_cannot_restore_an_eligible_market_in_the_real_catalogue(store, family):
+    native_client_fixture(store)
+    def put(row):
+        with sqlite3.connect(store) as conn:
+            conn.execute('INSERT INTO odds_snapshots (' + ','.join(row) + ') VALUES (' + ','.join('?' for _ in row) + ')', list(row.values()))
+    put(_observation('current', NOW, NOW.isoformat(), family, source='API-Football'))
+    put(_observation('opening', NOW + timedelta(minutes=4), (NOW - timedelta(minutes=1)).isoformat(), family, source='The Odds API'))
+    def choices():
+        cat = client.read_center(store, 'client', now=NOW + timedelta(minutes=4), catalogue_filters={})['catalogue']
+        return [c for m in cat['matches'] for g in m['groups'] for c in g['choices']]
+    control = choices()
+    assert len(control) == 3 and all(c['eligible'] for c in control)
+    assert all(c['odds_source'] == 'The Odds API' for c in control)
+    put(_observation('closed-A', NOW + timedelta(minutes=2), (NOW + timedelta(minutes=1)).isoformat(), family, closed=True, source='API-Football'))
+    assert all(not c['eligible'] for c in choices())
+    put(_observation('closed-B', NOW + timedelta(minutes=3), (NOW - timedelta(minutes=2)).isoformat(), family, closed=True, source='The Odds API'))
+    blocked = choices()
+    assert len(blocked) == 3 and all(not c['eligible'] for c in blocked)
+    assert all(any('cerrado o suspendido' in reason for reason in c['reasons']) for c in blocked)
