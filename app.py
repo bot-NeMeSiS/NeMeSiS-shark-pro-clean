@@ -5081,7 +5081,18 @@ def _snapshot_refresh_in_progress_response(_error):
         response = jsonify({"ok": False, "error": "sports_refresh_in_progress", "message": message})
         response.status_code = 503
     else:
-        response = Response(message, status=503, mimetype="text/plain; charset=utf-8")
+        from engines.match_return_navigation import refresh_recovery_destination
+        target = (refresh_recovery_destination(request.full_path)
+                  if request.method in {"GET", "HEAD"} else None)
+        href = html.escape(target["href"] if target else "/", quote=True)
+        label = "Volver a intentarlo" if target else "Ir a Inicio"
+        # Standalone markup: rendering the shared page context would retry the lock.
+        body = ('<!doctype html><html lang="es"><head><meta charset="utf-8">'
+                '<meta name="viewport" content="width=device-width, initial-scale=1">'
+                '<title>Agenda en actualización</title></head><body><main>'
+                '<h1>Agenda en actualización</h1><p>' + html.escape(message) + '</p>'
+                '<a href="' + href + '">' + label + '</a></main></body></html>')
+        response = Response(body, status=503, mimetype="text/html")
     response.headers["Cache-Control"] = "no-store"
     return response
 

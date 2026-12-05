@@ -149,4 +149,45 @@ def test_return_links_remain_visible_and_keyboard_usable_at_supported_widths(ret
             assert page.url == "http://return-journey.invalid/directo?f=live"
         finally:
             context.close()
+
+
+@pytest.mark.parametrize("width", [320, 1440])
+def test_standalone_cache_recovery_is_keyboard_get_without_javascript(app_module, width):
+    from engines.v934_realtime_sports_engine import SnapshotRefreshInProgress
+    with app_module.app.test_request_context('/picks?q=equipo+QA&day=2026-12-05&force=1'):
+        response = app_module._snapshot_refresh_in_progress_response(SnapshotRefreshInProgress())
+    html = response.get_data(as_text=True)
+    calls = []
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.environ.get("NEMESIS_QA_CHROMIUM"))
+        context = browser.new_context(viewport={"width": width, "height": 960},
+                                      java_script_enabled=False, reduced_motion="reduce")
+        page = context.new_page()
+        def route(request):
+            target = urlsplit(request.request.url)
+            assert request.request.method == "GET"
+            if target.netloc != "return-journey.invalid":
+                request.abort()
+            elif target.path == "/owned-recovery":
+                request.fulfill(status=503, content_type="text/html; charset=utf-8", body=html)
+            elif target.path == "/picks":
+                calls.append((request.request.method, target.path, target.query))
+                request.fulfill(status=200, content_type="text/html; charset=utf-8",
+                                body="<h1>Owned local navigation destination</h1>")
+            else:
+                request.fulfill(status=404, body="")
+        page.route("**/*", route)
+        try:
+            assert page.goto("http://return-journey.invalid/owned-recovery").status == 503
+            link = page.get_by_role("link", name="Volver a intentarlo", exact=True)
+            assert link.is_visible()
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 2")
+            page.keyboard.press("Tab")
+            assert link.evaluate("node => node === document.activeElement")
+            with page.expect_navigation(wait_until="domcontentloaded"):
+                page.keyboard.press("Enter")
+            assert calls == [("GET", "/picks", "q=equipo+QA&day=2026-12-05")]
+        finally:
+            context.close()
+            browser.close()
             browser.close()
