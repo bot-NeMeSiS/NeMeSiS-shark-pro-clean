@@ -44,6 +44,19 @@ jobs:
         run: |
           pytest -q -p no:cacheprovider             tests/test_product_excellence_sprint_02.py             tests/test_data_backup_master_dedupe.py             tests/test_product_language_clarity.py             tests/test_project_hygiene.py             tests/test_revenue_readonly_safety.py             tests/test_subscription_revenue_truth_v941.py             tests/test_shark_membership_limits_v941.py             tests/test_automation_schedule_minimal.py             tests/test_privacy_classification_v941.py             tests/test_public_api_scope_v941.py             tests/test_navigation_classification_v941.py             tests/test_dead_code_purge_v941.py             tests/test_client_surface_truth_v941.py             tests/test_mutation_endpoints_post_only_v941.py             tests/test_legacy_automation_safety_v941.py             tests/test_active_cron_header_transport_v941.py             tests/test_get_business_readonly_v941.py             tests/test_pronosticos_terminology.py             tests/test_calendar_terminology.py             tests/test_pwa_easy_install.py             tests/test_pwa_shareable_install_guide.py             tests/test_admin_shark_ai.py             tests/test_admin_js_only_forms_v941.py
 
+      - name: Native owned startup request admission
+        env:
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+        run: |
+          python -m pytest -q -p no:cacheprovider -s --junitxml=/tmp/nemesis-startup-admission.xml tests/test_startup_request_admission_native.py
+          python - <<'PY'
+          import xml.etree.ElementTree as ET
+          cases = list(ET.parse('/tmp/nemesis-startup-admission.xml').getroot().iter('testcase'))
+          assert len(cases) == 3, 'Expected three actual Linux Gunicorn readiness cases'
+          assert all(case.find(kind) is None for case in cases for kind in ('failure', 'error', 'skipped')), 'Native skips are not acceptance'
+          print('NATIVE_STARTUP_ADMISSION_CASES=3;SKIPPED=0')
+          PY
+
   standard:
     needs: fast
     runs-on: ubuntu-latest
@@ -106,6 +119,25 @@ jobs:
         run: python tools/check_local_candidate.py tests/test_final_replay.py
       - name: SHARK selected advice authorization on real HTTP
         run: python tools/check_local_candidate.py tests/test_shark_selected_pick_boundary.py
+      - name: Startup HTTP and search regressions (offline)
+        env:
+          SECRET_KEY: test-secret-key-for-ci
+          ADMIN_EMAIL: admin@example.com
+          ADMIN_PASSWORD: admin-password
+          BACKGROUND_JOBS_ENABLED: 'false'
+          AUTO_GENERATE_PICKS: 'false'
+          AUTO_SEND_TELEGRAM_PICKS: 'false'
+          DB_PATH: /tmp/nemesis_ci.db
+        run: |
+          python -m pytest -q -p no:cacheprovider --junitxml=data/local_dev/ci-startup-http.xml tests/test_startup_request_admission.py tests/test_calendar_export.py tests/test_sports_search.py tests/test_sports_search_browser.py
+          python - <<'PY'
+          import xml.etree.ElementTree as ET
+          cases = list(ET.parse('data/local_dev/ci-startup-http.xml').getroot().iter('testcase'))
+          assert len(cases) == 64, 'Expected all64 original startup/router/search/browser controls'
+          assert all(case.find(kind) is None for case in cases for kind in ('failure', 'error', 'skipped')), 'Skipped controls do not establish the affected HTTP path'
+          print('STARTUP_HTTP_SEARCH_CASES=64;SKIPPED=0')
+          PY
+
       - name: Run standard full suite
         env:
           SECRET_KEY: test-secret-key-for-ci
@@ -133,6 +165,11 @@ jobs:
             --ignore=tests/test_client_advice_snapshot_boundary.py
             --ignore=tests/test_picks_navigation_truth.py
             --ignore=tests/test_v1000_match_header_browser.py
+            --ignore=tests/test_startup_request_admission_native.py
+            --ignore=tests/test_startup_request_admission.py
+            --ignore=tests/test_calendar_export.py
+            --ignore=tests/test_sports_search.py
+            --ignore=tests/test_sports_search_browser.py
             --ignore=tests/test_v1000_auth_layout_browser.py
             --ignore=tests/test_entity_detail_minimal_context.py
             --ignore=tests/test_directo_render_context.py
