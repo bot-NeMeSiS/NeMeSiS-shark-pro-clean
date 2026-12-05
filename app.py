@@ -102,6 +102,7 @@ from engines.v934_realtime_sports_engine import (
     IDLE_POLL_SECONDS as V934_IDLE_POLL_SECONDS,
     build_realtime_snapshot as build_v934_realtime_snapshot,
     cached_realtime_snapshot as cached_v934_realtime_snapshot,
+    SnapshotRefreshInProgress,
     invalidate_realtime_cache as invalidate_v934_realtime_cache,
     realtime_cache_status as v934_realtime_cache_status,
 )
@@ -5120,6 +5121,18 @@ def v935_begin_route_budget_measurement():
             g.sports_request_started = time.monotonic()
         if request.endpoint in {"api_automation_data_backup_run", "api_v818_automation_master_tick"}:
             g.backup_request_started = time.monotonic()
+
+
+@app.errorhandler(SnapshotRefreshInProgress)
+def _snapshot_refresh_in_progress_response(_error):
+    message = "La agenda se está actualizando. Vuelve a abrir la página en unos instantes."
+    if request.path.startswith("/api/"):
+        response = jsonify({"ok": False, "error": "sports_refresh_in_progress", "message": message})
+        response.status_code = 503
+    else:
+        response = Response(message, status=503, mimetype="text/plain; charset=utf-8")
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 def _runtime_not_ready_response():
@@ -21220,7 +21233,8 @@ def get_public_home_sports_summary(selected_date=None, *, _prepare_only=False, _
                     existing["sports_metrics"] = build_sports_metrics_contract(existing, fixture_operation=operation)
             return existing
     result, cache_status = cached_v934_realtime_snapshot(
-        _public_sports_cache_key(), _v991_validated_base_summary, ttl_seconds=300)
+        _public_sports_cache_key(), _v991_validated_base_summary, ttl_seconds=300,
+        wait_for_build=not (has_request_context() and request.method in {"GET", "HEAD"}))
     if _prepare_only is True:
         result, operation = _v991_finish_summary(result, selected_date=selected, _prepare_only=True)
     else:
@@ -21762,6 +21776,8 @@ def v931_safe_context(route, label, callback, default):
         return default
     try:
         return callback()
+    except SnapshotRefreshInProgress:
+        raise
     except Exception as exc:
         v931_record_client_route_issue(route, exc, label)
         if current_session_user():
@@ -21808,6 +21824,8 @@ def v932_safe_context(route, scope, label, callback, default):
         return default
     try:
         return callback()
+    except SnapshotRefreshInProgress:
+        raise
     except Exception as exc:
         v932_record_authenticated_issue(route, exc, scope, label)
         return default
@@ -31081,6 +31099,7 @@ def _v991_legacy_get_v934_realtime_context(summary=None, force=False) -> dict:
         _builder,
         ttl_seconds=15,
         force=bool(force),
+        wait_for_build=not (has_request_context() and request.method in {"GET", "HEAD"}),
     )
     snapshot["cache_state"] = cache_state
     snapshot["endpoint"] = "/api/realtime/sports"
