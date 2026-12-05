@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from engines.snapshot_copy_engine import clone_snapshot
 from engines.live_recovery_poll import local_recovery_poll_rows
+from contextlib import contextmanager
 import threading
 import time
 from datetime import datetime
@@ -347,12 +348,33 @@ def build_realtime_snapshot(summary: dict[str, Any], now: datetime | None = None
     }
 
 
+class SnapshotRefreshInProgress(RuntimeError):
+    """No fresh snapshot while another request owns this cache build."""
+
+
+@contextmanager
+def _snapshot_build_admission(lock, wait_for_build):
+    if wait_for_build is not False:
+        # Preserve the existing blocking/context-manager contract for owned and
+        # non-HTTP callers, including its release and reference lifecycle.
+        with lock:
+            yield True
+        return
+    acquired = lock.acquire(blocking=False)
+    try:
+        yield acquired
+    finally:
+        if acquired:
+            lock.release()
+
+
 def cached_realtime_snapshot(
     key: str,
     builder: Callable[[], dict[str, Any]],
     *,
     ttl_seconds: int = MATCH_CACHE_TTL_SECONDS,
     force: bool = False,
+    wait_for_build: bool = True,
 ) -> tuple[dict[str, Any], str]:
     cache_key = _text(key, 160) or "default"
     now_mono = time.monotonic()
@@ -371,7 +393,17 @@ def cached_realtime_snapshot(
 
     # Keep one builder per key and recheck after waiting for it. Force still
     # requests a rebuild; it does not bypass copy isolation or invalidation.
-    with build_lock:
+    with _snapshot_build_admission(build_lock, wait_for_build) as acquired:
+        if not acquired:
+            # Publication may race the initial miss. Serve only a fresh entry;
+            # never clone or relabel an expired graph while its owner builds.
+            with _CACHE_LOCK:
+                cached = _CACHE.get(cache_key)
+                hit = bool(cached and not force and time.monotonic() < float(cached.get("expires_at") or 0))
+            if hit:
+                return clone_snapshot(cached["payload"]), "hit"
+            del cached
+            raise SnapshotRefreshInProgress()
         now_mono = time.monotonic()
         with _CACHE_LOCK:
             cached = _CACHE.get(cache_key)
@@ -384,6 +416,8 @@ def cached_realtime_snapshot(
         del cached
         try:
             payload = builder()
+        except SnapshotRefreshInProgress:
+            raise
         except Exception:
             with _CACHE_LOCK:
                 stale = _CACHE.get(cache_key)
