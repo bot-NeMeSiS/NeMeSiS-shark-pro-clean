@@ -257,3 +257,27 @@ def test_refresh_response_is_private_and_does_not_replace_classic_collection(aut
     assert response.headers['Cache-Control']=='private, no-store' and 'Cookie' in response.headers['Vary']
     classic=p['client'].get('/api/client/combinadas')
     assert classic.status_code==200 and 'html' not in classic.json and 'catalogue' not in classic.json
+
+
+def test_persisted_closure_reaches_refresh_without_reopening_either_market(automatic_cohort):
+    p=automatic_cohort
+    center=client_store.read_center(p['path'],'client',catalogue_filters={},now=T0)
+    legs=[leg for match in center['catalogue']['matches'] if match['id']=='af-502'
+          for group in match['groups'] for leg in group['choices']]
+    assert len(legs)==6 and all(leg['eligible'] for leg in legs)
+    p['clock']['now']=T0+timedelta(minutes=1)
+    stamp=p['clock']['now'].isoformat()
+    with sqlite3.connect(p['path']) as conn:
+        conn.row_factory=sqlite3.Row
+        for record in list(conn.execute("SELECT * FROM odds_snapshots WHERE match_id='af-502'")):
+            row=dict(record)
+            previous=json.loads(row['payload_json'])
+            body={'market_closed':True,'odds_updated_at':stamp,'market':row['market']}
+            if row['market']=='double_chance':body['prices']=previous['prices']
+            row.update(id='closed-'+row['id'],created_at=stamp,payload_json=json.dumps(body))
+            conn.execute('INSERT INTO odds_snapshots ('+','.join(row)+') VALUES ('+','.join('?' for _ in row)+')',list(row.values()))
+    response=read(p,selected=[legs[0]['id'],legs[3]['id']])
+    assert response.status_code==200
+    assert all(state['eligible'] is False for state in response.json['selections'].values())
+    assert response.json['selections'] and 'Cuotas no utilizables ahora' in response.json['html']
+    assert len(p['calls'])==2
