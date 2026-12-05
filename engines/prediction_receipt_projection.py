@@ -47,6 +47,22 @@ def _fixtures(value):
     return list(dict.fromkeys(item for item in value if _fixture(item) is not None))
 
 
+def project_detail_pair_ack(payload):
+    """Closed commit acknowledgement for the final Cron receipt, not acquisition."""
+    raw = _mapping(payload)
+    if not any(key in raw for key in ("detail_pair_saved", "detail_pair_state", "detail_pair_cycle_id")):
+        return None
+    saved = raw.get("detail_pair_saved")
+    state = raw.get("detail_pair_state")
+    cycle = raw.get("detail_pair_cycle_id")
+    cycle_valid = type(cycle) is str and re.fullmatch(r"[a-f0-9]{32}", cycle) is not None
+    valid = cycle_valid and ((state == "COMMITTED" and saved is True)
+             or (state == "NOT_COMMITTED" and saved is False)
+             or (state == "COMMIT_UNCERTAIN" and saved is None))
+    return {"saved": saved if valid else None, "state": state if valid else "UNKNOWN",
+        "cycle_id": cycle if cycle_valid else None}
+
+
 def compact_sports_deep_detail(value):
     """Keep the bounded producer INPUT contract, never a projected response."""
     detail = _mapping(value)

@@ -766,6 +766,13 @@ def provider_tick(base_url: str, secret: str, prefix: str, endpoint: str, *, cad
                 value = payload.get(field)
                 result[field] = safe_count(value) if value is not None else None
         if prefix == "sports":
+            from engines.prediction_receipt_projection import project_detail_pair_ack
+            archive_ack = project_detail_pair_ack(payload)
+            if archive_ack is not None:
+                cycle_id = archive_ack["cycle_id"]
+                if cycle_id is not None and secret and secret in cycle_id:
+                    archive_ack = {"saved": None, "state": "UNKNOWN", "cycle_id": None}
+                result["sports_detail_archive"] = archive_ack
             from engines.live_minute_cadence import sanitize_cadence
             cadence = sanitize_cadence(payload.get("sports_cadence"))
             if cadence is not None:

@@ -602,3 +602,26 @@ def test_other_cron_keeps_its_existing_detail_writer(owned_receipt, monkeypatch)
     assert full["result"] == {"ok": True, "status": "OK", "sent": 0}
     assert "cycle_id" not in full
     assert a.automation_get("sports_sync_last_detail_compact_v1") is None
+
+
+def test_actual_pair_ack_survives_final_cron_output(owned_receipt, monkeypatch, capsys):
+    from test_render_cron_master_tick import master, MockResponse, run_master, telegram_ok, evolution_ok
+    a, _database, _users, _password = owned_receipt
+    with a.app.test_request_context("/api/automation/sports/sync", method="POST"):
+        response, status = a.automation_cron_result("sports_sync", [],
+            lambda force=False: {"ok": True, "status": "OK", "deep_enrichment": {
+                "status": "SKIPPED_NOT_DUE", "external_calls": 0}})
+    assert status == 200
+    payload = response.get_json()
+    payload["private"] = "PRIVATE_CANARY"
+    with monkeypatch.context() as patch:
+        patch.setattr(master.urllib.request, "urlopen", lambda *a, **k: MockResponse(payload))
+        transported = master.provider_tick("https://example.invalid", "owned-secret", "sports", master.SPORTS_ENDPOINT)
+    monkeypatch.setattr(master, "sports_tick", lambda *a, **k: transported)
+    _code, final, _calls, raw = run_master(monkeypatch, capsys, [telegram_ok(), evolution_ok()])
+    full = a.automation_get("sports_sync_last_detail")
+    small = a.automation_get("sports_sync_last_detail_compact_v1")
+    assert final["sports"]["sports_detail_archive"] == {
+        "saved": True, "state": "COMMITTED", "cycle_id": full["cycle_id"]}
+    assert full["cycle_id"] == small["cycle_id"]
+    assert "PRIVATE_CANARY" not in raw
