@@ -305,10 +305,17 @@ def _quote_cohort(matching, book, family):
                 positive = False
         comparable = revisions[0] if revisions[0] is not None and len(set(revisions)) == 1 else None
         if is_closed:
+            previous_closure_received = closure_received
             selected, closed, closure_received = cohort, True, received
             if comparable:
                 source, observed = comparable
-                watermark = max(watermark, observed) if domain == source and watermark else observed
+                if domain == source and watermark:
+                    watermark = max(watermark, observed)
+                elif previous_closure_received:
+                    # Changing source cannot erase an already pending closure barrier.
+                    watermark = max(previous_closure_received, observed)
+                else:
+                    watermark = observed
                 domain = source
             elif len(sources) == 1 and '' not in sources and scopes != {'RECEIPT_ONLY'}:
                 source = next(iter(sources))

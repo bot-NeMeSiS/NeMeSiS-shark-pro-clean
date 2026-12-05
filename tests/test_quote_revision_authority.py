@@ -224,11 +224,33 @@ def test_original_clock_after_unknown_closure_receipt_proves_reopening(family):
 
 @pytest.mark.parametrize('family', ['1x2', 'double_chance'])
 @pytest.mark.parametrize('after', [False, True])
-def test_other_source_needs_original_after_closure_receipt_to_reopen(family, after):
+@pytest.mark.parametrize('additional_close', [False, True])
+def test_other_source_needs_original_after_closure_receipt_to_reopen(family, after, additional_close):
     rows = [_observation('current', NOW, (NOW - timedelta(minutes=5)).isoformat(), family),
             _observation('closed', NOW + timedelta(minutes=1), (NOW - timedelta(minutes=4)).isoformat(), family, closed=True),
             _observation('other', NOW + timedelta(minutes=3),
                 (NOW + timedelta(minutes=2) if after else NOW - timedelta(minutes=2)).isoformat(), family, source='Other provider')]
+    if additional_close:
+        rows.insert(2, _observation('second-closed', NOW + timedelta(minutes=2),
+                    (NOW - timedelta(minutes=6)).isoformat(), family, closed=True, source='Other provider'))
     quote = _project(rows, family)
     assert quote['closed'] is (not after)
-    assert quote['id'] == ('other' if after else 'closed')
+    assert quote['id'] == ('other' if after else 'second-closed' if additional_close else 'closed')
+
+
+@pytest.mark.parametrize('family', ['1x2', 'double_chance'])
+def test_adding_closure_never_admits_an_already_blocked_revision(family):
+    from itertools import product
+    # Independent negative-evidence invariant across576 finite clock/source partitions.
+    for first_clock, extra_source, extra_clock, final_source, final_clock in product(
+            [1, None], ['A', 'B', 'C'], [-2, 1, 2, None], ['A', 'B', 'C'], [-1, 1, 2, 3]):
+        def original(minutes):
+            return (NOW + timedelta(minutes=minutes)).isoformat() if minutes is not None else None
+        initial = [_observation('current', NOW, original(0), family, source='A'),
+                   _observation('closed', NOW + timedelta(minutes=2), original(first_clock), family, closed=True, source='A')]
+        final = _observation('opening', NOW + timedelta(minutes=4), original(final_clock), family, source=final_source)
+        before = _project(initial + [final], family)
+        extra = _observation('extra-close', NOW + timedelta(minutes=3), original(extra_clock), family, closed=True, source=extra_source)
+        after = _project(initial + [extra, final], family)
+        if before['closed']:
+            assert after['closed'], (first_clock, extra_source, extra_clock, final_source, final_clock)
