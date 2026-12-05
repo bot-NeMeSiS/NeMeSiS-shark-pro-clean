@@ -7,6 +7,12 @@ from engines.api_football_prediction_engine import clock
 from engines.v935_launch_trust_engine import api_football_odds_fresh_seconds
 
 
+def _cache_clock(value):
+    # Native writer clocks are short ISO strings. A malformed large legacy
+    # column must not reach another datetime parser during this scheduling read.
+    return clock(value) if type(value) is str and len(value) <= 100 else None
+
+
 def _price(value):
     if type(value) not in (str, int, float) or len(str(value)) > 32:
         return False
@@ -44,10 +50,10 @@ def cached_1x2_hint(row, now):
             or not all(_price(value.get(side)) for side in ("home", "draw", "away"))):
         return False
     at = clock(now)
-    original = clock(row.get("odds_updated_at"))
+    original = _cache_clock(row.get("odds_updated_at"))
     if at is None or original is None:
         return False
-    if any(clock(value.get(field)) != original for field in ("odds_updated_at", "last_update")):
+    if any(_cache_clock(value.get(field)) != original for field in ("odds_updated_at", "last_update")):
         return False
     return 0 <= (at-original).total_seconds() <= api_football_odds_fresh_seconds()
 
@@ -63,7 +69,7 @@ def order_due_forecasts(ranked, now):
     def key(value):
         tier, lifecycle, competition, row = value
         hint = cached_1x2_hint(row, now)
-        kickoff = clock(row.get("kickoff_iso")) if hint else None
+        kickoff = _cache_clock(row.get("kickoff_iso")) if hint else None
         return (tier, lifecycle, competition, 0 if hint else 1,
                 kickoff or datetime.max.replace(tzinfo=timezone.utc))
     return sorted(ranked, key=key)

@@ -166,3 +166,20 @@ def test_stale_match_hint_cannot_reopen_latest_closure_in_authoritative_consumer
     quote = _project(observations, "1x2")
     assert quote["closed"] is True and quote["id"] == "closed"
     assert json.dumps(observations) == before
+
+
+@pytest.mark.parametrize("field", ["row", "payload"])
+def test_oversized_clock_is_rejected_before_datetime_parser(monkeypatch, field):
+    from engines import prediction_opportunity_hint as hint
+    now = datetime.now(timezone.utc); row = hint_row(now)
+    too_long = now.isoformat()+" "*1000
+    if field == "row": row["odds_updated_at"] = too_long
+    else:
+        value = json.loads(row["odds_h2h_json"]); value["last_update"] = too_long
+        row["odds_h2h_json"] = json.dumps(value)
+    original = hint.clock
+    def bounded_clock(value):
+        assert not isinstance(value, str) or len(value) <= 100, "Unbounded cache clock reached datetime parser"
+        return original(value)
+    monkeypatch.setattr(hint, "clock", bounded_clock)
+    assert hint.cached_1x2_hint(row, now) is False
