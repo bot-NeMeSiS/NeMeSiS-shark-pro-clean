@@ -94,6 +94,7 @@ def test_renewed_price_preserves_selection_amount_and_preview_requires_explicit_
         page.wait_for_selector('#combi-preview')
         revision=page.locator('#combi-preview input[name=revision]').input_value()
         original_prices=page.locator('#combi-preview ol').inner_text()
+        page.locator('#combi-preview button[type=submit]').focus()
         with __import__('sqlite3').connect(p['path']) as conn:
             due=conn.execute('SELECT next_due_at FROM '+odds.STATE_TABLE+' WHERE fixture_id=?',('502',)).fetchone()[0]
         instant=datetime.fromisoformat(due.replace('Z','+00:00'))
@@ -105,6 +106,7 @@ def test_renewed_price_preserves_selection_amount_and_preview_requires_explicit_
         assert page.locator('#combi-preview input[name=revision]').input_value()==revision
         assert page.locator('#combi-preview ol').inner_text()==original_prices
         assert page.locator('#combi-preview button[type=submit]').is_disabled()
+        assert page.locator('[data-combi-needs-review]').evaluate('(node)=>node===document.activeElement')
         assert page.locator('#combi-manual-builder input[name=stake]').input_value()=='3.21'
         assert page.locator('[data-combi-session-selection] input:checked').evaluate_all('(nodes)=>nodes.map(n=>n.value)')==originals
         assert page.locator('[data-combi-session-selection]').inner_text().find('2.70')<0

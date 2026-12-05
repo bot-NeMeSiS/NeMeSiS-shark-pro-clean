@@ -66,10 +66,13 @@
   function requireReview() {
     const preview = document.getElementById('combi-preview');
     if (!preview) return;
-    preview.querySelectorAll('button[type="submit"]').forEach((button) => { button.disabled = true; });
+    const buttons = [...preview.querySelectorAll('button[type="submit"]')];
+    const wasFocused = buttons.includes(document.activeElement);
+    buttons.forEach((button) => { button.disabled = true; });
     let node = preview.querySelector('[data-combi-needs-review]');
     if (!node) { node = document.createElement('p'); node.dataset.combiNeedsReview = ''; node.setAttribute('role','status'); preview.append(node); }
     node.textContent = 'Las condiciones requieren una nueva revisión. Se conservan los precios originales; vuelve a pulsar Revisar combinada.';
+    if (wasFocused) { node.setAttribute('tabindex','-1'); node.focus({preventScroll:true}); }
   }
   function expire() {
     // A cached document or clock rollback must not mint another quote lifetime.
