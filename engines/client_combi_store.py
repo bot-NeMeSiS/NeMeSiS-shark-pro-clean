@@ -212,12 +212,13 @@ def _records(conn, ids=None, *, user=None, now=None):
     return picks, matches, odds[:4000], len(odds) <= 4000
 
 
-def _quote_stamp(row, bookmaker):
+def _quote_stamp(row, bookmaker, *, raw=None):
     """A newly saved cache row does not make an old provider quote fresh."""
     payload_text = row.get('payload_json')
     if not payload_text:
         return row.get('created_at'), 'RECEIPT_ONLY'
-    raw = _json(payload_text)
+    if raw is None:
+        raw = _json(payload_text)
     if not raw:
         return None, 'INVALID_PROVIDER_PAYLOAD'
     if 'bookmakers' in raw:
@@ -256,15 +257,84 @@ def _market_closed(*records):
     return False
 
 
-def _selection_price(row,selection,family):
+def _selection_price(row,selection,family, *, raw=None):
     if family!='double_chance':return row.get({'1':'home_price','X':'draw_price','2':'away_price'}.get(selection))
-    raw=_json(row.get('payload_json'));prices=raw.get('prices')
+    if raw is None:raw=_json(row.get('payload_json'))
+    prices=raw.get('prices')
     if market_family(raw.get('market'))!='double_chance' or not isinstance(prices,dict) or set(prices)!={'1X','X2','12'}:
         raise CombiError('INVALID_DC_MARKET','Mercado de doble oportunidad incompleto.')
     for value in prices.values():decimal(value)
     if any(row.get(k) is not None for k in ('home_price','draw_price','away_price')):
         raise CombiError('INVALID_DC_MARKET','Los precios de doble oportunidad no son precios 1X2.')
     return prices.get(selection)
+
+
+def _quote_cohort(matching, book, family):
+    """Order comparable provider revisions, retaining receipt-state barriers.
+
+    This uses only the already bounded, identity-bound observations. A closure
+    always wins on receipt; reopening needs a strictly later provider revision
+    than the watermark before that closure. Invalid/receipt-only evidence keeps
+    the existing latest-receipt policy and cannot lend a provider clock.
+    """
+    cohorts = {}
+    for item in matching:
+        cohorts.setdefault(item[0], []).append(item)
+    selected, domain, watermark, closed = [], None, None, False
+    for received in sorted(cohorts):
+        cohort = cohorts[received]
+        rows = [item[2] for item in cohort]
+        is_closed = False
+        revisions = []
+        sources, scopes = set(), set()
+        positive = True
+        for row in rows:
+            raw = _json(row.get('payload_json'))
+            is_closed = is_closed or _market_closed(row, raw)
+            stamp, scope = _quote_stamp(row, book, raw=raw)
+            observed = clock(stamp)
+            source = key(row.get('source'))
+            sources.add(source)
+            scopes.add(scope)
+            revisions.append((source, observed) if source and scope == 'PROVIDER_QUOTE_TIME'
+                             and observed and observed <= received else None)
+            try:
+                for side in (('1X',) if family == 'double_chance' else ('1', 'X', '2')):
+                    decimal(_selection_price(row, side, family, raw=raw))
+            except CombiError:
+                positive = False
+        comparable = revisions[0] if revisions[0] is not None and len(set(revisions)) == 1 else None
+        if is_closed:
+            selected, closed = cohort, True
+            if comparable:
+                source, observed = comparable
+                watermark = max(watermark, observed) if domain == source and watermark else observed
+                domain = source
+            elif len(sources) == 1 and '' not in sources and scopes == {'PROVIDER_QUOTE_TIME'}:
+                source = next(iter(sources))
+                domain, watermark = source, None  # No ordered reopening can be proved.
+            else:
+                domain, watermark = None, None
+        elif comparable and positive:
+            source, observed = comparable
+            if domain == source and closed and watermark is None:
+                continue
+            if domain == source and watermark:
+                if observed < watermark or (observed == watermark and closed):
+                    continue  # Old positive replay cannot displace or reopen current evidence.
+                if observed == watermark:
+                    selected += cohort  # Equal original clocks retain price conflicts.
+                    continue
+            selected, domain, watermark, closed = cohort, source, observed, False
+        else:
+            selected = cohort
+            if domain is None or sources != {domain}:
+                domain, watermark, closed = None, None, False
+            elif not closed:
+                known = [revision[1] for revision in revisions if revision is not None]
+                if known:
+                    watermark = max(known + ([watermark] if watermark else []))
+    return selected, closed
 
 
 def _quote(pick, match, observations, *, complete=True):
@@ -289,24 +359,29 @@ def _quote(pick, match, observations, *, complete=True):
         if dt:
             matching.append((dt, str(row.get('id')), row))
     if matching:
-        latest = max(item[0] for item in matching)
-        field = {'1':'home_price','X':'draw_price','2':'away_price'}.get(selection)
-        latest_rows = [item[2] for item in matching if item[0] == latest]
-        closed = closed or any(_market_closed(row, _json(row.get('payload_json')))
-                               for row in latest_rows)
+        matching, revision_closed = _quote_cohort(matching, book, family)
+        latest_rows = [item[2] for item in matching]
+        closed = closed or revision_closed
+        row = max(matching, key=lambda item:(item[0],item[1]))[2]
+        quote_raw = _json(row.get('payload_json'))
+        clocks = set()
+        for candidate in latest_rows:
+            stamp, scope = _quote_stamp(candidate, book, raw=quote_raw if candidate is row else None)
+            clocks.add((scope, clock(stamp), key(candidate.get('source'))))
+        if len(clocks) != 1:
+            return {}  # One effective revision needs one source and one original clock.
         try:
-            if family=='double_chance' and len({tuple(decimal(_selection_price(row,side,family)) for side in ('1X','X2','12')) for row in latest_rows}) != 1:
+            if family=='double_chance' and len({tuple(decimal(_selection_price(candidate,side,family, raw=quote_raw if candidate is row else None)) for side in ('1X','X2','12')) for candidate in latest_rows}) != 1:
                 return {}  # One conflicting DC outcome invalidates this entire market cohort.
-            prices = {decimal(_selection_price(row,selection,family)) for row in latest_rows}
+            prices = {decimal(_selection_price(candidate,selection,family, raw=quote_raw if candidate is row else None)) for candidate in latest_rows}
         except CombiError:
             return {}
         if len(prices) != 1:
-            return {}  # Conflicting prices at the same receipt time are not a quote.
-        row = max(matching, key=lambda item:(item[0],item[1]))[2]
-        stamp, clock_scope = _quote_stamp(row,book)
+            return {}  # Conflicting prices in the same effective revision are not a quote.
+        stamp, clock_scope = _quote_stamp(row,book, raw=quote_raw)
         return {'id': row['id'], 'market': family,
-                **({'prices': dict(_json(row.get('payload_json'))['prices'])} if family == 'double_chance' else {}),
-                'odds': _selection_price(row,selection,family),
+                **({'prices': dict(quote_raw['prices'])} if family == 'double_chance' else {}),
+                'odds': _selection_price(row,selection,family, raw=quote_raw),
                 'observed_at': stamp, 'clock_scope':clock_scope, 'received_at':row.get('created_at'), 'source': row.get('source'), 'bookmaker': row.get('bookmaker'), 'closed':closed}
     if family=='double_chance':return {}  # A single editorial price cannot prove a complete DC market.
     # No fabrication of a quote clock from a pick's editorial updated_at.
