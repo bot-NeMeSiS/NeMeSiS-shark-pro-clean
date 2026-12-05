@@ -587,3 +587,18 @@ def test_unknown_compact_envelope_cannot_claim_an_observed_cycle(owned_receipt, 
     assert receipt["archive_read"]["state"] == "DECODED"
     assert receipt["state"] == "UNKNOWN" and receipt["cycle_id"] is None
     assert receipt["deep"]["external_calls"] is None
+
+
+def test_other_cron_keeps_its_existing_detail_writer(owned_receipt, monkeypatch):
+    a, _database, _users, _password = owned_receipt
+    def no_sports_pair(*args):
+        pytest.fail("A non-sports cycle reached the sports pair writer")
+    monkeypatch.setattr(a, "automation_save_sports_detail_pair", no_sports_pair)
+    with a.app.test_request_context("/api/automation/telegram", method="POST"):
+        response, status = a.automation_cron_result("telegram_tick", [],
+            lambda force=False: {"ok": True, "status": "OK", "sent": 0})
+    assert status == 200 and "detail_pair_saved" not in response.get_json()
+    full = a.automation_get("telegram_tick_last_detail")
+    assert full["result"] == {"ok": True, "status": "OK", "sent": 0}
+    assert "cycle_id" not in full
+    assert a.automation_get("sports_sync_last_detail_compact_v1") is None
