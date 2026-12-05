@@ -5103,6 +5103,7 @@ def is_calendar_match_read_path(path):
 
 LIGHT_STARTUP_ENDPOINTS = {
     "api_sports_search",  # Suggestions never initialize or seed production data.
+    "ads_txt",  # Fixed public publisher record; no initialization or database.
     "health",
     "api_runtime_version",
     "api_startup_check",
@@ -23440,6 +23441,11 @@ def api_growth_funnel_event():
     result = _growth_record_authenticated_stage(stage, target_id, user_id=user.get("id"), attribution=attribution, reason="client_confirmed_view")
     activation = _growth_maybe_activate_user(user.get("id"), reason="funnel_event") if stage == "FIRST_VALUE" else {"state": "NOT_APPLICABLE"}
     return jsonify({"ok": True, "version": APP_VERSION, "result": result, "activation": activation})
+
+
+@app.route("/ads.txt", methods=["GET", "HEAD"])
+def ads_txt():
+    return Response("google.com, pub-2263390940434062, DIRECT, f08c47fec0942fa0\n", mimetype="text/plain")
 
 
 @app.route("/robots.txt")
