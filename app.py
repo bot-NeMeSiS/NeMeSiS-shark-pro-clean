@@ -1765,8 +1765,7 @@ def _api_football_deep_enrichment_candidates(limit=1, with_prediction_roles=Fals
         )
     except Exception:
         return {} if with_prediction_roles else []
-    ranked = []
-    for item in candidates:
+    def rank_cached(item):
         try:
             relevance = sports_relevance_profile(item)
             status = canonical_match_status(item)
@@ -1775,7 +1774,8 @@ def _api_football_deep_enrichment_candidates(limit=1, with_prediction_roles=Fals
             status = {"is_live": False, "is_finished": False}
         tier_rank = {"S": 0, "A": 1, "B": 2, "C": 3, "UNKNOWN": 4}.get(relevance.get("tier"), 4)
         lifecycle_rank = 0 if status.get("is_live") else 1 if status.get("is_finished") else 2
-        ranked.append((tier_rank, lifecycle_rank, int(relevance.get("competition_rank") or 95), item))
+        return (tier_rank, lifecycle_rank, int(relevance.get("competition_rank") or 95), item)
+    ranked = [rank_cached(item) for item in candidates]
     ranked.sort(key=lambda value: value[:3])
     fixture_ids = []
     for _tier, _lifecycle, _rank, item in ranked:
@@ -1795,6 +1795,15 @@ def _api_football_deep_enrichment_candidates(limit=1, with_prediction_roles=Fals
     from datetime import datetime,timezone
     now=datetime.now(timezone.utc)
     due_objects={id(item) for item in due_prediction_rows(DB_PATH,[value[3] for value in ranked],now=now)}
+    # A saturated all-non-NS recent cohort is not prematch coverage. Keep the
+    # already chosen primary, release that cohort, then use one bounded RO pool.
+    if not due_objects and len(ranked) == 160 and not any(
+            str(value[3].get("status", "")).upper() == "NS" for value in ranked):
+        from engines.forecast_prematch_cache import prematch_candidates
+        candidates = []; ranked = []; primary = item = None
+        ranked = [rank_cached(value) for value in prematch_candidates(DB_PATH, now, start_date, end_date)]
+        ranked.sort(key=lambda value: value[:3])
+        due_objects = {id(value) for value in due_prediction_rows(DB_PATH, [entry[3] for entry in ranked], now=now)}
     from engines.prediction_opportunity_hint import order_due_forecasts
     due_ranked=order_due_forecasts([value for value in ranked if id(value[3]) in due_objects],now)
     for _tier,_lifecycle,_rank,item in due_ranked:
