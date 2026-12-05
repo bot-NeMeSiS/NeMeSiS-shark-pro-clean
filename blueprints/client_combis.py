@@ -6,6 +6,7 @@ handlers owns old and new URLs; no second sports feed or request-time monkeypatc
 from __future__ import annotations
 import uuid
 import re
+import json
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from flask import Blueprint, g, jsonify, redirect, render_template, request, session
@@ -13,6 +14,7 @@ from engines import client_combi_store as store
 from engines.combi_advisor_engine import CombiError, CONTRACT
 from engines.security_engine import validate_csrf
 from engines.combi_draft_review import review_draft
+from engines.combi_refresh_contract import evidence as combi_evidence, valid_until as combi_valid_until, selection_state, original_label
 
 
 def create_client_combi_blueprint(db_path, current_user_resolver=None):
@@ -59,18 +61,20 @@ def create_client_combi_blueprint(db_path, current_user_resolver=None):
     def read_center(filters=None, selected=None):
         return store.read_center(db_path, current_user_id(), catalogue_filters=filters, selected=selected)
 
-    def response_page(result=None, error='', status=200, submitted=None, review=None):
+    def response_page(result=None, error='', status=200, submitted=None, review=None, refresh=False):
         submitted = submitted if isinstance(submitted, dict) else {}
         raw_selected = submitted.get('pick_ids') or []
         raw_selected = raw_selected.split(',') if isinstance(raw_selected,str) else raw_selected
         raw_selected = [p for p in raw_selected[:200] if isinstance(p,str) and 0<len(p)<=180] if isinstance(raw_selected,list) else []
-        filters = {f: str(submitted.get(f, request.args.get(f,'')))[:160] for f in ('q','day','league','page')}
+        filters = {f: str(submitted.get(f, request.args.get(f,'')))[:160] for f in ('q','day','league','page','date_mode')}
         if not request.args.get('pick'):
             filters['target'] = request.args.get('match_id','')[:180]
+        read_failure = None
         try:
             center = read_center(filters, raw_selected)
         except CombiError as exc:
             error, status = str(exc), exc.status
+            read_failure = exc.code
             center = {'capabilities':{'plan':'FREE','can_build':False,'can_suggest':False,'max_legs':0},
                       'candidates':[], 'blocked':[], 'saved':[], 'sample_limit':200, 'signed_in':False}
         submitted = submitted if isinstance(submitted, dict) else {}
@@ -123,6 +127,28 @@ def create_client_combi_blueprint(db_path, current_user_resolver=None):
         center['catalogue'] = catalogue
         state['market_retained'] = [p for p in center['candidates'] if p['id'] in selected and p['id'].startswith('market:') and p['id'] not in direct_visible]
         center['candidates'] = [p for p in center['candidates'] if not p['id'].startswith('market:')]
+        if refresh:
+            if status != 200:
+                return jsonify({'ok':False,'error':read_failure or 'CATALOGUE_UNAVAILABLE','external_calls':0}), status
+            if not center.get('signed_in') or not center['capabilities']['can_build']:
+                return jsonify({'ok':False,'error':'PLAN_REQUIRED','external_calls':0}), 403
+            if catalogue.get('state') in {'READ_UNAVAILABLE','SCHEMA_UNAVAILABLE'}:
+                return jsonify({'ok':False,'error':'CATALOGUE_UNAVAILABLE','external_calls':0}), 503
+            legs = [leg for item in catalogue.get('matches',[]) for group in item['groups'] for leg in group['choices']]
+            legs += center['candidates'] + center.get('blocked',[]) + state['market_retained']
+            fragment = render_template('components/combi_builder_options.html',center=center,form_state=state)
+            if len(fragment.encode('utf-8')) > 1000000:
+                return jsonify({'ok':False,'error':'CATALOGUE_VIEW_LIMIT','external_calls':0}), 503
+            response = jsonify({'ok':True,'contract':'COMBI-CATALOGUE-REFRESH-V1',
+                'as_of':center['as_of'],'external_calls':0,'poll_after_seconds':300,
+                'can_suggest':bool(center['capabilities'].get('can_suggest') and len(center['candidates'])>=2),
+                'catalogue':{k:catalogue.get(k) for k in ('q','day','date_mode','league','page','pages','total','truncated')},
+                'selections':{leg['id']:selection_state(leg) for leg in legs if leg['id'] in selected
+                    and (leg.get('selection_origin')=='customer_market_choice' or leg.get('eligible') is True)},
+                'html':fragment})
+            if response.calculate_content_length() > 2000000:
+                return jsonify({'ok':False,'error':'CATALOGUE_VIEW_LIMIT','external_calls':0}), 503
+            return response, 200
         return render_template('combis.html', data={}, center=center, preview=result, error=error,
                                form_state=state, review=review, request_id=uuid.uuid4().hex), status
 
@@ -154,6 +180,19 @@ def create_client_combi_blueprint(db_path, current_user_resolver=None):
     def collection():
         try:
             current_user_id(required=True)
+            if request.args.get('view') == 'catalogue':
+                raw = request.headers.get('X-Combi-Selections','[]')
+                if len(raw.encode('utf-8')) > 4096:
+                    raise CombiError('INVALID_SELECTION','Revisa tus selecciones.')
+                try:
+                    selected = json.loads(raw)
+                except (ValueError,TypeError):
+                    raise CombiError('INVALID_SELECTION','Revisa tus selecciones.') from None
+                if (not isinstance(selected,list) or len(selected)>15
+                        or any(not isinstance(p,str) or not 1<=len(p)<=180 for p in selected)
+                        or len(set(selected))!=len(selected)):
+                    raise CombiError('INVALID_SELECTION','Revisa tus selecciones.')
+                return response_page(submitted={'pick_ids':selected},refresh=True)
             result = read_center()
             return jsonify({'ok':True, 'combis':[d['payload'] for d in result['saved'] if not d['locked']], **result})
         except CombiError as exc:
@@ -205,7 +244,8 @@ def create_client_combi_blueprint(db_path, current_user_resolver=None):
 
     @bp.app_context_processor
     def template_helpers():
-        return {'combi_advice': advice_for_template}
+        return {'combi_advice': advice_for_template, 'combi_evidence':combi_evidence,
+                'combi_valid_until':combi_valid_until,'combi_original_label':original_label}
 
     @bp.after_app_request
     def private_responses(response):

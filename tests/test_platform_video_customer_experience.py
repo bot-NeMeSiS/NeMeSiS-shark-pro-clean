@@ -108,6 +108,7 @@ def test_catalogue_visual_and_single_event_choice(browser,webapp,db,width,tmp_pa
     client=webapp.test_client();login(client)
     html=client.get('/combinadas').get_data(as_text=True)
     page=browser.new_page(viewport={'width':width,'height':844})
+    page.clock.set_fixed_time(NOW)
     page.route('**/*',lambda r:r.abort())
     page.set_content(html)
     page.add_style_tag(content='body{margin:12px;background:#07121e;color:#edf4fc;font:16px Arial}*{box-sizing:border-box}'+(ROOT/'static/combinadas.css').read_text())
