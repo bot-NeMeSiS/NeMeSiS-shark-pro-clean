@@ -109,7 +109,7 @@ def test_sql_interruption_is_not_misreported_as_an_empty_due_cohort():
     with closing(own_db("kickoff_iso TEXT")) as conn:
         conn.execute("INSERT INTO matches VALUES(?,?,?)",("af-501","API-Football",FUTURE.isoformat()))
         def traced(statement):
-            if statement.startswith("SELECT ") and "FROM matches WHERE" in statement:
+            if statement.startswith("SELECT ") and ("FROM matches WHERE" in statement or "FROM matches AS m" in statement):
                 conn.set_progress_handler(lambda:1,1)
         conn.set_trace_callback(traced)
         try:
