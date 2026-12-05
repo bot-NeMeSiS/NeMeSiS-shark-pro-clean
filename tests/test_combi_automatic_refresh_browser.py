@@ -139,6 +139,21 @@ def test_inflight_read_never_overwrites_a_new_filter(browser,automatic_cohort):
     finally:context.close()
 
 
+def test_refresh_preserves_open_information_and_summary_keyboard_focus(browser,automatic_cohort):
+    p=automatic_cohort;context,page,requests=open_page(browser,p)
+    try:
+        summary=page.locator('[data-market-match="af-502"] details.ns-market-info>summary')
+        summary.click();summary.focus()
+        p['clock']['now']=T0+timedelta(minutes=5)
+        page.clock.fast_forward(300000)
+        page.wait_for_function('document.querySelector("[data-combi-refresh-status]").textContent.startsWith("Catálogo actualizado")')
+        summary=page.locator('[data-market-match="af-502"] details.ns-market-info>summary')
+        assert summary.evaluate('(node)=>node===document.activeElement')
+        assert page.locator('[data-market-match="af-502"] details.ns-market-info').get_attribute('open') is not None
+        assert len(p['calls'])==2
+    finally:context.close()
+
+
 def test_hidden_pause_and_503_are_safe_without_post_or_empty_success(browser,automatic_cohort):
     p=automatic_cohort;context,page,requests=open_page(browser,p)
     failures=[]

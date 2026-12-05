@@ -110,6 +110,12 @@
     requireReview();
   }
   const filters = () => ['q','day','date_mode','league'].map((name) => [name,field(name) ? field(name).value : '']);
+  function detailsKey(node) {
+    const card = node.closest('[data-market-match]');
+    const kind = ['ns-market-quotes','ns-market-info','ns-market-search'].find((name) => node.classList.contains(name))
+      || (node.closest('.ns-editorial-options') ? 'editorial-more' : '');
+    return kind ? (card ? card.dataset.marketMatch : '') + ':' + kind : '';
+  }
   function apply(payload, requestStart, submitted, submittedFilters) {
     if (!payload || payload.ok !== true || payload.contract !== 'COMBI-CATALOGUE-REFRESH-V1'
         || payload.external_calls !== 0 || !payload.catalogue || !payload.selections
@@ -124,8 +130,10 @@
     if (!fragment.querySelector('[data-combi-catalogue]') || fragment.querySelector('script,form,iframe')) throw new Error('invalid fragment');
     const active = document.activeElement;
     const activeKey = active && active.name ? {name:active.name,value:active.value} : null;
-    const openCards = new Set([...options.querySelectorAll('[data-market-match]')]
-      .filter((card) => card.querySelector('details[open]')).map((card) => card.dataset.marketMatch));
+    const activeDetails = active && active.tagName === 'SUMMARY' ? detailsKey(active.parentElement) : '';
+    const activeHref = active && active.tagName === 'A' ? active.getAttribute('href') : '';
+    const focusWasInside = options.contains(active);
+    const detailsState = new Map([...options.querySelectorAll('details')].map((node) => [detailsKey(node),node.open]));
     let changed = false;
     selected().forEach((input) => {
       const label = input.closest('label');
@@ -145,16 +153,24 @@
       // Never extend a chosen price's original lifetime from a later receipt.
     });
     options.replaceChildren(...fragment.childNodes);
-    options.querySelectorAll('[data-market-match]').forEach((card) => {
-      if (openCards.has(card.dataset.marketMatch)) {
-        const details = card.querySelector('details.ns-market-quotes'); if (details) details.open = true;
-      }
+    options.querySelectorAll('details').forEach((node) => {
+      const key = detailsKey(node); if (key && detailsState.has(key)) node.open = detailsState.get(key);
     });
     if (active && active.isConnected) active.focus({preventScroll:true});
     else if (activeKey) {
       const replacement = [...form.querySelectorAll('input,select,button')]
         .find((node) => node.name === activeKey.name && node.value === activeKey.value);
       if (replacement && !replacement.disabled) replacement.focus({preventScroll:true});
+    } else if (activeDetails) {
+      const details = [...options.querySelectorAll('details')].find((node) => detailsKey(node) === activeDetails);
+      if (details) details.querySelector('summary').focus({preventScroll:true});
+      else { status.setAttribute('tabindex','-1'); status.focus({preventScroll:true}); }
+    } else if (activeHref) {
+      const link = [...options.querySelectorAll('a')].find((node) => node.getAttribute('href') === activeHref);
+      if (link) link.focus({preventScroll:true});
+      else { status.setAttribute('tabindex','-1'); status.focus({preventScroll:true}); }
+    } else if (focusWasInside) {
+      status.setAttribute('tabindex','-1'); status.focus({preventScroll:true});
     }
     base = stamp; received = requestStart; day = madridDay(base);
     root.dataset.combiPage = String(payload.catalogue.page || 1);
