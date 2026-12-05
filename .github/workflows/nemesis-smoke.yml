@@ -164,6 +164,8 @@ jobs:
             --ignore=tests/test_final_replay.py
             --ignore=tests/test_startup_normalizer_owner_native.py
             --ignore=tests/test_data_vault_admin_truth.py
+            --ignore=tests/test_combi_automatic_refresh_owned.py
+            --ignore=tests/test_combi_automatic_refresh_browser.py
             --ignore=tests/test_local_betting_evidence.py
             --ignore=tests/test_local_client_continuity.py
             --ignore=tests/test_local_membership_preservation.py
@@ -246,6 +248,7 @@ jobs:
         run: |
           set -e
           for test_file in \
+            tests/test_combi_automatic_refresh_browser.py \
             tests/test_render_cron_master_tick.py \
             tests/test_cron_incident_hotfix.py \
             tests/test_companyos_legacy_transition.py \
@@ -267,6 +270,7 @@ jobs:
             tests/test_native_workforce_review.py \
             tests/test_final_replay.py \
             tests/test_data_vault_admin_truth.py \
+            tests/test_combi_automatic_refresh_owned.py \
             tests/test_local_betting_evidence.py \
             tests/test_local_client_continuity.py \
             tests/test_local_membership_preservation.py \

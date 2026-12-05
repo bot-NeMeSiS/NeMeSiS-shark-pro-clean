@@ -1,0 +1,13 @@
+{% macro quote_clock_label(leg) -%}
+  {%- if not leg.observed_at -%}
+    Hora no disponible
+  {%- else -%}
+    {%- if leg.quote_clock_scope == 'PROVIDER_QUOTE_TIME' -%}
+      Hora de cuota confirmada por proveedor:
+    {%- elif leg.quote_clock_scope == 'RECEIPT_ONLY' -%}
+      Hora de recepción; hora de cuota no confirmada:
+    {%- else -%}
+      Hora registrada; origen no confirmado:
+    {%- endif %} <time datetime="{{ leg.observed_at }}">{{ leg.observed_at|madrid_datetime_label }}</time>
+  {%- endif -%}
+{%- endmacro %}

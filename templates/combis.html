@@ -2,24 +2,12 @@
 {% from 'components/v933_ui.html' import page_header, empty_state %}
 {% from 'components/combi_draft_review.html' import draft_review %}
 {% from 'components/combi_match_catalogue.html' import match_catalogue %}
-{% macro quote_clock_label(leg) -%}
-  {%- if not leg.observed_at -%}
-    Hora no disponible
-  {%- else -%}
-    {%- if leg.quote_clock_scope == 'PROVIDER_QUOTE_TIME' -%}
-      Hora de cuota confirmada por proveedor:
-    {%- elif leg.quote_clock_scope == 'RECEIPT_ONLY' -%}
-      Hora de recepción; hora de cuota no confirmada:
-    {%- else -%}
-      Hora registrada; origen no confirmado:
-    {%- endif %} <time datetime="{{ leg.observed_at }}">{{ leg.observed_at|madrid_datetime_label }}</time>
-  {%- endif -%}
-{%- endmacro %}
+{% from 'components/combi_quote_clock.html' import quote_clock_label %}
 {% block content %}
 <link rel="stylesheet" href="{{ url_for('static', filename='combinadas.css') }}?v=market-reading-1-compact-4">
-<script src="{{ url_for('static', filename='combinadas.js') }}?v=core-constructor-2" defer></script>
+<script src="{{ url_for('static', filename='combinadas.js') }}?v=automatic-catalogue-1" defer></script>
 {% set cap = center.capabilities %}
-<div class="v933-page ns-combis" data-v933-template="combis" data-combi-contract="NEMESIS-COMBI-ADVICE-V1">
+<div class="v933-page ns-combis" data-v933-template="combis" data-combi-contract="NEMESIS-COMBI-ADVICE-V1" data-combi-as-of="{{ center.as_of|default('') }}" data-combi-page="{{ center.get('catalogue',{}).get('page',1) }}" data-combi-target="{{ request.args.get('match_id','')[:180] }}">
 {{ page_header('Combinadas', 'Borradores privados. No son apuestas ni pronósticos de SHARK.', 'target') }}
 {% include 'components/picks_workspace_nav.html' %}
 {% if form_state.entry_message %}<p class="ns-combi-warning" role="status">{{ form_state.entry_message }}</p>{% endif %}
@@ -52,12 +40,9 @@
 <section class="ns-combi-panel">
 <form method="post" action="/combinadas" data-combi-form id="combi-manual-builder">
 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="mode" value="manual">
-{{ match_catalogue(center.catalogue, form_state.selected) }}
-{% if form_state.market_retained %}<section class="ns-market-retained" aria-label="Selecciones conservadas"><h3>Tu selección en otros resultados</h3>{% for leg in form_state.market_retained %}<label class="ns-combi-option"><input type="checkbox" name="pick_ids" value="{{ leg.id }}" checked><span>{{ leg.match }} · {{ leg.selection_label }} · {{ leg.odds }} · {{ leg.bookmaker }}</span></label>{% endfor %}</section>{% endif %}
-<section class="ns-editorial-options"><h3>También puedes elegir pronósticos publicados ({{ center.candidates|length }})</h3><fieldset><legend>Selecciona pronósticos publicados</legend>
-{% if form_state.unavailable %}<p class="ns-combi-warning" role="status">Algunas selecciones elegidas ya no son utilizables en esta lectura. Se conservan marcadas para que puedas retirarlas tú; no se reemplazan automáticamente.</p>{% for pid in form_state.unavailable %}<label class="ns-combi-option"><input type="checkbox" name="pick_ids" value="{{ pid }}" checked><span>Selección no disponible: desmárcala para retirarla de la revisión.</span></label>{% endfor %}{% endif %}
-{% for leg in center.candidates %}{% if loop.index == 7 %}<details{% if form_state.expand_more %} open{% endif %}><summary>Más selecciones disponibles ({{ center.candidates|length - 6 }})</summary>{% endif %}<label class="ns-combi-option"><input type="checkbox" name="pick_ids" value="{{ leg.id }}"{% if leg.id in form_state.selected %} checked{% endif %}><span><strong>{{ leg.match }}</strong><span>{{ leg.selection_label }} · {{ leg.odds }} · {{ leg.bookmaker }}</span><small>{{ leg.kickoff|madrid_datetime_label }} · {{ leg.competition }}</small><small>{{ quote_clock_label(leg) }} · {{ leg.odds_source }}</small></span></label>{% if loop.last and loop.index > 6 %}</details>{% endif %}{% else %}<p>No hay selecciones que cumplan todas las condiciones en esta lectura. Puedes consultar los motivos más abajo.</p>{% endfor %}
-</fieldset></section><p>Entre 2 y {{ cap.max_legs }} partidos. El importe es una simulación que eliges tú, no una recomendación de gasto.</p>
+<p data-combi-refresh-status role="status" hidden>Catálogo con revisión automática.</p>
+<section data-combi-session-selection hidden aria-label="Selecciones conservadas sin cambiar sus condiciones"><h3>Tus selecciones originales</h3></section>
+<div data-combi-options>{% include 'components/combi_builder_options.html' %}</div><p>Entre 2 y {{ cap.max_legs }} partidos. El importe es una simulación que eliges tú, no una recomendación de gasto.</p>
 <div class="ns-combi-fields"><label>Importe simulado (€)<input name="stake" inputmode="decimal" value="{{ form_state.stake }}" maxlength="32" required></label></div>
 <div class="ns-market-review-bar"><p data-selection-count role="status">{{ form_state.selected|length }} selecciones marcadas</p><button type="submit">Revisar combinada</button><small>No coloca apuestas. Revisa cuotas y condiciones antes de decidir.</small></div></form>
 </section>
@@ -66,7 +51,7 @@
 <details class="ns-combi-panel"><summary>Propuesta automática a partir de pronósticos publicados</summary><h2>Propuesta automática, sin apostar</h2><p>Ordenación de pronósticos elegibles, no una predicción de acierto. Los perfiles no evitan la posibilidad de perder.</p>
 <form method="post" action="/combinadas" data-combi-form><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="mode" value="suggest">
 <div class="ns-combi-fields"><label>Partidos<select name="count">{% for n in range(2,16) %}<option value="{{ n }}"{% if n|string == form_state.count %} selected{% endif %}>{{ n }}</option>{% endfor %}</select></label><label>Criterio de ordenación<select name="risk"><option value="conservador"{% if form_state.risk == 'conservador' %} selected{% endif %}>Menor cuota primero · no significa menor riesgo</option><option value="equilibrado"{% if form_state.risk == 'equilibrado' %} selected{% endif %}>Inicio más temprano · menor cuota como desempate</option><option value="agresivo"{% if form_state.risk == 'agresivo' %} selected{% endif %}>Mayor cuota primero · no implica mejor pronóstico</option></select></label><label>Fecha opcional<input type="date" name="date" value="{{ form_state.date }}"></label><label>Importe simulado (€)<input name="stake" value="{{ form_state.stake }}" inputmode="decimal" maxlength="32" required></label></div>
-<button type="submit"{% if center.candidates|length < 2 %} disabled{% endif %}>Preparar propuesta para revisar</button></form></details>
+<button type="submit" data-combi-suggest{% if center.candidates|length < 2 %} disabled{% endif %}>Preparar propuesta para revisar</button></form></details>
 {% endif %}
 {% if center.blocked %}<details class="ns-combi-panel"><summary>Por qué algunas selecciones no se pueden combinar ({{ center.blocked|length }})</summary>{% for leg in center.blocked[:20] %}<article><h3>{{ leg.match }}</h3>{% for reason in leg.reasons %}<p>{{ reason }}</p>{% endfor %}<a href="{{ leg.advice_url }}">Ver explicación de SHARK</a></article>{% endfor %}<p>Se muestran hasta 20 motivos; no es una auditoría de todas las ligas.</p></details>{% endif %}
 <section class="ns-combi-panel" id="combinadas-guardadas"><h2>Mis borradores</h2><p>Últimos 20 de hasta 100 borradores privados. No son apuestas realizadas ni resultados para el ROI.</p>
