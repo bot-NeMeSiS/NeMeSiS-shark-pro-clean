@@ -280,7 +280,7 @@ def _quote_cohort(matching, book, family):
     cohorts = {}
     for item in matching:
         cohorts.setdefault(item[0], []).append(item)
-    selected, domain, watermark, closed = [], None, None, False
+    selected, domain, watermark, closed, closure_received = [], None, None, False, None
     for received in sorted(cohorts):
         cohort = cohorts[received]
         rows = [item[2] for item in cohort]
@@ -305,31 +305,36 @@ def _quote_cohort(matching, book, family):
                 positive = False
         comparable = revisions[0] if revisions[0] is not None and len(set(revisions)) == 1 else None
         if is_closed:
-            selected, closed = cohort, True
+            selected, closed, closure_received = cohort, True, received
             if comparable:
                 source, observed = comparable
                 watermark = max(watermark, observed) if domain == source and watermark else observed
                 domain = source
-            elif len(sources) == 1 and '' not in sources and scopes == {'PROVIDER_QUOTE_TIME'}:
+            elif len(sources) == 1 and '' not in sources and scopes != {'RECEIPT_ONLY'}:
                 source = next(iter(sources))
-                domain, watermark = source, None  # No ordered reopening can be proved.
+                domain, watermark = source, received  # Ordering barrier, never a provider timestamp.
             else:
                 domain, watermark = None, None
         elif comparable and positive:
             source, observed = comparable
-            if domain == source and closed and watermark is None:
-                continue
+            if closed:
+                barrier = watermark if domain == source and watermark else closure_received
+                if observed <= barrier:
+                    continue
             if domain == source and watermark:
                 if observed < watermark or (observed == watermark and closed):
                     continue  # Old positive replay cannot displace or reopen current evidence.
                 if observed == watermark:
                     selected += cohort  # Equal original clocks retain price conflicts.
                     continue
-            selected, domain, watermark, closed = cohort, source, observed, False
+            selected, domain, watermark, closed, closure_received = cohort, source, observed, False, None
         else:
             selected = cohort
-            if domain is None or sources != {domain}:
-                domain, watermark, closed = None, None, False
+            if closed:
+                if positive and scopes == {'RECEIPT_ONLY'} and received > closure_received:
+                    domain, watermark, closed, closure_received = None, None, False, None
+            elif domain is None or sources != {domain}:
+                domain, watermark = None, None
             elif not closed:
                 known = [revision[1] for revision in revisions if revision is not None]
                 if known:

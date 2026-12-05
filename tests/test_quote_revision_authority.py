@@ -210,3 +210,25 @@ def test_old_positive_after_uncertain_receipt_cannot_clear_prior_evidence(family
     quote = _project(rows, family)
     assert quote['id'] == 'unknown' and quote['observed_at'] is None
     assert quote['closed'] is closed
+
+
+@pytest.mark.parametrize('family', ['1x2', 'double_chance'])
+def test_original_clock_after_unknown_closure_receipt_proves_reopening(family):
+    rows = [_observation('current', NOW, (NOW - timedelta(minutes=5)).isoformat(), family),
+            _observation('closed', NOW + timedelta(minutes=1), None, family, closed=True),
+            _observation('opening', NOW + timedelta(minutes=3), (NOW + timedelta(minutes=2)).isoformat(), family)]
+    quote = _project(rows, family)
+    assert quote['id'] == 'opening' and quote['closed'] is False
+    assert quote['observed_at'] == (NOW + timedelta(minutes=2)).isoformat()
+
+
+@pytest.mark.parametrize('family', ['1x2', 'double_chance'])
+@pytest.mark.parametrize('after', [False, True])
+def test_other_source_needs_original_after_closure_receipt_to_reopen(family, after):
+    rows = [_observation('current', NOW, (NOW - timedelta(minutes=5)).isoformat(), family),
+            _observation('closed', NOW + timedelta(minutes=1), (NOW - timedelta(minutes=4)).isoformat(), family, closed=True),
+            _observation('other', NOW + timedelta(minutes=3),
+                (NOW + timedelta(minutes=2) if after else NOW - timedelta(minutes=2)).isoformat(), family, source='Other provider')]
+    quote = _project(rows, family)
+    assert quote['closed'] is (not after)
+    assert quote['id'] == ('other' if after else 'closed')
