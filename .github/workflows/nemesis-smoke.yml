@@ -65,9 +65,9 @@ jobs:
           python - <<'PY'
           import xml.etree.ElementTree as ET
           cases = list(ET.parse('/tmp/nemesis-health-queue.xml').getroot().iter('testcase'))
-          assert len(cases) == 2, 'Expected one- and two-occupied-worker health cases'
+          assert len(cases) == 3, 'Expected two worker-queue cases and one actual cache admission case'
           assert all(case.find(kind) is None for case in cases for kind in ('failure', 'error', 'skipped')), 'Native skips are not acceptance'
-          print('NATIVE_HEALTH_QUEUE_CASES=2;SKIPPED=0')
+          print('NATIVE_HEALTH_QUEUE_CASES=3;SKIPPED=0')
           PY
 
   standard:
