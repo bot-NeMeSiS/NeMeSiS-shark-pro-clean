@@ -166,6 +166,7 @@ jobs:
             --ignore=tests/test_data_vault_admin_truth.py
             --ignore=tests/test_combi_automatic_refresh_owned.py
             --ignore=tests/test_combi_automatic_refresh_browser.py
+            --ignore=tests/test_backup_protocol_separation_owned.py
             --ignore=tests/test_local_betting_evidence.py
             --ignore=tests/test_local_client_continuity.py
             --ignore=tests/test_local_membership_preservation.py
@@ -271,6 +272,7 @@ jobs:
             tests/test_final_replay.py \
             tests/test_data_vault_admin_truth.py \
             tests/test_combi_automatic_refresh_owned.py \
+            tests/test_backup_protocol_separation_owned.py \
             tests/test_local_betting_evidence.py \
             tests/test_local_client_continuity.py \
             tests/test_local_membership_preservation.py \
