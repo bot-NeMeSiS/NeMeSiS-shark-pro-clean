@@ -57,6 +57,19 @@ jobs:
           print('NATIVE_STARTUP_ADMISSION_CASES=3;SKIPPED=0')
           PY
 
+      - name: Native owned health worker queue
+        env:
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+        run: |
+          python -m pytest -q -p no:cacheprovider -s --junitxml=/tmp/nemesis-health-queue.xml tests/test_health_worker_queue_native.py
+          python - <<'PY'
+          import xml.etree.ElementTree as ET
+          cases = list(ET.parse('/tmp/nemesis-health-queue.xml').getroot().iter('testcase'))
+          assert len(cases) == 2, 'Expected one- and two-occupied-worker health cases'
+          assert all(case.find(kind) is None for case in cases for kind in ('failure', 'error', 'skipped')), 'Native skips are not acceptance'
+          print('NATIVE_HEALTH_QUEUE_CASES=2;SKIPPED=0')
+          PY
+
   standard:
     needs: fast
     runs-on: ubuntu-latest
@@ -166,6 +179,7 @@ jobs:
             --ignore=tests/test_picks_navigation_truth.py
             --ignore=tests/test_v1000_match_header_browser.py
             --ignore=tests/test_startup_request_admission_native.py
+            --ignore=tests/test_health_worker_queue_native.py
             --ignore=tests/test_startup_request_admission.py
             --ignore=tests/test_calendar_export.py
             --ignore=tests/test_sports_search.py
