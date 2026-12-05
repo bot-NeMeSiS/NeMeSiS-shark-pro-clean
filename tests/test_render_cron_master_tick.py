@@ -84,6 +84,39 @@ def backup_ok(status: str = "PASS", created: bool = True) -> MockResponse:
     return MockResponse({"ok": True, "status": status, "backup_created": created})
 
 
+@pytest.mark.parametrize("saved,state,expected", [
+    (True, "COMMITTED", {"saved": True, "state": "COMMITTED"}),
+    (False, "NOT_COMMITTED", {"saved": False, "state": "NOT_COMMITTED"}),
+    (None, "COMMIT_UNCERTAIN", {"saved": None, "state": "COMMIT_UNCERTAIN"}),
+    (1, "COMMITTED", {"saved": None, "state": "UNKNOWN"}),
+    (False, "PRIVATE_CANARY", {"saved": None, "state": "UNKNOWN"}),
+])
+def test_sports_archive_ack_preserves_unknown_and_strips_untrusted_data(monkeypatch, saved, state, expected):
+    payload = {"ok": True, "status": "OK", "detail_pair_saved": saved,
+        "detail_pair_state": state, "detail_pair_cycle_id": "a" * 32,
+        "private": "PRIVATE_CANARY", "raw": {"token": "PRIVATE_CANARY"}}
+    calls = []
+    def response(request, timeout):
+        calls.append(request.full_url)
+        return MockResponse(payload)
+    monkeypatch.setattr(master.urllib.request, "urlopen", response)
+    result = master.provider_tick("https://example.invalid", "owned-secret", "sports", master.SPORTS_ENDPOINT)
+    assert result["sports_detail_archive"] == {**expected, "cycle_id": "a" * 32}
+    assert "PRIVATE_CANARY" not in json.dumps(result)
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("cycle", [None, "PRIVATE_CANARY", "b" * 32])
+def test_sports_archive_ack_cannot_echo_a_secret_or_identify_an_invalid_cycle(monkeypatch, cycle):
+    secret = "b" * 32
+    payload = {"ok": True, "status": "OK", "detail_pair_saved": True,
+        "detail_pair_state": "COMMITTED", "detail_pair_cycle_id": cycle}
+    monkeypatch.setattr(master.urllib.request, "urlopen", lambda *a, **k: MockResponse(payload))
+    result = master.provider_tick("https://example.invalid", secret, "sports", master.SPORTS_ENDPOINT)
+    assert result["sports_detail_archive"] == {"saved": None, "state": "UNKNOWN", "cycle_id": None}
+    assert secret not in json.dumps(result) and "PRIVATE_CANARY" not in json.dumps(result)
+
+
 @pytest.mark.parametrize("receipt,expected,created", [
     ({"ok": True, "status": "PASS", "backup_created": True}, "PASS", True),
     ({"ok": True, "result": "OK", "backup_created": True}, "PASS", True),
