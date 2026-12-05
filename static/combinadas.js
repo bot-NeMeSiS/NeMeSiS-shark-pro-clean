@@ -39,6 +39,7 @@
   let base = aware(root.dataset.combiAsOf);
   let received = performance.now();
   let next = received + 300000;
+  let retryUntil = 0;
   let lastAttempt = -Infinity;
   let pending = null;
   let timer = null;
@@ -171,6 +172,7 @@
       const replacement = [...form.querySelectorAll('input,select,button')]
         .find((node) => node.name === activeKey.name && node.value === activeKey.value);
       if (replacement && !replacement.disabled) replacement.focus({preventScroll:true});
+      else { status.setAttribute('tabindex','-1'); status.focus({preventScroll:true}); }
     } else if (activeDetails) {
       const details = [...options.querySelectorAll('details')].find((node) => detailsKey(node) === activeDetails);
       if (details) details.querySelector('summary').focus({preventScroll:true});
@@ -208,7 +210,7 @@
     return JSON.parse(new TextDecoder().decode(joined));
   }
   async function refresh() {
-    if (pending || stopped || document.hidden || !navigator.onLine || performance.now() - lastAttempt < 30000) return;
+    if (pending || stopped || document.hidden || !navigator.onLine || performance.now() < retryUntil || performance.now() - lastAttempt < 30000) return;
     if (options.contains(document.activeElement) && document.activeElement.matches('input:not([type="checkbox"]),select')) return;
     const ids = selected().map((input) => input.value);
     const header = JSON.stringify(ids).replace(/[\u007f-\uffff]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4,'0'));
@@ -227,11 +229,12 @@
       const payload = await boundedJSON(response);
       if (stopped || generation !== requestGeneration) return;
       apply(payload,began,ids,submittedFilters);
-      failures = 0; next = performance.now() + 300000;
+      failures = 0; retryUntil = 0; next = performance.now() + 300000;
     } catch (_) {
       if (stopped || generation !== requestGeneration) return;
       unavailable('No se pudo actualizar el catálogo. Conservamos tus selecciones; revisa sus condiciones antes de continuar.');
       failures += 1; next = performance.now() + Math.min(900000,300000 * Math.pow(2,Math.min(failures - 1,2)));
+      retryUntil = next;
     } finally { clearTimeout(timeout); if (pending === controller) pending = null; }
   }
   function tick() {

@@ -20,9 +20,11 @@ T0 = datetime(2026, 10, 24, 21, 59, 50, tzinfo=timezone.utc)  # Madrid23:59:50, 
 def automatic_cohort(store, monkeypatch):
     native_client_fixture(store)
     clock = {"now": T0}
-    read = client_store.read_center
     monkeypatch.setattr(odds, "_now", lambda: clock["now"])
-    monkeypatch.setattr(client_store, "read_center", lambda *a, **k: read(*a, **{**k, "now": clock["now"]}))
+    for name in ('read_center','make_preview','save_draft'):
+        original = getattr(client_store,name)
+        monkeypatch.setattr(client_store,name,
+            lambda *a,_f=original,**k: _f(*a,**{**k,'now':clock['now']}))
     with sqlite3.connect(store) as conn:
         conn.row_factory = sqlite3.Row
         first = dict(conn.execute("SELECT * FROM matches WHERE id='af-501'").fetchone())
@@ -73,6 +75,22 @@ def test_scheduled_odds_reach_the_same_local_catalogue_refresh_reader(automatic_
     assert catalogue["day"] == "2026-10-24" and catalogue["date_mode"] == "today"
     assert catalogue["total"] == 0  # Both kickoffs belong to Madrid25Oct, not UTC24Oct.
     assert len(p["calls"]) == 2  # A browser GET never obtains another quote.
+
+
+def test_actual_review_form_uses_the_owned_clock_and_rejects_started_original(automatic_cohort):
+    from engines.security_engine import generate_csrf_token
+    p=automatic_cohort
+    center=client_store.read_center(p['path'],'client',catalogue_filters={})
+    ids=[m['groups'][0]['choices'][0]['id'] for m in center['catalogue']['matches']]
+    with p['client'].session_transaction() as state:
+        token=generate_csrf_token(state)
+    data={'pick_ids':ids,'stake':'3.21','csrf_token':token}
+    ready=p['client'].post('/combinadas',data=data)
+    assert ready.status_code==200 and b'id="combi-preview"' in ready.data
+    p['clock']['now']=T0+timedelta(seconds=30)
+    expired=p['client'].post('/combinadas',data=data)
+    assert expired.status_code==409 and b'id="combi-preview"' not in expired.data
+    assert len(p['calls'])==2
 
 
 def read(p, query='', selected=()):
