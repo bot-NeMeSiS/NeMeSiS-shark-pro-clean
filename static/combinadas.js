@@ -56,6 +56,12 @@
   let day = madridDay(base);
   const field = (name) => form.elements.namedItem(name);
   const selected = () => [...form.querySelectorAll('input[name="pick_ids"]:checked')];
+  function pruneRetained() {
+    retained.querySelectorAll('input[name="pick_ids"]:not(:checked)').forEach((input) => {
+      const label = input.closest('label'); if (label) label.remove();
+    });
+    retained.hidden = !retained.querySelector('input[name="pick_ids"]:checked');
+  }
   function notice(input, message) {
     const label = input.closest('label');
     if (!label) return;
@@ -128,6 +134,7 @@
     // A user action while the request was in flight must not be overwritten.
     if (JSON.stringify(selected().map((input) => input.value)) !== JSON.stringify(submitted)
         || JSON.stringify(filters()) !== submittedFilters) return false;
+    pruneRetained();
     const fragment = document.createElement('div');
     fragment.innerHTML = payload.html;
     if (!fragment.querySelector('[data-combi-catalogue]') || fragment.querySelector('script,form,iframe')) throw new Error('invalid fragment');
@@ -245,6 +252,9 @@
   form.addEventListener('change', (event) => {
     const input = event.target;
     if (input.matches('input[name="pick_ids"]') && !input.checked && input.dataset.combiExpired) input.disabled = true;
+    // The existing one-market-per-fixture listener runs in this same event.
+    // Prune after it, so deselected originals cannot accumulate across polls.
+    queueMicrotask(pruneRetained);
   });
   tick();
 })();

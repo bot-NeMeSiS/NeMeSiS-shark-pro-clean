@@ -112,6 +112,8 @@ def test_renewed_price_preserves_selection_amount_and_preview_requires_explicit_
         assert page.locator('#combi-manual-builder input[name=stake]').input_value()=='3.21'
         assert page.locator('[data-combi-session-selection] input:checked').evaluate_all('(nodes)=>nodes.map(n=>n.value)')==originals
         assert page.locator('[data-combi-session-selection]').inner_text().find('2.70')<0
+        page.locator('[data-combi-session-selection] input').last.click()
+        expect(page.locator('[data-combi-session-selection] input')).to_have_count(1)
         assert len([r for r in requests if r[0]=='POST'])==1  # Review only, never save/replay.
         assert len(p['calls'])==3
     finally:context.close()
