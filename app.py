@@ -5082,31 +5082,7 @@ def _runtime_not_ready_response():
     return response
 
 
-@app.before_request
-def ensure_runtime_ready_for_request():
-    if request.routing_exception is not None:
-        # Preserve Flask404/405/redirect decisions without initializing a missing handler.
-        return None
-    if request.endpoint == "admin_login_page" and request.method in {"GET", "HEAD"}:
-        # The private sign-in shell does not depend on catalogue initialization.
-        # POST still follows the existing initialization and security guards.
-        return None
-    if request.method == "HEAD" and request.path == "/":
-        return None
-    if request.method in {"GET", "HEAD", "OPTIONS"} and is_calendar_match_read_path(request.path):
-        # Even malformed calendar-download paths are non-mutating public reads.
-        return None
-    if request.path == "/team-crest.svg" or request.path.startswith("/asset/"):
-        return None
-    if request.endpoint in LIGHT_STARTUP_ENDPOINTS:
-        return None
-    authenticated_preflight = globals().get("v932_authenticated_request_preflight")
-    if callable(authenticated_preflight):
-        try:
-            if authenticated_preflight() == "database_locked":
-                return None
-        except Exception:
-            pass
+def _initialize_runtime_for_request():
     started = time.monotonic()
     acquired = False
     lock = SEED_LOCK
@@ -5129,6 +5105,36 @@ def ensure_runtime_ready_for_request():
             lock.release()
         _log_sports_stage_duration("runtime_initialize", started)
     return None
+
+
+@app.before_request
+def ensure_runtime_ready_for_request():
+    if request.routing_exception is not None:
+        # Preserve Flask404/405/redirect decisions without initializing a missing handler.
+        return None
+    if request.endpoint == "admin_login_page" and request.method in {"GET", "HEAD"}:
+        # The private sign-in shell does not depend on catalogue initialization.
+        # POST still follows the existing initialization and security guards.
+        return None
+    if request.method == "HEAD" and request.path == "/":
+        return None
+    if request.method in {"GET", "HEAD", "OPTIONS"} and is_calendar_match_read_path(request.path):
+        # Even malformed calendar-download paths are non-mutating public reads.
+        return None
+    if request.path == "/team-crest.svg" or request.path.startswith("/asset/"):
+        return None
+    if request.endpoint in LIGHT_STARTUP_ENDPOINTS:
+        return None
+    authenticated_preflight = globals().get("v932_authenticated_request_preflight")
+    if callable(authenticated_preflight):
+        try:
+            if authenticated_preflight() == "database_locked":
+                if _SEEDED_DB_PATH == DB_PATH and APP_INITIALIZED:
+                    return None
+                return _runtime_not_ready_response()
+        except Exception:
+            pass
+    return _initialize_runtime_for_request()
 
 
 @app.before_request
@@ -32859,6 +32865,9 @@ def api_startup_check():
             "initialized": bool(APP_INITIALIZED),
             "diagnostics": "admin_required",
         })
+    admission = _initialize_runtime_for_request()
+    if admission is not None:
+        return admission
     payload = {
         "ok": True,
         "app": APP_NAME,
@@ -32872,7 +32881,6 @@ def api_startup_check():
         "error": APP_INIT_ERROR,
     }
     try:
-        initialize_once()
         payload["initialized"] = bool(APP_INITIALIZED)
         payload["seeded_db_path"] = bool(_SEEDED_DB_PATH == DB_PATH)
         payload["db"] = {
