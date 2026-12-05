@@ -1754,8 +1754,10 @@ def _api_football_deep_enrichment_candidates(limit=1, with_prediction_roles=Fals
     from datetime import datetime,timezone
     now=datetime.now(timezone.utc)
     due_objects={id(item) for item in due_prediction_rows(DB_PATH,[value[3] for value in ranked],now=now)}
-    for _tier,_lifecycle,_rank,item in ranked:
-        subject=native_match(item,now) if id(item) in due_objects else None
+    from engines.prediction_opportunity_hint import order_due_forecasts
+    due_ranked=order_due_forecasts([value for value in ranked if id(value[3]) in due_objects],now)
+    for _tier,_lifecycle,_rank,item in due_ranked:
+        subject=native_match(item,now)
         if subject:
             roles["forecast"]={"match_id":subject["match_id"],"fixture_id":subject["fixture_id"]}
             break
