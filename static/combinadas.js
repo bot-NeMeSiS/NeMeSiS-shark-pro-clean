@@ -249,12 +249,12 @@
   window.addEventListener('offline', () => unavailable('Sin conexión. Conservamos tus selecciones originales para revisarlas.'));
   window.addEventListener('pagehide', () => { generation += 1; stopped = true; clearTimeout(timer); if (pending) pending.abort(); });
   window.addEventListener('pageshow', (event) => { if (event.persisted) { stopped = false; next = 0; tick(); } });
-  form.addEventListener('change', (event) => {
+  document.addEventListener('change', (event) => {
+    if (!form.contains(event.target)) return;
     const input = event.target;
     if (input.matches('input[name="pick_ids"]') && !input.checked && input.dataset.combiExpired) input.disabled = true;
-    // The existing one-market-per-fixture listener runs in this same event.
-    // Prune after it, so deselected originals cannot accumulate across polls.
-    queueMicrotask(pruneRetained);
+    // Bubbling reaches document after the existing form's one-market listener.
+    pruneRetained();
   });
   tick();
 })();
