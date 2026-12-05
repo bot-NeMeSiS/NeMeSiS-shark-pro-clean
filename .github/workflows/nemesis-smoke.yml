@@ -44,6 +44,19 @@ jobs:
         run: |
           pytest -q -p no:cacheprovider             tests/test_product_excellence_sprint_02.py             tests/test_data_backup_master_dedupe.py             tests/test_product_language_clarity.py             tests/test_project_hygiene.py             tests/test_revenue_readonly_safety.py             tests/test_subscription_revenue_truth_v941.py             tests/test_shark_membership_limits_v941.py             tests/test_automation_schedule_minimal.py             tests/test_privacy_classification_v941.py             tests/test_public_api_scope_v941.py             tests/test_navigation_classification_v941.py             tests/test_dead_code_purge_v941.py             tests/test_client_surface_truth_v941.py             tests/test_mutation_endpoints_post_only_v941.py             tests/test_legacy_automation_safety_v941.py             tests/test_active_cron_header_transport_v941.py             tests/test_get_business_readonly_v941.py             tests/test_pronosticos_terminology.py             tests/test_calendar_terminology.py             tests/test_pwa_easy_install.py             tests/test_pwa_shareable_install_guide.py             tests/test_admin_shark_ai.py             tests/test_admin_js_only_forms_v941.py
 
+      - name: Native owned startup request admission
+        env:
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+        run: |
+          python -m pytest -q -p no:cacheprovider -s --junitxml=/tmp/nemesis-startup-admission.xml tests/test_startup_request_admission_native.py
+          python - <<'PY'
+          import xml.etree.ElementTree as ET
+          cases = list(ET.parse('/tmp/nemesis-startup-admission.xml').getroot().iter('testcase'))
+          assert len(cases) == 3, 'Expected three actual Linux Gunicorn readiness cases'
+          assert all(case.find(kind) is None for case in cases for kind in ('failure', 'error', 'skipped')), 'Native skips are not acceptance'
+          print('NATIVE_STARTUP_ADMISSION_CASES=3;SKIPPED=0')
+          PY
+
   standard:
     needs: fast
     runs-on: ubuntu-latest
@@ -133,6 +146,7 @@ jobs:
             --ignore=tests/test_client_advice_snapshot_boundary.py
             --ignore=tests/test_picks_navigation_truth.py
             --ignore=tests/test_v1000_match_header_browser.py
+            --ignore=tests/test_startup_request_admission_native.py
             --ignore=tests/test_v1000_auth_layout_browser.py
             --ignore=tests/test_entity_detail_minimal_context.py
             --ignore=tests/test_directo_render_context.py
