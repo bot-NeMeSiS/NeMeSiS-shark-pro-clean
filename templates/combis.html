@@ -40,8 +40,7 @@
 <section class="ns-combi-panel">
 <form method="post" action="/combinadas" data-combi-form id="combi-manual-builder">
 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="mode" value="manual">
-<p data-combi-refresh-status role="status" hidden>El catálogo se revisa automáticamente. Tus selecciones y borradores requieren revisión explícita.</p>
-<noscript><p>Vuelve a buscar o abre esta página para consultar condiciones actuales. Tus selecciones se comprueban de nuevo al revisarlas y guardarlas.</p></noscript>
+<p data-combi-refresh-status role="status" hidden>Catálogo con revisión automática.</p>
 <section data-combi-session-selection hidden aria-label="Selecciones conservadas sin cambiar sus condiciones"><h3>Tus selecciones originales</h3></section>
 <div data-combi-options>{% include 'components/combi_builder_options.html' %}</div><p>Entre 2 y {{ cap.max_legs }} partidos. El importe es una simulación que eliges tú, no una recomendación de gasto.</p>
 <div class="ns-combi-fields"><label>Importe simulado (€)<input name="stake" inputmode="decimal" value="{{ form_state.stake }}" maxlength="32" required></label></div>

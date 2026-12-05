@@ -5,6 +5,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import pytest
+from playwright.sync_api import expect
 from engines import api_football_odds_engine as odds
 from test_api_football_odds_refresh import ENV
 from test_combi_automatic_refresh_owned import automatic_cohort, T0, store
@@ -16,7 +17,8 @@ ROOT=Path(__file__).resolve().parents[1]
 def open_page(browser,p,url='/combinadas',width=390):
     context=browser.new_context(viewport={'width':width,'height':844},reduced_motion='reduce')
     page=context.new_page()
-    page.clock.install(time=int(T0.timestamp()*1000))
+    page.clock.install(time=int((T0-timedelta(seconds=1)).timestamp()*1000))
+    page.clock.pause_at(int(T0.timestamp()*1000))
     requests=[]
     def handle(route):
         request=route.request; target=urlsplit(request.url)
@@ -45,7 +47,7 @@ def test_same_document_rolls_madrid_today_and_disables_started_fixture(browser,a
         page.evaluate('window.originalRoot=document.querySelector("[data-combi-contract]")')
         p['clock']['now']=T0+timedelta(seconds=30)
         page.clock.run_for(10000)
-        page.wait_for_function('document.querySelectorAll("[data-market-match]").length===1')
+        expect(page.locator('[data-market-match]')).to_have_count(1)
         page.clock.run_for(20000)
         assert page.locator('[data-market-match]').get_attribute('data-market-match')=='af-502'
         assert page.locator('input[data-market-choice]:enabled').count()==6
@@ -61,7 +63,7 @@ def test_explicit_date_is_fixed_while_open_across_midnight(browser,automatic_coh
     try:
         p['clock']['now']=T0+timedelta(minutes=6)
         page.clock.fast_forward(360000)
-        page.wait_for_function('document.querySelector("[data-combi-refresh-status]").textContent.startsWith("Catálogo actualizado")')
+        expect(page.locator('[data-combi-refresh-status]')).to_contain_text('Catálogo actualizado')
         assert page.locator('input[name=day]').input_value()=='2026-10-24'
         assert page.locator('[data-market-match]').count()==0
         assert all(method=='GET' for method,_path,_query in requests)
@@ -148,7 +150,7 @@ def test_refresh_preserves_open_information_and_summary_keyboard_focus(browser,a
         summary.click();summary.focus()
         p['clock']['now']=T0+timedelta(minutes=5)
         page.clock.fast_forward(300000)
-        page.wait_for_function('document.querySelector("[data-combi-refresh-status]").textContent.startsWith("Catálogo actualizado")')
+        expect(page.locator('[data-combi-refresh-status]')).to_contain_text('Catálogo actualizado')
         summary=page.locator('[data-market-match="af-502"] details.ns-market-info>summary')
         assert summary.evaluate('(node)=>node===document.activeElement')
         assert page.locator('[data-market-match="af-502"] details.ns-market-info').get_attribute('open') is not None
@@ -169,7 +171,7 @@ def test_hidden_pause_and_503_are_safe_without_post_or_empty_success(browser,aut
         page.clock.fast_forward(300000)
         assert failures==[]
         page.evaluate("Object.defineProperty(document,'hidden',{configurable:true,value:false});document.dispatchEvent(new Event('visibilitychange'))")
-        page.wait_for_function('document.querySelector("[data-combi-refresh-status]").textContent.startsWith("No se pudo actualizar")')
+        expect(page.locator('[data-combi-refresh-status]')).to_contain_text('No se pudo actualizar')
         assert failures==['GET']
         assert page.locator('input[data-market-choice]:enabled').count()==0
         assert page.locator('[data-market-match]').count()==2  # Not an invented empty catalogue.

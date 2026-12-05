@@ -2,6 +2,7 @@
 <section class="ns-market-catalogue" data-combi-catalogue="stored-fixtures-v1" aria-labelledby="market-catalogue-title">
 <h2 id="market-catalogue-title">Elige próximos partidos</h2>
 <details class="ns-market-search"><summary>Buscar por equipo, competición o fecha</summary>
+<noscript><p>Vuelve a buscar o abre esta página para consultar condiciones actuales. Tus selecciones se comprueban de nuevo al revisarlas y guardarlas.</p></noscript>
 <p>Los destacados aparecen primero por relevancia deportiva, no por probabilidad de ganar. Puedes elegir un encuentro aunque no tenga un pronóstico recomendado.</p>
 <div class="ns-market-filters"><input type="hidden" name="league" value="{{ catalogue.league }}">
 <label>Agenda<select name="date_mode"><option value="upcoming"{% if catalogue.date_mode != 'today' %} selected{% endif %}>Próximos días</option><option value="today"{% if catalogue.date_mode == 'today' %} selected{% endif %}>Hoy en Madrid</option></select></label>
