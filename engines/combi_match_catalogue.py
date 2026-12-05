@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 from urllib.parse import quote
 
 from engines.combi_advisor_engine import (
@@ -301,6 +302,9 @@ def read_catalogue(conn, user, *, filters=None, selected=None, now=None):
     now = clock(now) or datetime.now(timezone.utc)
     filters = filters if isinstance(filters,dict) else {}
     q, day = text(filters.get('q'),100), text(filters.get('day'),10)
+    date_mode = 'explicit' if day else ('today' if filters.get('date_mode') == 'today' else 'upcoming')
+    if date_mode == 'today':
+        day = now.astimezone(ZoneInfo('Europe/Madrid')).date().isoformat()
     league = text(filters.get('league'),160)
     try:
         page = max(1,min(int(filters.get('page') or 1),100))
@@ -312,7 +316,7 @@ def read_catalogue(conn, user, *, filters=None, selected=None, now=None):
         except ValueError:
             raise CombiError('INVALID_DATE','Selecciona una fecha válida.') from None
     result = {'state':'EMPTY','matches':[], 'total':0,'page':page,'pages':1,
-              'q':q,'day':day,'league':league,'leagues':[], 'truncated':False,
+              'q':q,'day':day,'date_mode':date_mode,'league':league,'leagues':[], 'truncated':False,
               'external_calls':0, 'scan_limit':SCAN_LIMIT, 'quote_truncated':False}
     result['identity_coverage'] = {
         'state': 'NOT_PREPARED', 'confirmed_fixture_groups': None,

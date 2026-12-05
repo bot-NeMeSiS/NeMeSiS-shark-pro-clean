@@ -1,5 +1,5 @@
 /* Progressive enhancement only: normal links/forms remain functional without JS.
- * No odds math, account data in localStorage, provider fetch, or automatic retry. */
+ * No odds math, account data in localStorage, provider fetch, or POST replay. */
 (() => {
   'use strict';
   document.querySelectorAll('[data-copy-combi][data-action="copy-combi"]').forEach((button) => {
@@ -19,6 +19,215 @@
       }
     });
   });
+})();
+
+// One private, cache-only catalogue consumer. The existing sports job owns all
+// acquisition. Saved drafts, preview revisions, amounts and chosen prices are
+// never replaced by this controller.
+(() => {
+  'use strict';
+  const root = document.querySelector('[data-combi-as-of]');
+  const form = document.getElementById('combi-manual-builder');
+  if (!root || !form || root.dataset.combiRefreshStarted) return;
+  root.dataset.combiRefreshStarted = 'true';
+  const options = form.querySelector('[data-combi-options]');
+  const retained = form.querySelector('[data-combi-session-selection]');
+  const status = form.querySelector('[data-combi-refresh-status]');
+  if (!options || !retained || !status) return;
+  status.hidden = false;
+  const aware = (value) => typeof value === 'string' && /(?:Z|[+-]\d{2}:\d{2})$/.test(value) ? Date.parse(value) : NaN;
+  let base = aware(root.dataset.combiAsOf);
+  let received = performance.now();
+  let next = received + 300000;
+  let lastAttempt = -Infinity;
+  let pending = null;
+  let timer = null;
+  let stopped = false;
+  let failures = 0;
+  let generation = 0;
+  const serverNow = () => base + performance.now() - received;
+  const madridDay = (instant) => {
+    if (!Number.isFinite(instant)) return '';
+    const parts = new Intl.DateTimeFormat('en-CA', {timeZone:'Europe/Madrid',
+      year:'numeric', month:'2-digit', day:'2-digit'}).formatToParts(new Date(instant));
+    const value = (type) => parts.find((p) => p.type === type).value;
+    return value('year') + '-' + value('month') + '-' + value('day');
+  };
+  let day = madridDay(base);
+  const field = (name) => form.elements.namedItem(name);
+  const selected = () => [...form.querySelectorAll('input[name="pick_ids"]:checked')];
+  function notice(input, message) {
+    const label = input.closest('label');
+    if (!label) return;
+    let node = label.querySelector('[data-combi-condition-notice]');
+    if (!node) { node = document.createElement('small'); node.dataset.combiConditionNotice = ''; label.append(node); }
+    node.textContent = message;
+  }
+  function requireReview() {
+    const preview = document.getElementById('combi-preview');
+    if (!preview) return;
+    preview.querySelectorAll('button[type="submit"]').forEach((button) => { button.disabled = true; });
+    let node = preview.querySelector('[data-combi-needs-review]');
+    if (!node) { node = document.createElement('p'); node.dataset.combiNeedsReview = ''; node.setAttribute('role','status'); preview.append(node); }
+    node.textContent = 'Las condiciones requieren una nueva revisión. Se conservan los precios originales; vuelve a pulsar Revisar combinada.';
+  }
+  function expire() {
+    // A cached document or clock rollback must not mint another quote lifetime.
+    // Wall time is an additional conservative veto, never an admission clock.
+    const now = Math.max(serverNow(), Date.now());
+    form.querySelectorAll('input[name="pick_ids"][data-combi-valid-until]').forEach((input) => {
+      const deadline = aware(input.dataset.combiValidUntil);
+      if (!Number.isFinite(now) || !Number.isFinite(deadline) || now >= deadline) {
+        if (input.checked) {
+          input.dataset.combiExpired = 'true';
+          notice(input, 'Ya no se confirma vigente. Puedes retirarla; no se ha sustituido tu selección.');
+          requireReview();
+        } else input.disabled = true;
+      }
+    });
+    options.querySelectorAll('[data-market-match]').forEach((card) => {
+      const count = card.querySelectorAll('input[data-market-choice]:not(:disabled):not([data-combi-expired])').length;
+      const label = card.querySelector('[data-combi-usable-count]');
+      if (label) label.textContent = count ? count + ' selecciones utilizables' : 'Cuotas no utilizables ahora';
+    });
+    options.querySelectorAll('[data-market-reading="current"][data-combi-reading-deadline]').forEach((reading) => {
+      const deadline = aware(reading.dataset.combiReadingDeadline);
+      if (!Number.isFinite(now) || !Number.isFinite(deadline) || now >= deadline) {
+        reading.dataset.marketReading = 'expired';
+        const note = document.createElement('strong');
+        note.textContent = 'Lectura histórica: requiere una nueva revisión. ';
+        reading.prepend(note);
+      }
+    });
+  }
+  function unavailable(message) {
+    status.textContent = message;
+    root.querySelectorAll('[data-combi-suggest]').forEach((button) => { button.disabled = true; });
+    form.querySelectorAll('input[name="pick_ids"]').forEach((input) => {
+      if (!input.checked) input.disabled = true;
+      else notice(input, 'La lectura actual no está disponible. Conservamos tu selección original para revisarla.');
+    });
+    requireReview();
+  }
+  const filters = () => ['q','day','date_mode','league'].map((name) => [name,field(name) ? field(name).value : '']);
+  function apply(payload, requestStart, submitted, submittedFilters) {
+    if (!payload || payload.ok !== true || payload.contract !== 'COMBI-CATALOGUE-REFRESH-V1'
+        || payload.external_calls !== 0 || !payload.catalogue || !payload.selections
+        || typeof payload.html !== 'string' || payload.html.length > 2000000) throw new Error('invalid catalogue');
+    const stamp = aware(payload.as_of);
+    if (!Number.isFinite(stamp) || stamp < base) throw new Error('invalid observation');
+    // A user action while the request was in flight must not be overwritten.
+    if (JSON.stringify(selected().map((input) => input.value)) !== JSON.stringify(submitted)
+        || JSON.stringify(filters()) !== submittedFilters) return false;
+    const fragment = document.createElement('div');
+    fragment.innerHTML = payload.html;
+    if (!fragment.querySelector('[data-combi-catalogue]') || fragment.querySelector('script,form,iframe')) throw new Error('invalid fragment');
+    const active = document.activeElement;
+    const activeKey = active && active.name ? {name:active.name,value:active.value} : null;
+    const openCards = new Set([...options.querySelectorAll('[data-market-match]')]
+      .filter((card) => card.querySelector('details[open]')).map((card) => card.dataset.marketMatch));
+    let changed = false;
+    selected().forEach((input) => {
+      const label = input.closest('label');
+      if (!label) return;
+      const state = payload.selections[input.value];
+      const same = state && state.eligible === true && state.evidence === input.dataset.combiEvidence;
+      fragment.querySelectorAll('input[name="pick_ids"]').forEach((other) => {
+        if (other.value === input.value && other.closest('label')) other.closest('label').remove();
+      });
+      if (!input.dataset.combiOriginalShown) {
+        const note = document.createElement('small');
+        note.textContent = input.dataset.combiOriginalLabel || 'Condiciones originales; hora no disponible.';
+        label.append(note); input.dataset.combiOriginalShown = 'true';
+      }
+      retained.append(label); retained.hidden = false;
+      if (!same) { changed = true; notice(input, 'Hay condiciones nuevas o esta selección ya no está disponible. El precio original se conserva hasta que la revises.'); }
+      // Never extend a chosen price's original lifetime from a later receipt.
+    });
+    options.replaceChildren(...fragment.childNodes);
+    options.querySelectorAll('[data-market-match]').forEach((card) => {
+      if (openCards.has(card.dataset.marketMatch)) {
+        const details = card.querySelector('details.ns-market-quotes'); if (details) details.open = true;
+      }
+    });
+    if (active && active.isConnected) active.focus({preventScroll:true});
+    else if (activeKey) {
+      const replacement = [...form.querySelectorAll('input,select,button')]
+        .find((node) => node.name === activeKey.name && node.value === activeKey.value);
+      if (replacement && !replacement.disabled) replacement.focus({preventScroll:true});
+    }
+    base = stamp; received = requestStart; day = madridDay(base);
+    root.dataset.combiPage = String(payload.catalogue.page || 1);
+    root.querySelectorAll('[data-combi-suggest]').forEach((button) => { button.disabled = payload.can_suggest !== true; });
+    if (changed) requireReview();
+    status.textContent = changed ? 'Catálogo actualizado. Revisa las condiciones de tus selecciones conservadas.'
+      : 'Catálogo actualizado. Tus selecciones y borradores no se han sustituido.';
+    expire();
+    return true;
+  }
+  async function boundedJSON(response) {
+    if (!response.ok || response.redirected) throw new Error('unavailable');
+    const reader = response.body.getReader();
+    const chunks = []; let length = 0;
+    try {
+      for (;;) {
+        const part = await reader.read(); if (part.done) break;
+        length += part.value.byteLength;
+        if (length > 2000000) throw new Error('oversize catalogue');
+        chunks.push(part.value);
+      }
+    } finally { await reader.cancel().catch(() => {}); }
+    const joined = new Uint8Array(length); let offset = 0;
+    chunks.forEach((chunk) => { joined.set(chunk, offset); offset += chunk.byteLength; });
+    return JSON.parse(new TextDecoder().decode(joined));
+  }
+  async function refresh() {
+    if (pending || stopped || document.hidden || !navigator.onLine || performance.now() - lastAttempt < 30000) return;
+    if (options.contains(document.activeElement) && document.activeElement.matches('input:not([type="checkbox"]),select')) return;
+    const ids = selected().map((input) => input.value);
+    const header = JSON.stringify(ids).replace(/[\u007f-\uffff]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4,'0'));
+    if (ids.length > 15 || header.length > 4096) { status.textContent = 'Conservamos tu selección. Revisa el máximo de 15 partidos antes de actualizarla.'; next = performance.now() + 300000; return; }
+    const query = new URLSearchParams({view:'catalogue',page:root.dataset.combiPage || '1'});
+    ['q','day','date_mode','league'].forEach((name) => { const input = field(name); if (input && input.value) query.set(name,input.value); });
+    if (root.dataset.combiTarget) query.set('match_id',root.dataset.combiTarget);
+    const controller = new AbortController(); pending = controller;
+    const requestGeneration = generation;
+    const submittedFilters = JSON.stringify(filters());
+    lastAttempt = performance.now(); const began = lastAttempt;
+    const timeout = setTimeout(() => controller.abort(),12000);
+    try {
+      const response = await fetch('/api/client/combinadas?' + query, {method:'GET',credentials:'same-origin',cache:'no-store',
+        headers:{'Accept':'application/json','X-Combi-Selections':header},signal:controller.signal});
+      const payload = await boundedJSON(response);
+      if (stopped || generation !== requestGeneration) return;
+      apply(payload,began,ids,submittedFilters);
+      failures = 0; next = performance.now() + 300000;
+    } catch (_) {
+      if (stopped || generation !== requestGeneration) return;
+      unavailable('No se pudo actualizar el catálogo. Conservamos tus selecciones; revisa sus condiciones antes de continuar.');
+      failures += 1; next = performance.now() + Math.min(900000,300000 * Math.pow(2,Math.min(failures - 1,2)));
+    } finally { clearTimeout(timeout); if (pending === controller) pending = null; }
+  }
+  function tick() {
+    clearTimeout(timer); if (stopped) return;
+    expire();
+    if (!document.hidden && navigator.onLine) {
+      const currentDay = madridDay(serverNow());
+      const relative = field('date_mode') && field('date_mode').value === 'today' && !(field('day') && field('day').value);
+      if (performance.now() >= next || (relative && currentDay && currentDay !== day)) refresh();
+    }
+    timer = setTimeout(tick,document.hidden ? 60000 : 1000);
+  }
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { expire(); next = 0; tick(); } });
+  window.addEventListener('online', () => { next = 0; tick(); });
+  window.addEventListener('offline', () => unavailable('Sin conexión. Conservamos tus selecciones originales para revisarlas.'));
+  window.addEventListener('pagehide', () => { generation += 1; stopped = true; clearTimeout(timer); if (pending) pending.abort(); });
+  window.addEventListener('pageshow', (event) => { if (event.persisted) { stopped = false; next = 0; tick(); } });
+  form.addEventListener('change', (event) => {
+    const input = event.target;
+    if (input.matches('input[name="pick_ids"]') && !input.checked && input.dataset.combiExpired) input.disabled = true;
+  });
+  tick();
 })();
 
 // Local selection feedback only. No prices are trusted or calculated in the browser.
