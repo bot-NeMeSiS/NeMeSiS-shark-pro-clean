@@ -12,7 +12,7 @@ def cold(a, monkeypatch):
     monkeypatch.setattr(a, 'APP_INITIALIZED', False)
 
 
-def invoke(a, path='/qa/startup-dependent', method='GET'):
+def invoke(a, path='/admin-login', method='POST'):
     with a.app.test_request_context(path, method=method):
         return a.ensure_runtime_ready_for_request()
 
@@ -78,3 +78,13 @@ def test_existing_light_exemptions_stay_independent_of_pending_initialization(ap
     cold(a, monkeypatch)
     monkeypatch.setattr(a, 'initialize_once', lambda: pytest.fail('Light request must not initialize'))
     assert invoke(a, path, method) is None
+
+
+@pytest.mark.parametrize('path,method', [('/owned-missing-route','GET'),('/api/sports-search','POST')])
+def test_unmatched_request_never_initializes_before_router_error(app_module, monkeypatch, path, method):
+    a = app_module
+    cold(a, monkeypatch)
+    monkeypatch.setattr(a, 'initialize_once', lambda: pytest.fail('A router error has no dependent handler to initialize'))
+    with a.app.test_request_context(path, method=method):
+        assert a.request.routing_exception is not None
+        assert a.ensure_runtime_ready_for_request() is None

@@ -119,6 +119,25 @@ jobs:
         run: python tools/check_local_candidate.py tests/test_final_replay.py
       - name: SHARK selected advice authorization on real HTTP
         run: python tools/check_local_candidate.py tests/test_shark_selected_pick_boundary.py
+      - name: Startup HTTP and search regressions (offline)
+        env:
+          SECRET_KEY: test-secret-key-for-ci
+          ADMIN_EMAIL: admin@example.com
+          ADMIN_PASSWORD: admin-password
+          BACKGROUND_JOBS_ENABLED: 'false'
+          AUTO_GENERATE_PICKS: 'false'
+          AUTO_SEND_TELEGRAM_PICKS: 'false'
+          DB_PATH: /tmp/nemesis_ci.db
+        run: |
+          python -m pytest -q -p no:cacheprovider --junitxml=data/local_dev/ci-startup-http.xml tests/test_startup_request_admission.py tests/test_calendar_export.py tests/test_sports_search.py tests/test_sports_search_browser.py
+          python - <<'PY'
+          import xml.etree.ElementTree as ET
+          cases = list(ET.parse('data/local_dev/ci-startup-http.xml').getroot().iter('testcase'))
+          assert len(cases) == 64, 'Expected all64 original startup/router/search/browser controls'
+          assert all(case.find(kind) is None for case in cases for kind in ('failure', 'error', 'skipped')), 'Skipped controls do not establish the affected HTTP path'
+          print('STARTUP_HTTP_SEARCH_CASES=64;SKIPPED=0')
+          PY
+
       - name: Run standard full suite
         env:
           SECRET_KEY: test-secret-key-for-ci
@@ -147,6 +166,10 @@ jobs:
             --ignore=tests/test_picks_navigation_truth.py
             --ignore=tests/test_v1000_match_header_browser.py
             --ignore=tests/test_startup_request_admission_native.py
+            --ignore=tests/test_startup_request_admission.py
+            --ignore=tests/test_calendar_export.py
+            --ignore=tests/test_sports_search.py
+            --ignore=tests/test_sports_search_browser.py
             --ignore=tests/test_v1000_auth_layout_browser.py
             --ignore=tests/test_entity_detail_minimal_context.py
             --ignore=tests/test_directo_render_context.py

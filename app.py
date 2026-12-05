@@ -5084,6 +5084,9 @@ def _runtime_not_ready_response():
 
 @app.before_request
 def ensure_runtime_ready_for_request():
+    if request.routing_exception is not None:
+        # Preserve Flask404/405/redirect decisions without initializing a missing handler.
+        return None
     if request.endpoint == "admin_login_page" and request.method in {"GET", "HEAD"}:
         # The private sign-in shell does not depend on catalogue initialization.
         # POST still follows the existing initialization and security guards.
