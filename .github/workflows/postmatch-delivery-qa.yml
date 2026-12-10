@@ -37,7 +37,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   delivery:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 12
     env:
       DB_PATH: /tmp/postmatch-delivery-${{ github.run_id }}/app.sqlite
