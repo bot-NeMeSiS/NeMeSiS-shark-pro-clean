@@ -32,6 +32,7 @@ from engines.odds_provider_errors import KNOWN_ODDS_ERROR_CODES
 from engines.provider_access_evidence import provider_stage_evidence
 from engines.api_football_allocation_receipt import sanitize_allocation_receipt
 from engines.api_football_odds_capture_receipt import sanitize_capture_outcomes
+from engines.prediction_receipt_projection import sanitize_forecast_receipt_binding
 
 RUNNER_NAME = "nemesis_master_tick"
 SPORTS_ENDPOINT = production_endpoint('sports')
@@ -177,6 +178,13 @@ def backup_error_code(value: object, secret: str) -> str:
     return "BACKUP_FAILED"
 
 
+def _safe_forecast_receipt_binding(value, secret):
+    binding = sanitize_forecast_receipt_binding(value)
+    if binding is not None and secret and any(secret in field for field in binding.values()):
+        return None
+    return binding
+
+
 def sanitized_sports_pipeline(payload: dict, secret: str) -> dict:
     raw = payload.get("sports_pipeline")
     if not isinstance(raw, dict):
@@ -243,6 +251,11 @@ def sanitized_sports_pipeline(payload: dict, secret: str) -> dict:
             "persisted_scope": safe_label(raw_value.get("persisted_scope"), secret),
             "observed_at": safe_label(raw_value.get("observed_at"), secret, ""),
             "reason": safe_label(raw_value.get("reason"), secret, ""),
+            **({"receipt_binding": _safe_forecast_receipt_binding(raw_value.get("receipt_binding"), secret)
+                if raw_coverage.get("source") == "CURRENT_DEEP_RUN"
+                and raw_value.get("requested") is True
+                and raw_value.get("received_scope") == "CURRENT_DEEP_RUN_RESPONSE" else None}
+               if name == "predictions" else {}),
         }
     return {
         "status": safe_label(raw.get("status"), secret),

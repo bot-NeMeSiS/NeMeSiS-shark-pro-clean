@@ -2249,6 +2249,7 @@ def _sports_statistics_diagnostic(stage):
 
 def _build_sports_pipeline_diagnostics(sports_result, deep_history=None, entity_freshness=None):
     """Describe execution, access, quota and coverage without conflating them."""
+    from engines.prediction_receipt_projection import current_forecast_receipt_binding
     sports_result = dict(sports_result or {})
     deep = sports_result.get("deep_enrichment")
     deep = dict(deep) if isinstance(deep, dict) else {}
@@ -2437,6 +2438,8 @@ def _build_sports_pipeline_diagnostics(sports_result, deep_history=None, entity_
             "persisted_scope": persisted_scope,
             "observed_at": _sports_diagnostic_text(coverage_observed_at, 80),
             "reason": reason,
+            **({"receipt_binding": current_forecast_receipt_binding(value, current_scope=(
+                coverage_source == "CURRENT_DEEP_RUN"))} if name == "predictions" else {}),
         }
 
     legacy_account = current_account or historical_account
@@ -2966,6 +2969,7 @@ def bounded_odds_sync(force=False):
 
 
 def _cron_compact_payload(endpoint, result, called_at, finished_at, force=False):
+    from engines.prediction_receipt_projection import sanitize_forecast_receipt_binding
     result = result or {}
     madrid_now_label = format_telegram_match_time_madrid({"kickoff_iso": finished_at})
     next_minutes = (
@@ -3148,6 +3152,11 @@ def _cron_compact_payload(endpoint, result, called_at, finished_at, force=False)
                         "persisted_scope": _sports_diagnostic_text(value.get("persisted_scope"), 80) or "UNKNOWN",
                         "observed_at": _sports_diagnostic_text(value.get("observed_at"), 80),
                         "reason": _sports_diagnostic_text(value.get("reason"), 100),
+                        **({"receipt_binding": sanitize_forecast_receipt_binding(value.get("receipt_binding"))
+                            if raw_coverage.get("source") == "CURRENT_DEEP_RUN"
+                            and value.get("requested") is True
+                            and value.get("received_scope") == "CURRENT_DEEP_RUN_RESPONSE" else None}
+                           if name == "predictions" else {}),
                     }
                     for name, value in list(raw_coverage_capabilities.items())[:20]
                     if isinstance(value, dict) and _sports_diagnostic_text(name, 80)
