@@ -299,3 +299,23 @@ def test_persisted_closure_reaches_refresh_without_reopening_either_market(autom
     assert all(state['eligible'] is False for state in response.json['selections'].values())
     assert response.json['selections'] and 'Cuotas no utilizables ahora' in response.json['html']
     assert len(p['calls'])==2
+def test_actual_app_delivers_new_combi_script_instead_of_immutable_old_url(app_module):
+    from html.parser import HTMLParser
+    from urllib.parse import urlsplit, parse_qs
+    import hashlib
+    class Scripts(HTMLParser):
+        def __init__(self):super().__init__();self.urls=[]
+        def handle_starttag(self,tag,attrs):
+            if tag=='script':
+                src=dict(attrs).get('src','')
+                if urlsplit(src).path=='/static/combinadas.js':self.urls.append(src)
+    client=app_module.app.test_client()
+    page=client.get('/combinadas');assert page.status_code==200
+    parser=Scripts();parser.feed(page.get_data(as_text=True))
+    assert len(parser.urls)==1
+    url=parser.urls[0]
+    assert parse_qs(urlsplit(url).query).get('v') not in (None,['automatic-catalogue-1']), 'old script URL is immutable for one year'
+    script=client.get(url);assert script.status_code==200
+    assert 'immutable' in script.headers.get('Cache-Control','')
+    expected=Path(app_module.app.static_folder)/'combinadas.js'
+    assert hashlib.sha256(script.data).digest()==hashlib.sha256(expected.read_bytes()).digest()

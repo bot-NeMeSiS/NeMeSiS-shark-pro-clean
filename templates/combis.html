@@ -5,7 +5,7 @@
 {% from 'components/combi_quote_clock.html' import quote_clock_label %}
 {% block content %}
 <link rel="stylesheet" href="{{ url_for('static', filename='combinadas.css') }}?v=market-reading-1-compact-4">
-<script src="{{ url_for('static', filename='combinadas.js') }}?v=automatic-catalogue-1" defer></script>
+<script src="{{ url_for('static', filename='combinadas.js') }}?v=automatic-catalogue-2" defer></script>
 {% set cap = center.capabilities %}
 <div class="v933-page ns-combis" data-v933-template="combis" data-combi-contract="NEMESIS-COMBI-ADVICE-V1" data-combi-as-of="{{ center.as_of|default('') }}" data-combi-page="{{ center.get('catalogue',{}).get('page',1) }}" data-combi-target="{{ request.args.get('match_id','')[:180] }}">
 {{ page_header('Combinadas', 'Borradores privados. No son apuestas ni pronósticos de SHARK.', 'target') }}

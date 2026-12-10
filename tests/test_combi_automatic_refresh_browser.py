@@ -228,3 +228,81 @@ def test_removed_unchecked_quote_id_moves_keyboard_focus_to_status_without_chang
         assert page.locator('[data-combi-refresh-status]').evaluate('(node)=>node===document.activeElement')
         assert len(p['calls'])==3
     finally:context.close()
+
+@pytest.mark.parametrize('failure_kind',['503','offline'])
+def test_withdrawn_unconfirmed_choice_stays_disabled_until_valid_catalogue(
+        browser,automatic_cohort,failure_kind):
+    p=automatic_cohort;context,page,requests=open_page(browser,p)
+    failed=[]
+    try:
+        ids=[]
+        for mid in ('af-501','af-502'):
+            card=page.locator('[data-market-match="'+mid+'"]')
+            card.locator('details.ns-market-quotes>summary').click()
+            box=card.locator('input[data-market-choice]:enabled').first
+            ids.append(box.input_value());box.check()
+        page.locator('#combi-manual-builder input[name=stake]').fill('3.21')
+        page.locator('#combi-manual-builder').get_by_role('button',name='Revisar combinada',exact=True).click()
+        page.wait_for_selector('#combi-preview')
+        original_preview=page.locator('#combi-preview ol').inner_text()
+        original_revision=page.locator('#combi-preview input[name=revision]').input_value()
+        def choice(ident):
+            return page.locator('#combi-manual-builder input[name=pick_ids][value='+json.dumps(ident)+']')
+        for mid in ('af-501','af-502'):
+            details=page.locator('[data-market-match="'+mid+'"] details.ns-market-quotes')
+            if details.get_attribute('open') is None:details.locator('summary').click()
+        peer=choice(ids[0]);withdrawn=choice(ids[1])
+        original_deadline=peer.get_attribute('data-combi-valid-until')
+        withdrawn.focus()
+        def fail(route):
+            failed.append(route.request.method)
+            route.fulfill(status=503,content_type='application/json',body='{"ok":false}')
+        if failure_kind=='503':
+            page.route('**/api/client/combinadas?*',fail)
+            page.evaluate("window.dispatchEvent(new Event('online'))")
+            expect(page.locator('[data-combi-refresh-status]')).to_contain_text('No se pudo actualizar')
+            assert failed==['GET']
+        else:
+            context.set_offline(True)
+            expect(page.locator('[data-combi-refresh-status]')).to_contain_text('Sin conexión')
+        assert withdrawn.get_attribute('data-combi-expired') is None, 'fixture must still be before kickoff'
+        assert withdrawn.is_checked() and withdrawn.is_enabled() and peer.is_checked()
+        assert page.locator('#combi-preview button[type=submit]').is_disabled()
+        page.clock.run_for(1000)
+        assert page.locator('[data-combi-usable-count]').count()==2
+        assert all('Cuotas no utilizables ahora' in text for text in page.locator('[data-combi-usable-count]').all_text_contents())
+        withdrawn.focus();page.keyboard.press('Space')
+        assert not withdrawn.is_checked() and withdrawn.is_disabled()
+        page.keyboard.press('Space')
+        assert not withdrawn.is_checked() and peer.is_checked()
+        assert page.locator('#combi-manual-builder input[name=stake]').input_value()=='3.21'
+        if failure_kind=='503':
+            p['clock']['now']=T0+timedelta(minutes=5)
+            page.clock.fast_forward(300000)
+            page.wait_for_timeout(20)
+            assert failed==['GET','GET']
+            assert withdrawn.is_disabled() and peer.is_checked()
+            page.unroute('**/api/client/combinadas?*',fail)
+            # Respect the second failure's existing ten-minute backoff.
+            p['clock']['now']=T0+timedelta(minutes=15)
+            page.clock.fast_forward(600000)
+        else:
+            context.set_offline(False)
+        expect(page.locator('[data-combi-refresh-status]')).to_contain_text('Catálogo actualizado')
+        fresh=choice(ids[1])
+        assert fresh.is_enabled() and not fresh.is_checked()
+        fresh.check()
+        assert peer.is_checked()
+        assert peer.get_attribute('data-combi-valid-until')==original_deadline
+        assert page.locator('#combi-preview ol').inner_text()==original_preview
+        assert page.locator('#combi-preview input[name=revision]').input_value()==original_revision
+        assert page.locator('#combi-preview button[type=submit]').is_disabled()
+        assert page.locator('#combi-manual-builder input[name=stake]').input_value()=='3.21'
+        if failure_kind=='503':
+            assert peer.get_attribute('data-combi-expired')=='true'
+        else:
+            assert peer.get_attribute('data-combi-unconfirmed') is None
+            assert peer.locator('xpath=..').locator('[data-combi-condition-notice]').count()==0
+        assert len([r for r in requests if r[0]=='POST'])==1 # Explicit review only.
+        assert len(p['calls'])==2 # GETs/browser never acquired provider data.
+    finally:context.close()
