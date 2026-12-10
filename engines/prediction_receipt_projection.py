@@ -47,6 +47,24 @@ def _fixtures(value):
     return list(dict.fromkeys(item for item in value if _fixture(item) is not None))
 
 
+def sanitize_forecast_receipt_binding(value):
+    """Keep a public native subject and its literal receipt clock, never a price."""
+    value = _mapping(value)
+    fixture, received = _fixture(value.get("fixture_id")), _stamp(value.get("received_at"))
+    if fixture is None or received is None or value.get("clock_scope") != "RECEIPT_ONLY":
+        return None
+    return {"fixture_id": fixture, "received_at": received, "clock_scope": "RECEIPT_ONLY"}
+
+
+def current_forecast_receipt_binding(trace, *, current_scope=False):
+    """Bind only an actual current-run transport, including an unpersisted result."""
+    trace = _mapping(trace)
+    if (current_scope is not True or trace.get("requested") is not True
+            or type(trace.get("external_calls")) is not int or trace["external_calls"] != 1):
+        return None
+    return sanitize_forecast_receipt_binding(trace)
+
+
 def project_detail_pair_ack(payload):
     """Closed commit acknowledgement for the final Cron receipt, not acquisition."""
     raw = _mapping(payload)

@@ -612,3 +612,123 @@ def test_statistics_observation_counts_survive_app_compact_and_master_sanitizer(
     assert receipt["external_calls"] == 0
     assert receipt["provider_observation_current"] is False
     assert "sanitizer-canary" not in str(receipt)
+
+# The producer already emits a native subject and receipt clock. Keep that
+# binding through the existing App -> compact -> Cron chain, without a new read.
+from test_statistics_refresh_integration import statistics_db, offline
+from test_prediction_admission_roles import seed as seed_prediction, transport as prediction_transport
+
+
+def test_actual_prediction_subject_survives_app_compact_and_cron(
+        statistics_db, app_module, monkeypatch):
+    from contextlib import closing
+    import sqlite3
+    from engines import api_football_prediction_engine as prediction
+    from engines.api_usage_guard_engine import ensure_api_usage_guard_schema
+    from engines import api_exploitation_engine as deep
+    from tools.render_cron_master_tick import sanitized_sports_pipeline
+
+    at = seed_prediction(statistics_db, include_live=False)
+    monkeypatch.setenv("API_FOOTBALL_DAILY_CALL_BUDGET", "120")
+    monkeypatch.setattr(prediction, "utc_now", lambda: at)
+    attempts = prediction_transport(monkeypatch)
+    with closing(sqlite3.connect(statistics_db)) as conn:
+        conn.row_factory = sqlite3.Row
+        prediction.ensure_schema(conn)
+        ensure_api_usage_guard_schema(conn)
+        conn.commit()
+        match = dict(conn.execute("SELECT * FROM matches WHERE id='af-99002'").fetchone())
+        persisted, error, trace = prediction.sync_prediction(conn, match, deep._api_get, at)
+        conn.commit()
+        assert persisted == 1 and error is None
+        stored = dict(conn.execute("SELECT * FROM "+prediction.TABLE+" WHERE fixture_id='99002'").fetchone())
+    assert attempts == [("predictions", {"fixture": "99002"})]
+    assert trace["fixture_id"] == stored["fixture_id"] == "99002"
+    assert trace["received_at"] == stored["received_at"] == at.isoformat()
+    visible = prediction.read_predictions(statistics_db, now=at)
+    assert len(visible) == 1 and visible[0]["fixture_id"] == "99002"
+    assert visible[0]["market"] == "1X2" and visible[0]["selection"] == "2"
+    raw = {"ok": True, "status": "PARTIAL", "started_at": at.isoformat(),
+           "finished_at": at.isoformat(), "deep_enrichment": {
+               "status": "OK", "finished_at": at.isoformat(), "external_calls": 1,
+               "account": {"checked": True, "ok": True},
+               "capabilities": {"predictions": {**trace, "private_raw": "OWNED_PRIVATE_CANARY"}}}}
+    expected = {"fixture_id": "99002", "received_at": at.isoformat(),
+                "clock_scope": "RECEIPT_ONLY"}
+    diagnostics = app_module._build_sports_pipeline_diagnostics(raw, {})
+    projected = diagnostics["coverage"]["capabilities"]["predictions"]
+    assert projected["receipt_binding"] == expected
+    compact = app_module._cron_compact_payload(
+        "sports_sync", {**raw, "sports_pipeline": diagnostics}, at.isoformat(), at.isoformat())
+    assert compact["sports_pipeline"]["coverage"]["capabilities"]["predictions"]["receipt_binding"] == expected
+    final = sanitized_sports_pipeline(compact, "OWNED_PRIVATE_CANARY")
+    assert final["coverage"]["capabilities"]["predictions"]["receipt_binding"] == expected
+    assert "OWNED_PRIVATE_CANARY" not in str(final)
+    assert final["coverage"]["capabilities"]["predictions"]["persisted"] == 1
+
+
+def _binding_roundtrip(a, trace):
+    from tools.render_cron_master_tick import sanitized_sports_pipeline
+    at = "2026-12-10T19:30:38.123456+00:00"
+    raw = {"ok": True, "status": "PARTIAL", "finished_at": at,
+           "deep_enrichment": {"status": "OK", "finished_at": at,
+               "account": {"checked": True, "ok": True},
+               "capabilities": {"predictions": trace}}}
+    diagnostics = a._build_sports_pipeline_diagnostics(raw, {})
+    compact = a._cron_compact_payload(
+        "sports_sync", {**raw, "sports_pipeline": diagnostics}, at, at)
+    return diagnostics, compact, sanitized_sports_pipeline(compact, "OWNED_SECRET_CANARY")
+
+
+@pytest.mark.parametrize("field,value", [
+    ("fixture_id", "0"), ("fixture_id", "099002"), ("fixture_id", 99002),
+    ("fixture_id", True), ("fixture_id", "９９００２"),
+    ("fixture_id", "9"*25), ("received_at", "2026-12-10T19:30:38"),
+    ("received_at", None), ("received_at", "x"*41),
+    ("requested", False), ("requested", 1),
+    ("external_calls", 0), ("external_calls", None), ("external_calls", True),
+    ("clock_scope", "PROVIDER_GENERATION"),
+])
+def test_forecast_binding_never_promotes_invalid_or_uncalled_subject(app_module, field, value):
+    trace = {"fixture_id": "99002", "received_at": "2026-12-10T19:30:38.123456+00:00",
+             "clock_scope": "RECEIPT_ONLY", "requested": True, "external_calls": 1,
+             "received": 1, "persisted": 1, "state": "AVAILABLE", field: value}
+    diagnostics, compact, final = _binding_roundtrip(app_module, trace)
+    for pipeline in (diagnostics, compact["sports_pipeline"], final):
+        assert pipeline["coverage"]["capabilities"]["predictions"]["receipt_binding"] is None
+
+
+def test_received_binding_is_not_a_persistence_or_generation_claim(app_module):
+    trace = {"fixture_id": "99002", "received_at": "2026-12-10T19:30:38.123456+00:00",
+             "clock_scope": "RECEIPT_ONLY", "requested": True, "external_calls": 1,
+             "received": 1, "persisted": 0, "state": "AVAILABLE",
+             "private_raw": "OWNED_SECRET_CANARY", "generated_at": "invented"}
+    _, _, final = _binding_roundtrip(app_module, trace)
+    coverage = final["coverage"]["capabilities"]["predictions"]
+    assert coverage["receipt_binding"] == {key:trace[key] for key in (
+        "fixture_id", "received_at", "clock_scope")}
+    assert coverage["persisted"] == 0 and coverage["state"] == "UNKNOWN"
+    assert "OWNED_SECRET_CANARY" not in str(final) and "invented" not in str(final)
+
+
+@pytest.mark.parametrize("change", ["history", "scope", "other_capability", "secret"])
+def test_later_compactors_reject_stale_mislabeled_or_secret_binding(app_module, change):
+    from copy import deepcopy
+    from tools.render_cron_master_tick import sanitized_sports_pipeline
+    at = "2026-12-10T19:30:38.123456+00:00"
+    trace = {"fixture_id": "99002", "received_at": at, "clock_scope": "RECEIPT_ONLY",
+             "requested": True, "external_calls": 1, "received": 1,
+             "persisted": 1, "state": "AVAILABLE"}
+    original, _, _ = _binding_roundtrip(app_module, trace)
+    pipeline = deepcopy(original)
+    if change == "history": pipeline["coverage"]["source"] = "LAST_PERSISTED_DEEP_SAMPLE"
+    elif change == "scope": pipeline["coverage"]["capabilities"]["predictions"]["received_scope"] = "STORE_TOTAL"
+    elif change == "other_capability":
+        pipeline["coverage"]["capabilities"]["lineups"] = pipeline["coverage"]["capabilities"].pop("predictions")
+    compact = app_module._cron_compact_payload("sports_sync", {"sports_pipeline": pipeline}, at, at)
+    # Also test the final runner independently, rather than relying on App to strip it.
+    for candidate in (pipeline, compact["sports_pipeline"]):
+        final = sanitized_sports_pipeline({"sports_pipeline": candidate}, "99002" if change == "secret" else "OWNED_SECRET_CANARY")
+        capabilities = final["coverage"]["capabilities"]
+        if change == "other_capability": assert "receipt_binding" not in capabilities["lineups"]
+        else: assert capabilities["predictions"]["receipt_binding"] is None
