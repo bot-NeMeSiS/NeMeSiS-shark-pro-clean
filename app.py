@@ -15017,9 +15017,10 @@ def _v998_shark_collections(summary, user):
         return result
     try:
         with _context_subphase("shark", "collection_projection"):
-            projection = _v991_realtime_projection(summary, lane="live", query="")
+            projection = _v991_realtime_projection(summary, lane="live", query="", _include_recovery_poll=False)
         with _context_subphase("shark", "collection_live_context"):
-            live = v931_live_context(summary, lane="live", query="", fixture_projection=projection)
+            live = v931_live_context(summary, lane="live", query="", fixture_projection=projection,
+                                     _include_retained_observations=False)
         # This exact call has just checked ownership and produced current metrics.
         # Reuse only within this operation; copied summaries still fail its proof.
         metrics = live.get("sports_metrics") or {}
@@ -22098,7 +22099,7 @@ def _v991_view_members(summary, rows, frames, scope):
         selected.append(row)
     return selected
 
-def _v991_realtime_projection(summary, *, lane=None, query=None):
+def _v991_realtime_projection(summary, *, lane=None, query=None, _include_recovery_poll=True):
     scope=_v991_directo_scope(lane,query)
     operation=_v991_operation_for(summary)
     source=_v991_current_rows(summary,operation)
@@ -22122,9 +22123,11 @@ def _v991_realtime_projection(summary, *, lane=None, query=None):
             # Keep ownership only. Polling does not emit these observations;
             # the retained-view consumer computes its own state after callbacks.
             observation_pairs.append((row,None))
-    from engines.live_recovery_poll import local_recovery_poll_rows
-    recovery_pending=bool(operation and local_recovery_poll_rows(
-        [row for row,frame in observation_pairs],now=evaluated,fixture_snapshot=operation.snapshot))
+    recovery_pending=None
+    if _include_recovery_poll:
+        from engines.live_recovery_poll import local_recovery_poll_rows
+        recovery_pending=bool(operation and local_recovery_poll_rows(
+            [row for row,frame in observation_pairs],now=evaluated,fixture_snapshot=operation.snapshot))
     rows=[row for row,frame in pairs];frames=[frame for row,frame in pairs]
     measures=_v991_measure_members(summary,rows,frames)
     view=_v991_view_members(summary,rows,frames,scope)
@@ -22149,8 +22152,8 @@ def _v991_realtime_projection(summary, *, lane=None, query=None):
         'provider_status':summary.get('provider_status') or 'waiting_for_sync','cache_status':'operation_projection',
         'cache_state':'request_projection','last_safe_sync':str(summary.get('last_sync') or ''),
         'last_safe_sync_label':format_madrid_sync_label(summary.get('last_sync') or ''),
-        'poll_after_seconds':V934_LIVE_POLL_SECONDS if measures['live'] or recovery_pending else V934_IDLE_POLL_SECONDS,
-        'local_recovery_pending':recovery_pending,
+        **({'poll_after_seconds':V934_LIVE_POLL_SECONDS if measures['live'] or recovery_pending else V934_IDLE_POLL_SECONDS,
+            'local_recovery_pending':recovery_pending} if _include_recovery_poll else {}),
         'realtime_match_status':'live_cached' if measures['live'] else 'schedule_cached' if frames else 'waiting_for_real_data',
         'realtime_live_status':'live' if measures['live'] else 'stale' if stale or int(summary.get('stale_live_excluded') or 0) > 0 else 'no_live_events',
         'odds_freshness_status':odds_status,
@@ -22256,7 +22259,7 @@ def _v1002_retained_directo_observations(summary, owned, scope):
     return result
 
 
-def v931_live_context(summary, lane='live', query='', fixture_projection=None):
+def v931_live_context(summary, lane='live', query='', fixture_projection=None, *, _include_retained_observations=True):
     projection=fixture_projection or _v991_realtime_projection(summary,lane=lane,query=query)
     sources=getattr(g,'v991_realtime_projection_sources',{}) if has_request_context() else {}
     owned=sources.get(id(projection))
@@ -22289,7 +22292,8 @@ def v931_live_context(summary, lane='live', query='', fixture_projection=None):
         'sports_metrics':get_sports_metrics_contract(summary),'no_render_api_call':True,
         'fixture_identity':projection['fixture_identity'],'fixture_bootstrap':bootstrap,
         'query':scope['query'],'scope_id':projection['fixture_identity']['view']['scope_id'],
-        'retained_observations':_v1002_retained_directo_observations(summary,owned,scope)}
+        **({'retained_observations':_v1002_retained_directo_observations(summary,owned,scope)}
+           if _include_retained_observations else {})}
 
 
 # ===================== V758 ADAPTIVE DESKTOP/MOBILE TOP APP EXPERIENCE =====================
