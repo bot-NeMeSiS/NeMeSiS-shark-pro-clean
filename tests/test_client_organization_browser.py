@@ -104,6 +104,9 @@ def test_native_back_preserves_query_and_deliberate_group_state(browser,app_modu
     try:
         url='https://continuity.invalid/calendario?lane=week&date=2026-10-26&sort=time'
         page.goto(url,wait_until='networkidle')
+        assert page.locator('#league-0').get_attribute('open') is not None
+        page.locator('#league-0 > summary').click()
+        assert page.locator('#league-0').get_attribute('open') is None
         page.locator('#league-1 > summary').click()
         page.locator('#league-1 a[href="/match/fixture-1"]').click()
         page.wait_for_url('**/match/fixture-1')
