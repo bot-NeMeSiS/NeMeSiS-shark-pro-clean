@@ -175,8 +175,16 @@ def test_more_today_grouped_with_logos_and_native_league_navigation(browser, app
         assert set(all_ids)=={'preview-'+str(i) for i in range(30)}
         leagues=page.locator('details.v940-calendar-league')
         assert leagues.count()==6
-        for league in leagues.all():
-            league.locator('summary').click()
+        assert leagues.first.get_attribute('open') is not None
+        assert page.locator('details.v940-calendar-league[open]').count()==1
+        for index,league in enumerate(leagues.all()):
+            if index:
+                league.locator('summary').click()
+            else:
+                league.locator('summary').click()
+                assert league.get_attribute('open') is None
+                league.locator('summary').click()
+            assert league.get_attribute('open') is not None
             assert league.locator('summary').evaluate('''el => {
                 const r=el.getBoundingClientRect();
                 const hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
