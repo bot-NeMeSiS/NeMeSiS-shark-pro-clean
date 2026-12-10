@@ -166,6 +166,11 @@ def prediction_defer_reason(conn, row, now):
     return None
 
 
+def receipt_store_full(conn):
+    """Bounded scheduling hint only; the writer still checks atomically."""
+    return conn.execute(f"SELECT 1 FROM {TABLE} LIMIT 1 OFFSET ?", (MAX_ROWS-1,)).fetchone() is not None
+
+
 def due_prediction_rows(path, candidates, *, now=None):
     """Bounded RO scheduling hint for the existing natural runner; no acquisition."""
     if type(candidates) not in (list, tuple) or len(candidates) > 160:
@@ -189,12 +194,16 @@ def due_prediction_rows(path, candidates, *, now=None):
                                      timeout=sqlite_busy_timeout(500) / 1000)) as conn:
             conn.row_factory = sqlite3.Row
             exists = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (TABLE,)).fetchone()
+            full = bool(exists and receipt_store_full(conn))
             ids = tuple(dict.fromkeys(subject["fixture_id"] for _, subject in selected))
             previous = ({row["fixture_id"]: row for row in conn.execute(
                 f"SELECT fixture_id,next_due_at,lease_until FROM {TABLE} WHERE fixture_id IN ("+
                 ",".join("?" for _ in ids)+")", ids)} if exists else {})
-        return [row for row, subject in selected if subject["fixture_id"] not in previous or not any(
-            (clock(previous[subject["fixture_id"]][field]) or at) > at for field in ("next_due_at", "lease_until"))]
+        return [row for row, subject in selected if
+            (subject["fixture_id"] in previous or not full) and
+            (subject["fixture_id"] not in previous or not any(
+                (clock(previous[subject["fixture_id"]][field]) or at) > at
+                for field in ("next_due_at", "lease_until")))]
     except (sqlite3.Error, OSError, ValueError, TypeError, CronTimeBudget):
         return []
 

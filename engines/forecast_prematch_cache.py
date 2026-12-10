@@ -7,7 +7,7 @@ from contextlib import closing
 from pathlib import Path
 import sqlite3
 
-from engines.api_football_prediction_engine import TABLE, clock, ident
+from engines.api_football_prediction_engine import TABLE, clock, ident, receipt_store_full
 from engines.cron_request_budget import CronRequestBudget, CronTimeBudget, exhausted, sqlite_busy_timeout
 
 
@@ -64,6 +64,11 @@ def prematch_candidates(path, now, start_date, end_date):
                     due_filter = ('AND NOT EXISTS (SELECT 1 FROM '+TABLE+' AS state '
                         'WHERE state.fixture_id=nemesis_forecast_fixture_key(matches.external_id) '
                         'AND ('+oversized+' OR nemesis_forecast_deferred('+clock_args+')=1)) ')
+                    if receipt_store_full(conn):
+                        # Existing subjects can renew without a new row. Do not
+                        # fill the pool with subjects the writer cannot store.
+                        due_filter += ('AND EXISTS (SELECT 1 FROM '+TABLE+' AS state '
+                            'WHERE state.fixture_id=nemesis_forecast_fixture_key(matches.external_id)) ')
                 projection=[];expressions={}
                 # Preserve native nested types, boolean coverage and integer IDs.
                 native="json_object('fixture',json_extract(raw_json,'$.fixture'),'teams',json_extract(raw_json,'$.teams'),'league',json_extract(raw_json,'$.league'))"

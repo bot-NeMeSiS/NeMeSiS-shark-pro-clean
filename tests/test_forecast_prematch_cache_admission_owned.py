@@ -356,3 +356,110 @@ def test_oversized_state_is_unknown_not_copied_into_clock_callback(prematch,monk
     monkeypatch.setattr(cache,'sqlite3',SimpleNamespace(connect=connect,Row=sqlite3.Row,Error=sqlite3.Error))
     assert read_pool(prematch)==[]
     assert all(value is None or len(value.encode())<=128 for value in received)
+
+
+@pytest.mark.parametrize('recent_count', [159, 160])
+@pytest.mark.parametrize('stored_count', [prediction.MAX_ROWS-1, prediction.MAX_ROWS])
+def test_full_receipt_store_does_not_hide_an_existing_due_subject(
+        prematch, app_module, recent_count, stored_count):
+    path, now = prematch
+    primary = '550000'
+    with sqlite3.connect(path) as conn:
+        conn.row_factory = sqlite3.Row
+        prediction.ensure_schema(conn)
+        for i in range(recent_count):
+            raw = fixture_payload(550000+i, status='NS')
+            raw['fixture'].update(date=(now+timedelta(hours=2)).isoformat(),
+                                  status={'short':'NS','elapsed':None})
+            raw['goals'] = {'home':None,'away':None}
+            assert live._upsert_fixture(conn,raw)==1
+        conn.executemany('INSERT INTO '+prediction.TABLE+
+            '(fixture_id,match_id,identity_json) VALUES(?,?,?)',
+            [(str(900000+i),'af-'+str(900000+i),'{}') for i in range(stored_count-1)]
+            + [('559999','af-559999','{}')])
+        conn.execute('UPDATE matches SET updated_at=?',((now-timedelta(minutes=1)).isoformat(),))
+        conn.execute('UPDATE matches SET updated_at=? WHERE external_id=?',(now.isoformat(),primary))
+        conn.execute('UPDATE matches SET updated_at=? WHERE external_id=?',
+                     ((now-timedelta(hours=1)).isoformat(),'559999'))
+    roles = app_module._api_football_deep_enrichment_candidates(limit=1,with_prediction_roles=True)
+    assert roles['primary'] == {'match_id':'af-'+primary,'fixture_id':primary}
+    if stored_count == prediction.MAX_ROWS:
+        physical = []
+        def fake(endpoint,params,timeout):
+            physical.append((endpoint,params))
+            assert endpoint == 'predictions' and params == {'fixture':'559999'}
+            item = {'league':{'id':140,'season':now.year},
+                'teams':{'home':{'id':10},'away':{'id':20}},
+                'predictions':{'winner':{'id':20},'win_or_draw':False,
+                    'percent':{'home':'10%','draw':'20%','away':'70%'}}}
+            return {'ok':True,'response':[item],
+                'raw':{'get':'predictions','parameters':params,'errors':[],'response':[item]}}
+        with sqlite3.connect(path) as conn:
+            conn.row_factory=sqlite3.Row
+            row=dict(conn.execute('SELECT * FROM matches WHERE external_id=?',(primary,)).fetchone())
+            count,forecast,trace=prediction.sync_prediction(conn,row,fake,now)
+            assert count==0 and forecast is None and trace=={
+                'requested':False,'reason':'store_capacity','external_calls':0}
+            assert physical==[]
+            row=dict(conn.execute("SELECT * FROM matches WHERE external_id='559999'").fetchone())
+            count,forecast,trace=prediction.sync_prediction(conn,row,fake,now)
+            assert count==1 and forecast is None and trace['persisted']==1
+            assert trace['requested'] is True and trace['external_calls']==1
+            conn.commit()
+            assert conn.execute('SELECT COUNT(*) FROM '+prediction.TABLE).fetchone()[0]==stored_count
+        assert physical==[('predictions',{'fixture':'559999'})]
+    expected='559999' if stored_count==prediction.MAX_ROWS else primary
+    assert roles.get('forecast')=={'match_id':'af-'+expected,'fixture_id':expected}
+
+
+def test_capacity_filled_after_planning_is_still_rechecked_by_the_writer(prematch):
+    path,now=prematch
+    with sqlite3.connect(path) as conn:
+        prediction.ensure_schema(conn)
+        conn.executemany('INSERT INTO '+prediction.TABLE+
+            '(fixture_id,match_id,identity_json) VALUES(?,?,?)',
+            [(str(900000+i),'af-'+str(900000+i),'{}') for i in range(prediction.MAX_ROWS-1)])
+    pool=read_pool(prematch)
+    assert len(pool)==1 and prediction.due_prediction_rows(path,pool,now=now)==pool
+    with sqlite3.connect(path) as other:
+        other.execute('INSERT INTO '+prediction.TABLE+'(fixture_id,match_id,identity_json) VALUES(?,?,?)',
+                      ('999999','af-999999','{}'))
+    assert read_pool(prematch)==[] and prediction.due_prediction_rows(path,pool,now=now)==[]
+    def forbidden(*args,**kwargs):pytest.fail('a stale planning read bypassed store capacity')
+    with sqlite3.connect(path) as conn:
+        conn.row_factory=sqlite3.Row
+        count,forecast,trace=prediction.sync_prediction(conn,pool[0],forbidden,now)
+        assert count==0 and forecast is None and trace=={
+            'requested':False,'reason':'store_capacity','external_calls':0}
+        assert conn.execute('SELECT COUNT(*) FROM '+prediction.TABLE).fetchone()[0]==prediction.MAX_ROWS
+
+
+def test_capacity_hint_never_reads_wide_history_or_changes_owned_storage(prematch,monkeypatch):
+    path,now=prematch
+    with sqlite3.connect(path) as conn:
+        prediction.ensure_schema(conn)
+        conn.executemany('INSERT INTO '+prediction.TABLE+
+            '(fixture_id,match_id,identity_json) VALUES(?,?,?)',
+            [(str(900000+i),'af-'+str(900000+i),'{}') for i in range(prediction.MAX_ROWS-1)]
+            + [('559999','af-559999','{}')])
+        conn.execute('UPDATE '+prediction.TABLE+' SET forecast_json=? WHERE fixture_id=?',
+                     ('x'*(2*1024*1024),'559999'))
+    before=__import__('pathlib').Path(path).read_bytes()
+    original=sqlite3.connect;connections=[]
+    def connect(*args,**kwargs):
+        conn=original(*args,**kwargs);connections.append(conn)
+        def guard(action,table,column,db,trigger):
+            if action==sqlite3.SQLITE_READ and table==prediction.TABLE and column in {
+                    'forecast_json','identity_json','payload_hash','received_at','status','lease_token'}:
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+        conn.set_authorizer(guard);return conn
+    own_sqlite=SimpleNamespace(connect=connect,Row=sqlite3.Row,Error=sqlite3.Error)
+    monkeypatch.setattr(cache,'sqlite3',own_sqlite)
+    monkeypatch.setattr(prediction,'sqlite3',own_sqlite)
+    pool=read_pool(prematch)
+    assert len(pool)==1 and pool[0]['external_id']=='559999'
+    assert prediction.due_prediction_rows(path,pool,now=now)==pool
+    for conn in connections:
+        with pytest.raises(sqlite3.ProgrammingError):conn.execute('SELECT 1')
+    assert __import__('pathlib').Path(path).read_bytes()==before
