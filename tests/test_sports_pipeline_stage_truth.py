@@ -728,6 +728,8 @@ def test_later_compactors_reject_stale_mislabeled_or_secret_binding(app_module, 
     elif change in {"uncalled", "truthy_requested"}:
         pipeline["coverage"]["capabilities"]["predictions"]["requested"] = False if change == "uncalled" else 1
     compact = app_module._cron_compact_payload("sports_sync", {"sports_pipeline": pipeline}, at, at)
+    if change in {"history", "scope", "uncalled", "truthy_requested"}:
+        assert compact["sports_pipeline"]["coverage"]["capabilities"]["predictions"]["receipt_binding"] is None
     # Also test the final runner independently, rather than relying on App to strip it.
     for candidate in (pipeline, compact["sports_pipeline"]):
         final = sanitized_sports_pipeline({"sports_pipeline": candidate}, "99002" if change == "secret" else "OWNED_SECRET_CANARY")
