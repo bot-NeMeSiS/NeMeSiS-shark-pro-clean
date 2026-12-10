@@ -524,8 +524,13 @@ def test_sports_relevance_home_links_to_match_center(client, app_module, monkeyp
     )
     summary = _sports_relevance_summary([elite])
 
-    monkeypatch.setattr(app_module, "get_public_home_sports_summary", lambda *, _home_only=False: summary)
+    requested_modes = []
+    def prepared_source(*, _prepare_only=False):
+        requested_modes.append(_prepare_only)
+        return summary
+    monkeypatch.setattr(app_module, "get_public_home_sports_summary", prepared_source)
     response = client.get("/")
+    assert requested_modes == [True]
     html = response.get_data(as_text=True)
 
     assert response.status_code == 200
