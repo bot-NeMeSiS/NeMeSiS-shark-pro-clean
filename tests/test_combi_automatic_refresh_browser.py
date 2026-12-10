@@ -268,6 +268,9 @@ def test_withdrawn_unconfirmed_choice_stays_disabled_until_valid_catalogue(
         assert withdrawn.get_attribute('data-combi-expired') is None, 'fixture must still be before kickoff'
         assert withdrawn.is_checked() and withdrawn.is_enabled() and peer.is_checked()
         assert page.locator('#combi-preview button[type=submit]').is_disabled()
+        page.clock.run_for(1000)
+        assert page.locator('[data-combi-usable-count]').count()==2
+        assert all('Cuotas no utilizables ahora' in text for text in page.locator('[data-combi-usable-count]').all_text_contents())
         withdrawn.focus();page.keyboard.press('Space')
         assert not withdrawn.is_checked() and withdrawn.is_disabled()
         page.keyboard.press('Space')
@@ -295,6 +298,11 @@ def test_withdrawn_unconfirmed_choice_stays_disabled_until_valid_catalogue(
         assert page.locator('#combi-preview input[name=revision]').input_value()==original_revision
         assert page.locator('#combi-preview button[type=submit]').is_disabled()
         assert page.locator('#combi-manual-builder input[name=stake]').input_value()=='3.21'
+        if failure_kind=='503':
+            assert peer.get_attribute('data-combi-expired')=='true'
+        else:
+            assert peer.get_attribute('data-combi-unconfirmed') is None
+            assert peer.locator('xpath=..').locator('[data-combi-condition-notice]').count()==0
         assert len([r for r in requests if r[0]=='POST'])==1 # Explicit review only.
         assert len(p['calls'])==2 # GETs/browser never acquired provider data.
     finally:context.close()

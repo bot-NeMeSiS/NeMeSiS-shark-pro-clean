@@ -96,7 +96,7 @@
       }
     });
     options.querySelectorAll('[data-market-match]').forEach((card) => {
-      const count = card.querySelectorAll('input[data-market-choice]:not(:disabled):not([data-combi-expired])').length;
+      const count = card.querySelectorAll('input[data-market-choice]:not(:disabled):not([data-combi-expired]):not([data-combi-unconfirmed])').length;
       const label = card.querySelector('[data-combi-usable-count]');
       if (label) label.textContent = count ? count + ' selecciones utilizables' : 'Cuotas no utilizables ahora';
     });
@@ -114,6 +114,7 @@
     status.textContent = message;
     root.querySelectorAll('[data-combi-suggest]').forEach((button) => { button.disabled = true; });
     form.querySelectorAll('input[name="pick_ids"]').forEach((input) => {
+      input.dataset.combiUnconfirmed = 'true';
       if (!input.checked) input.disabled = true;
       else notice(input, 'La lectura actual no está disponible. Conservamos tu selección original para revisarla.');
     });
@@ -151,6 +152,11 @@
       if (!label) return;
       const state = payload.selections[input.value];
       const same = state && state.eligible === true && state.evidence === input.dataset.combiEvidence;
+      if (same && input.dataset.combiUnconfirmed) {
+        delete input.dataset.combiUnconfirmed;
+        const oldNotice = label.querySelector('[data-combi-condition-notice]');
+        if (oldNotice && !input.dataset.combiExpired) oldNotice.remove();
+      }
       fragment.querySelectorAll('input[name="pick_ids"]').forEach((other) => {
         if (other.value === input.value && other.closest('label')) other.closest('label').remove();
       });
@@ -255,7 +261,8 @@
   document.addEventListener('change', (event) => {
     if (!form.contains(event.target)) return;
     const input = event.target;
-    if (input.matches('input[name="pick_ids"]') && !input.checked && input.dataset.combiExpired) input.disabled = true;
+    if (input.matches('input[name="pick_ids"]') && !input.checked
+        && (input.dataset.combiExpired || input.dataset.combiUnconfirmed)) input.disabled = true;
     // Bubbling reaches document after the existing form's one-market listener.
     pruneRetained();
   });
