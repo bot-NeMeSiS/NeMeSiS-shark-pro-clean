@@ -25,6 +25,11 @@ def _observe_collector(a, monkeypatch):
     get_metrics = a.get_sports_metrics_contract
     build_metrics = a.build_sports_metrics_contract
     prepare = a._v991_prepare_summary_operation
+    import engines.live_recovery_poll as recovery
+    recovery_rows = recovery.local_recovery_poll_rows
+    retained = a._v1002_retained_directo_observations
+    from engines.fixture_snapshot_read_model import PreparedFixtureSnapshot
+    select_rows = PreparedFixtureSnapshot.select_rows
 
     @wraps(collector)
     def observed_collector(summary, user):
@@ -36,6 +41,9 @@ def _observe_collector(a, monkeypatch):
             "prepare": [],
             "live": [],
             "inside_live": False,
+            "recovery": [],
+            "retained": [],
+            "selections": 0,
         }
         calls.append(call)
         active.append(call)
@@ -91,14 +99,35 @@ def _observe_collector(a, monkeypatch):
             active[-1]["prepare"].append(result)
         return result
 
+    @wraps(recovery_rows)
+    def observed_recovery(*args, **kwargs):
+        if active:
+            active[-1]["recovery"].append(True)
+        return recovery_rows(*args, **kwargs)
+
+    @wraps(retained)
+    def observed_retained(*args, **kwargs):
+        if active:
+            active[-1]["retained"].append(True)
+        return retained(*args, **kwargs)
+
+    @wraps(select_rows)
+    def observed_selection(*args, **kwargs):
+        if active:
+            active[-1]["selections"] += 1
+        return select_rows(*args, **kwargs)
+
     for name, observer in (
         ("_v998_shark_collections", observed_collector),
         ("v931_live_context", observed_live),
         ("get_sports_metrics_contract", observed_get_metrics),
         ("build_sports_metrics_contract", observed_build_metrics),
         ("_v991_prepare_summary_operation", observed_prepare),
+        ("_v1002_retained_directo_observations", observed_retained),
     ):
         monkeypatch.setattr(a, name, observer)
+    monkeypatch.setattr(recovery, "local_recovery_poll_rows", observed_recovery)
+    monkeypatch.setattr(PreparedFixtureSnapshot, "select_rows", observed_selection)
     return calls
 
 
@@ -109,6 +138,8 @@ def _assert_single_live_metrics_read(call):
     assert len(call["get_metrics"]) == 1
     assert len(call["build_metrics"]) == 1
     assert call["prepare"] == []
+    assert call["recovery"] == []
+    assert call["retained"] == []
     live, getter, builder = (
         call["live"][0], call["get_metrics"][0], call["build_metrics"][0]
     )
@@ -146,6 +177,76 @@ def test_collector_reuses_metrics_from_its_real_prepared_live_context(prepared_p
     assert collections["live"]["total"] == metrics["live_confirmed"]
     assert collections["live"]["matches"]
     assert collections == call["result"]
+
+
+@pytest.mark.parametrize("plan", ["FREE", "PRO", "ELITE"])
+def test_collections_match_full_directo_derivations_without_building_unused_fields(
+    prepared_probe, monkeypatch, plan,
+):
+    from test_context_subphase_timing import _freeze_app_evaluation_clock
+    a = prepared_probe["a"]
+    _freeze_app_evaluation_clock(a, monkeypatch)
+    calls = _observe_collector(a, monkeypatch)
+    projection, live_context = a._v991_realtime_projection, a.v931_live_context
+    with a.app.test_request_context("/shark"):
+        summary = a.get_public_home_sports_summary()
+        user = dict(a.one("SELECT * FROM users WHERE id=?", (prepared_probe["users"][plan][0],)))
+        current = a._v998_shark_collections(summary, user)
+        with monkeypatch.context() as full:
+            def full_projection(*args, **kwargs):
+                kwargs["_include_recovery_poll"] = True
+                return projection(*args, **kwargs)
+            def full_live(*args, **kwargs):
+                kwargs["_include_retained_observations"] = True
+                return live_context(*args, **kwargs)
+            full.setattr(a, "_v991_realtime_projection", full_projection)
+            full.setattr(a, "v931_live_context", full_live)
+            reference = a._v998_shark_collections(summary, user)
+        assert current == reference
+        assert len(calls) == 2
+        assert calls[0]["recovery"] == calls[0]["retained"] == []
+        assert calls[1]["recovery"] == calls[1]["retained"] == [True]
+        assert calls[1]["selections"] - calls[0]["selections"] == 2
+        assert calls[0]["get_metrics"][0]["result"] == calls[1]["get_metrics"][0]["result"]
+        assert len(calls[0]["build_metrics"]) == len(calls[1]["build_metrics"]) == 1
+        compact = calls[0]["live"][0]
+        full = calls[1]["live"][0]
+        assert "local_recovery_pending" not in compact["projection"]
+        assert "poll_after_seconds" not in compact["projection"]
+        assert "retained_observations" not in compact["result"]
+        assert full["projection"]["poll_after_seconds"] == 45
+        assert type(full["projection"]["local_recovery_pending"]) is bool
+        assert full["result"]["retained_observations"]
+        # Ordinary Directo callers use the unchanged defaults, without a flag.
+        default_projection = projection(summary, lane="live", query="")
+        default_live = live_context(summary, fixture_projection=default_projection)
+        assert default_projection["poll_after_seconds"] == full["projection"]["poll_after_seconds"]
+        assert default_projection["local_recovery_pending"] == full["projection"]["local_recovery_pending"]
+        assert default_live["retained_observations"] == full["result"]["retained_observations"]
+
+
+def test_mutation_after_projection_still_invalidates_shark_collection_authority(prepared_probe, monkeypatch):
+    a = prepared_probe["a"]
+    client, csrf = prepared_probe["login"]("ELITE")
+    calls = _observe_collector(a, monkeypatch)
+    projection = a._v991_realtime_projection
+    def mutate_after_projection(summary, **kwargs):
+        result = projection(summary, **kwargs)
+        if kwargs.get("_include_recovery_poll") is False:
+            assert a._v991_operation_for(summary) is not None
+            summary["all_valid_matches"].append(dict(summary["all_valid_matches"][0]))
+        return result
+    monkeypatch.setattr(a, "_v991_realtime_projection", mutate_after_projection)
+    collections = _ask_live(client, csrf)
+    assert len(calls) == 1 and calls[0]["operation"] is not None
+    call = calls[0]
+    assert call["prepare"] == call["recovery"] == call["retained"] == []
+    assert len(call["get_metrics"]) == len(call["build_metrics"]) == 1
+    assert call["build_metrics"][0]["operation"] is None
+    assert call["get_metrics"][0]["result"]["identity_coverage"]["state"] == "UNPREPARED"
+    for collection in ("live", "agenda"):
+        assert collections[collection] == {"state": "UNAVAILABLE", "matches": [], "total": None}
+    assert collections["favorites"] == {"state": "EMPTY", "matches": [], "total": 0, "saved_count": 0}
 
 
 @pytest.mark.parametrize("fault", ["mutated_cohort", "legacy_clone"])
