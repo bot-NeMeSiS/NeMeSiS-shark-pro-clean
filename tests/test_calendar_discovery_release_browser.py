@@ -271,6 +271,21 @@ def history_simulation(state,nav='back_forward',interrupt=False):
 
 VALID={'contract':'calendar-position-v2','url':'CURRENT','savedAt':'NOW','scrollY':120,'sectionId':''}
 
+
+def test_explicit_restored_closed_leagues_override_the_initial_content_default(browser,app_module):
+    from test_calendar_discovery_release import first_content_groups
+    groups=first_content_groups(app_module,[1,1])
+    page,requests,errors=mount(browser,app_module,day_groups=groups,run_script=False)
+    try:
+        assert page.locator('.v940-calendar-league[open]').count()==1
+        page.add_script_tag(content=history_simulation({**VALID,'openLeagues':[]}))
+        page.add_script_tag(content=SCRIPT)
+        page.evaluate('window.qaFlush()')
+        assert page.locator('.v940-calendar-league[open]').count()==0
+        assert page.locator('[data-v934-match-card]').count()==2
+        assert not errors and not requests
+    finally:page.close()
+
 @pytest.mark.parametrize('bad',[
  None,{}, {**VALID,'savedAt':'OLD'}, {**VALID,'savedAt':'FUTURE'},
  {**VALID,'savedAt':'123'}, {**VALID,'savedAt':None}, {**VALID,'scrollY':-1},

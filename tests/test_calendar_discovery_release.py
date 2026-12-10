@@ -8,6 +8,45 @@ from test_design02_calendar_presentation import Structure
 
 ROOT=Path(__file__).resolve().parents[1]
 
+
+def first_content_groups(app_module, counts, favorites=()):
+    from test_v940_calendar_sports_experience import _match
+    days=[]
+    for index,count in enumerate(counts):
+        rows=[{**_match(app_module,index*10+j),'is_favorite':index in favorites} for j in range(count)]
+        league={'anchor_id':f'first-content-league-{index}','label':f'Liga QA {index}','matches':rows}
+        days.append({'date':app_module.today_iso(index),'anchor_id':f'first-content-day-{index}',
+                     'matches_count':count,'league_sections':[{'kind':'country','key':'qa','label':'QA','count':1,'leagues':[league]}]})
+    return days
+
+
+def opened_calendar_leagues(html):
+    return [node['attrs']['id'] for node in Structure(html).with_class('v940-calendar-league') if 'open' in node['attrs']]
+
+
+def test_first_nonempty_group_across_days_is_open_and_empty_groups_do_not_consume_it(app_module):
+    groups=first_content_groups(app_module,[0,1,1])
+    html,_=render_calendar(app_module,day_groups=groups)
+    assert opened_calendar_leagues(html)==['first-content-league-1']
+    assert len(Structure(html).with_class('v933-match-card'))==2
+
+
+def test_first_content_keeps_two_favorite_groups_open_without_opening_a_third_favorite(app_module):
+    html,_=render_calendar(app_module,day_groups=first_content_groups(app_module,[1,1,1,1],favorites=(1,2,3)))
+    assert opened_calendar_leagues(html)==['first-content-league-0','first-content-league-1','first-content-league-2']
+
+
+@pytest.mark.parametrize('field',['q','league','team'])
+def test_first_content_does_not_override_filtered_group_expansion(app_module,field):
+    html,_=render_calendar(app_module,'?'+field+'=QA',day_groups=first_content_groups(app_module,[1,1,1]))
+    assert opened_calendar_leagues(html)==['first-content-league-0','first-content-league-1','first-content-league-2']
+
+
+def test_empty_calendar_does_not_invent_first_content(app_module):
+    html,_=render_calendar(app_module,day_groups=first_content_groups(app_module,[0,0]))
+    assert opened_calendar_leagues(html)==[]
+    assert Structure(html).with_class('v933-match-card')==[]
+
 def render_calendar(app_module, query='', language='es', facets=None, summary=None, day_groups=None):
     env=app_module.app.jinja_env.overlay(loader=ChoiceLoader([
         DictLoader({'base.html':'{% block content %}{% endblock %}'}),app_module.app.jinja_env.loader]))
