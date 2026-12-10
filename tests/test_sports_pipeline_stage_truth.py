@@ -711,7 +711,7 @@ def test_received_binding_is_not_a_persistence_or_generation_claim(app_module):
     assert "OWNED_SECRET_CANARY" not in str(final) and "invented" not in str(final)
 
 
-@pytest.mark.parametrize("change", ["history", "scope", "other_capability", "secret"])
+@pytest.mark.parametrize("change", ["history", "scope", "other_capability", "secret", "uncalled", "truthy_requested"])
 def test_later_compactors_reject_stale_mislabeled_or_secret_binding(app_module, change):
     from copy import deepcopy
     from tools.render_cron_master_tick import sanitized_sports_pipeline
@@ -725,6 +725,8 @@ def test_later_compactors_reject_stale_mislabeled_or_secret_binding(app_module, 
     elif change == "scope": pipeline["coverage"]["capabilities"]["predictions"]["received_scope"] = "STORE_TOTAL"
     elif change == "other_capability":
         pipeline["coverage"]["capabilities"]["lineups"] = pipeline["coverage"]["capabilities"].pop("predictions")
+    elif change in {"uncalled", "truthy_requested"}:
+        pipeline["coverage"]["capabilities"]["predictions"]["requested"] = False if change == "uncalled" else 1
     compact = app_module._cron_compact_payload("sports_sync", {"sports_pipeline": pipeline}, at, at)
     # Also test the final runner independently, rather than relying on App to strip it.
     for candidate in (pipeline, compact["sports_pipeline"]):

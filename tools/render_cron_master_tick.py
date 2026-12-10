@@ -253,6 +253,7 @@ def sanitized_sports_pipeline(payload: dict, secret: str) -> dict:
             "reason": safe_label(raw_value.get("reason"), secret, ""),
             **({"receipt_binding": _safe_forecast_receipt_binding(raw_value.get("receipt_binding"), secret)
                 if raw_coverage.get("source") == "CURRENT_DEEP_RUN"
+                and raw_value.get("requested") is True
                 and raw_value.get("received_scope") == "CURRENT_DEEP_RUN_RESPONSE" else None}
                if name == "predictions" else {}),
         }

@@ -3154,6 +3154,7 @@ def _cron_compact_payload(endpoint, result, called_at, finished_at, force=False)
                         "reason": _sports_diagnostic_text(value.get("reason"), 100),
                         **({"receipt_binding": sanitize_forecast_receipt_binding(value.get("receipt_binding"))
                             if raw_coverage.get("source") == "CURRENT_DEEP_RUN"
+                            and value.get("requested") is True
                             and value.get("received_scope") == "CURRENT_DEEP_RUN_RESPONSE" else None}
                            if name == "predictions" else {}),
                     }
