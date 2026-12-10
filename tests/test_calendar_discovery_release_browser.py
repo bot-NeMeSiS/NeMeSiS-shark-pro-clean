@@ -105,11 +105,15 @@ def test_mid_mobile_calendar_keeps_sort_and_submit_on_one_row(browser,app_module
         assert page.locator('[data-v940-calendar-search]').is_visible()
         assert page.locator('.v940-calendar-advanced > summary').is_visible()
         assert page.locator('.v933-calendar-date-navigation').is_visible()
-        # Rows are intentionally folded; disclosure is reachable before any card.
+        # Initial content is open; native disclosure still closes and reopens it.
         first_group=page.locator('details.v940-calendar-league').first
-        assert first_group.get_attribute('open') is None
+        assert first_group.get_attribute('open') is not None
         assert first_group.locator('summary').bounding_box()['y'] < 740
         first_group.locator('summary').click()
+        assert first_group.get_attribute('open') is None
+        assert not first_group.locator('.v933-match-card').first.is_visible()
+        first_group.locator('summary').click()
+        assert first_group.get_attribute('open') is not None
         first_match=first_group.locator('.v933-match-card').first.bounding_box()
         heading=first_group.locator('summary').bounding_box()
         assert 0 <= first_match['y'] - (heading['y'] + heading['height']) <= 20
@@ -354,8 +358,11 @@ def test_single_competition_uses_full_desktop_lane_and_mobile_layout_stays_respo
     try:
         assert page.locator('link[href*="calendar-discovery.css?v=calendar-discovery-12"]').count()==1
         league=page.locator('details.v940-calendar-league')
+        assert league.get_attribute('open') is not None
+        league.locator(':scope > summary').click()
         assert league.get_attribute('open') is None
         league.locator(':scope > summary').click()
+        assert league.get_attribute('open') is not None
         grid=page.locator('.v940-calendar-league > .v933-match-grid')
         card=grid.locator('> .v933-match-card')
         measurements=page.evaluate('''() => {
