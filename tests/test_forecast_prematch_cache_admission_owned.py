@@ -213,7 +213,7 @@ def test_missing_or_legacy_storage_is_unknown_without_creation(tmp_path):
     assert missing.read_bytes()==before
 
 
-def test_fallback_keeps_the_160_bound_and_existing_ns_due_cohort_adds_no_read(prematch,app_module,monkeypatch):
+def test_fallback_keeps_the_160_bound_and_never_nominates_deferred_ns(prematch,app_module,monkeypatch):
     path,now=prematch
     with sqlite3.connect(path) as conn:
         conn.row_factory=sqlite3.Row
@@ -222,13 +222,137 @@ def test_fallback_keeps_the_160_bound_and_existing_ns_due_cohort_adds_no_read(pr
             raw['fixture'].update(date=(now+timedelta(hours=3)).isoformat(),status={'short':'NS','elapsed':None})
             raw['goals']={'home':None,'away':None}
             assert live._upsert_fixture(conn,raw)==1
+    assert len(read_pool(prematch))==160
+    with sqlite3.connect(path) as conn:
+        conn.row_factory=sqlite3.Row
         prediction.ensure_schema(conn)
         for row in conn.execute('SELECT id,external_id FROM matches').fetchall():
             conn.execute('INSERT INTO '+prediction.TABLE+'(fixture_id,match_id,identity_json,next_due_at) VALUES(?,?,?,?)',
                 (row['external_id'],row['id'],'{}',(now+timedelta(hours=1)).isoformat()))
-    assert len(read_pool(prematch))==160
+    assert read_pool(prematch)==[]
     legacy=app_module._api_football_deep_enrichment_candidates(limit=1)
-    def forbidden(*args):pytest.fail('an existing NS cohort caused another cache read')
-    monkeypatch.setattr(cache,'prematch_candidates',forbidden)
+    calls=[];original=cache.prematch_candidates
+    def tracked(*args):
+        value=original(*args);calls.append(len(value));return value
+    monkeypatch.setattr(cache,'prematch_candidates',tracked)
     roles=app_module._api_football_deep_enrichment_candidates(limit=1,with_prediction_roles=True)
+    assert calls==[0]
     assert roles['primary']['fixture_id']==legacy[0] and 'forecast' not in roles
+
+
+@pytest.mark.parametrize('blocked_count', [159, 160])
+@pytest.mark.parametrize('field', ['next_due_at', 'lease_until'])
+def test_due_subject_is_not_hidden_behind_deferred_ns_rows(
+        prematch, app_module, monkeypatch, blocked_count, field):
+    path, now = prematch
+    primary = '550000'
+    with sqlite3.connect(path) as conn:
+        conn.row_factory = sqlite3.Row
+        prediction.ensure_schema(conn)
+        for i in range(blocked_count):
+            fid = str(550000+i)
+            raw = fixture_payload(int(fid), status='NS')
+            raw['fixture'].update(date=(now+timedelta(hours=2)).isoformat(),
+                                  status={'short':'NS','elapsed':None})
+            raw['goals'] = {'home':None,'away':None}
+            assert live._upsert_fixture(conn,raw)==1
+            conn.execute('INSERT INTO '+prediction.TABLE+
+                '(fixture_id,match_id,identity_json,lease_token,'+field+') VALUES(?,?,?,?,?)',
+                (fid,'af-'+fid,'{}','another-owned-runner',(now+timedelta(hours=1)).isoformat()))
+        conn.execute('UPDATE matches SET updated_at=?',((now-timedelta(minutes=1)).isoformat(),))
+        conn.execute('UPDATE matches SET updated_at=? WHERE external_id=?',
+                     (now.isoformat(),primary))
+        conn.execute('UPDATE matches SET updated_at=? WHERE external_id=?',
+                     ((now-timedelta(hours=1)).isoformat(),'559999'))
+    legacy = app_module._api_football_deep_enrichment_candidates(limit=1)
+    calls = []
+    original = cache.prematch_candidates
+    def tracked(*args):
+        value = original(*args)
+        calls.append(len(value))
+        return value
+    monkeypatch.setattr(cache,'prematch_candidates',tracked)
+    roles = app_module._api_football_deep_enrichment_candidates(limit=1,with_prediction_roles=True)
+    assert legacy == [primary]
+    assert roles['primary']=={'match_id':'af-'+primary,'fixture_id':primary}
+    assert roles.get('forecast')=={'match_id':'af-559999','fixture_id':'559999'}
+    assert calls == ([1] if blocked_count==160 else [])
+    with sqlite3.connect(path) as conn:
+        assert conn.execute('SELECT COUNT(*) FROM '+prediction.TABLE+
+            " WHERE lease_token='another-owned-runner'").fetchone()[0]==blocked_count
+
+
+@pytest.mark.parametrize('field', ['next_due_at','lease_until'])
+@pytest.mark.parametrize('kind,blocked', [('future',True),('offset_future',True),
+    ('fraction_future',True),('equal',False),('past',False),('naive',False),
+    ('missing',False),('invalid',False),('blob',False)])
+def test_prefilter_uses_the_original_due_clock_contract(prematch,field,kind,blocked):
+    path,now=prematch
+    values={'future':(now+timedelta(seconds=60)).isoformat(),
+        'offset_future':(now+timedelta(seconds=60)).astimezone(timezone(timedelta(hours=5,minutes=30))).isoformat(),
+        'fraction_future':(now+timedelta(microseconds=1)).isoformat(),
+        'equal':now.isoformat(),'past':(now-timedelta(seconds=1)).isoformat(),
+        'naive':(now+timedelta(seconds=60)).replace(tzinfo=None).isoformat(),
+        'missing':None,'invalid':'unverified-clock','blob':sqlite3.Binary(b'2026-12-10T00:00:00Z')}
+    with sqlite3.connect(path) as conn:
+        conn.row_factory=sqlite3.Row
+        row=dict(conn.execute('SELECT * FROM matches').fetchone())
+        prediction.ensure_schema(conn)
+        conn.execute('INSERT INTO '+prediction.TABLE+'(fixture_id,match_id,identity_json,'+field+') VALUES(?,?,?,?)',
+            ('559999','af-559999','{}',values[kind]))
+    expected=[] if blocked else ['559999']
+    assert [row['external_id'] for row in read_pool(prematch)]==expected
+    assert [row['external_id'] for row in prediction.due_prediction_rows(path,[row],now=now)]==expected
+
+
+def test_lease_acquired_after_prefilter_still_blocks_reader_and_writer(prematch):
+    path,now=prematch
+    rows=read_pool(prematch)
+    assert len(rows)==1 and rows[0]['external_id']=='559999'
+    with sqlite3.connect(path) as conn:
+        prediction.ensure_schema(conn)
+        conn.execute('INSERT INTO '+prediction.TABLE+
+            '(fixture_id,match_id,identity_json,lease_token,lease_until) VALUES(?,?,?,?,?)',
+            ('559999','af-559999','{}','new-owned-owner',(now+timedelta(minutes=1)).isoformat()))
+    assert prediction.due_prediction_rows(path,rows,now=now)==[]
+    def forbidden(*args,**kwargs):pytest.fail('a scheduling hint borrowed a new lease')
+    with sqlite3.connect(path) as conn:
+        conn.row_factory=sqlite3.Row
+        count,forecast,trace=prediction.sync_prediction(conn,rows[0],forbidden,now)
+        assert count==0 and forecast is None
+        assert trace=={'requested':False,'reason':'not_due_or_leased','external_calls':0}
+        assert conn.execute('SELECT lease_token FROM '+prediction.TABLE).fetchone()[0]=='new-owned-owner'
+
+
+def test_unknown_receipt_schema_is_not_treated_as_no_deferrals(prematch):
+    path,_=prematch
+    with sqlite3.connect(path) as conn:
+        conn.execute('CREATE TABLE '+prediction.TABLE+'(fixture_id TEXT PRIMARY KEY)')
+    before=__import__('pathlib').Path(path).read_bytes()
+    assert read_pool(prematch)==[]
+    assert __import__('pathlib').Path(path).read_bytes()==before
+
+
+@pytest.mark.parametrize('field', ['next_due_at','lease_until'])
+@pytest.mark.parametrize('storage', ['text','blob'])
+def test_oversized_state_is_unknown_not_copied_into_clock_callback(prematch,monkeypatch,field,storage):
+    path,_=prematch
+    wide='x'*300000
+    with sqlite3.connect(path) as conn:
+        prediction.ensure_schema(conn)
+        conn.execute('INSERT INTO '+prediction.TABLE+'(fixture_id,match_id,identity_json,'+field+') VALUES(?,?,?,?)',
+            ('559999','af-559999','{}',wide if storage=='text' else sqlite3.Binary(wide.encode())))
+    original=sqlite3.connect;received=[]
+    class Observed(sqlite3.Connection):
+        def create_function(self,name,n,callback,**kwargs):
+            if name=='nemesis_forecast_deferred':
+                original_callback=callback
+                def bounded(*args):
+                    received.extend(args)
+                    return original_callback(*args)
+                callback=bounded
+            return super().create_function(name,n,callback,**kwargs)
+    def connect(*args,**kwargs):return original(*args,factory=Observed,**kwargs)
+    monkeypatch.setattr(cache,'sqlite3',SimpleNamespace(connect=connect,Row=sqlite3.Row,Error=sqlite3.Error))
+    assert read_pool(prematch)==[]
+    assert all(value is None or len(value.encode())<=128 for value in received)

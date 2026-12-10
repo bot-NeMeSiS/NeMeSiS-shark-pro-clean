@@ -1,4 +1,4 @@
-"""Bounded, read-only fallback for a recent cache saturated by non-NS rows.
+"""Bounded, read-only fallback for a cache without a due prematch subject.
 
 This is scheduling input only. Native identity, due state, leases and every
 provider reservation remain with the existing readers/runner.
@@ -7,7 +7,7 @@ from contextlib import closing
 from pathlib import Path
 import sqlite3
 
-from engines.api_football_prediction_engine import clock
+from engines.api_football_prediction_engine import TABLE, clock, ident
 from engines.cron_request_budget import CronRequestBudget, CronTimeBudget, exhausted, sqlite_busy_timeout
 
 
@@ -22,13 +22,14 @@ FIELDS = (
 
 
 def prematch_candidates(path, now, start_date, end_date):
-    """At most160 NS rows, same calendar window, half-second nested SQL scope.
+    """At most160 NS rows without known deferrals, same calendar/SQL budget.
 
     Unknown/missing/oversized evidence or interrupted reads yield no nomination,
     never permission or a claim that the global catalogue is empty. The SQL
     progress deadline is cooperative; it is not an OS wall-time guarantee.
     """
-    if clock(now) is None or exhausted():
+    at = clock(now)
+    if at is None or exhausted():
         return []
     try:
         with CronRequestBudget(.5) as budget:
@@ -42,6 +43,27 @@ def prematch_candidates(path, now, start_date, end_date):
                 columns={row[1] for row in conn.execute('PRAGMA table_info(matches)')}
                 if not {'id','external_id','source','status','kickoff_iso','match_date','updated_at','raw_json'} <= columns:
                     return []
+                # This is only exclusion before the bound. Native identity and
+                # current due/lease state are still rechecked after this read.
+                due_filter = ''
+                if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (TABLE,)).fetchone():
+                    state_columns = {row[1] for row in conn.execute('PRAGMA table_info('+TABLE+')')}
+                    if not {'fixture_id','next_due_at','lease_until'} <= state_columns:
+                        return []
+                    conn.create_function('nemesis_forecast_fixture_key',1,ident,deterministic=True)
+                    conn.create_function('nemesis_forecast_deferred',2,
+                        lambda due,lease: int(any((clock(value) or at)>at for value in (due,lease))),
+                        deterministic=True)
+                    # The producer's ISO clocks fit well inside128bytes. Unknown
+                    # oversized legacy state is excluded, never copied into a
+                    # Python callback or silently interpreted as no deferral.
+                    state_fields = ('state.next_due_at','state.lease_until')
+                    oversized = ' OR '.join('length(CAST('+field+' AS BLOB))>128' for field in state_fields)
+                    clock_args = ','.join("CASE WHEN typeof("+field+")='text' AND length(CAST("+
+                        field+' AS BLOB))<=128 THEN '+field+' END' for field in state_fields)
+                    due_filter = ('AND NOT EXISTS (SELECT 1 FROM '+TABLE+' AS state '
+                        'WHERE state.fixture_id=nemesis_forecast_fixture_key(matches.external_id) '
+                        'AND ('+oversized+' OR nemesis_forecast_deferred('+clock_args+')=1)) ')
                 projection=[];expressions={}
                 # Preserve native nested types, boolean coverage and integer IDs.
                 native="json_object('fixture',json_extract(raw_json,'$.fixture'),'teams',json_extract(raw_json,'$.teams'),'league',json_extract(raw_json,'$.league'))"
@@ -67,7 +89,7 @@ def prematch_candidates(path, now, start_date, end_date):
                     "('api_football','api_football_live','api_sports','api_sports_api_football') "
                     "AND COALESCE(external_id,'')<>'' "
                     "AND COALESCE(match_date,substr(kickoff_iso,1,10)) BETWEEN ? AND ? "
-                    'ORDER BY '+order+' DESC LIMIT 160',
+                    +due_filter+'ORDER BY '+order+' DESC LIMIT 160',
                     (start_date,end_date))]
                 return result if budget.remaining()>0 else []
     except (sqlite3.Error,OSError,ValueError,TypeError,CronTimeBudget):
