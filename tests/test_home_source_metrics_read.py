@@ -248,7 +248,7 @@ def test_home_has_two_fresh_consumer_metrics_and_full_output_parity(owned_home, 
     assert sum(record["consumer"] == "home_light_data" for record in trace["metrics"]) == 1
     assert trace["getter_callers"].count("build_client_alerts") == int(signed_in)
     assert trace["prepares"] == 1
-    assert trace["homes"].count("_v991_finish_summary") == 1
+    assert trace["homes"].count("_v991_finish_summary") == 0, "Home source must not build discarded user sections"
     assert all(record["operation"] is trace["finishes"][0][1] for record in trace["metrics"])
     assert all(record["caller"] != "_v991_finish_summary" for record in trace["metrics"])
     expected, control, source, default_alerts = _full_control(r, role)
