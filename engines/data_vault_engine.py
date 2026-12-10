@@ -688,6 +688,15 @@ def ensure_backup_capacity(
             seen.add(name)
             if _delete_backup_item(item):
                 result["removed"].append(name)
+            else:
+                _check_backup_deadline(deadline, result)
+                path = Path(item["path"])
+                try:
+                    if path.is_file() and not path.with_suffix(".json").is_file():
+                        result["preserved_unmanifested"].append(name)
+                except OSError:
+                    # Unavailable metadata cannot establish missing custody.
+                    pass
             _check_backup_deadline(deadline, result)
             free_now, _ = capacity()
             result["free_after"] = free_now
