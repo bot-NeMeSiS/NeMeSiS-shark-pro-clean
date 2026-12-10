@@ -14,11 +14,15 @@ def test_leagues_are_compact_native_keyboard_operable_and_multi_open(browser,app
     try:
         groups=page.locator('details.v940-calendar-league')
         assert groups.count()==3
-        assert page.locator('details.v940-calendar-league[open]').count()==0
-        assert page.locator('.v940-calendar-league .v933-match-card:visible').count()==0
+        assert page.locator('details.v940-calendar-league[open]').count()==1
+        assert groups.nth(0).get_attribute('open') is not None
+        assert page.locator('.v940-calendar-league .v933-match-card:visible').count()==1
         assert page.locator('[data-v940-calendar-search]').is_visible()
         first=groups.nth(0).locator(':scope > summary')
         first.focus();page.keyboard.press('Enter')
+        assert groups.nth(0).get_attribute('open') is None
+        assert page.locator('.v940-calendar-league .v933-match-card:visible').count()==0
+        page.keyboard.press('Enter')
         assert groups.nth(0).get_attribute('open') is not None
         groups.nth(1).locator(':scope > summary').click()
         assert page.locator('details.v940-calendar-league[open]').count()==2
