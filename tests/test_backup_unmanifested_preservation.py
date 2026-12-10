@@ -197,3 +197,38 @@ def test_capacity_expired_refusal_performs_no_extra_custody_probe(backup_source,
     assert stopped.value.backup_progress["preserved_unmanifested"] == []
     assert stopped.value.backup_progress["preserved_verified"] == latest.name
     assert old.read_bytes() == content and latest.exists()
+
+
+@pytest.mark.parametrize("failed_probe", ["backup", "manifest"])
+def test_capacity_custody_probe_error_preserves_refusal_semantics(backup_source, monkeypatch, failed_probe):
+    source, root = backup_source
+    first = vault.create_sqlite_backup(source, root, "SYNTHETIC_QA")
+    second = vault.create_sqlite_backup(source, root, "SYNTHETIC_QA")
+    assert first["ok"] and second["ok"]
+    old, latest = Path(first["path"]), Path(second["path"])
+    os.utime(old, (latest.stat().st_mtime - 60, latest.stat().st_mtime - 60))
+    content = old.read_bytes()
+    failed_path = old if failed_probe == "backup" else old.with_suffix(".json")
+    refused = False
+    probes = []
+    original_is_file = Path.is_file
+    def denied_probe(path):
+        if refused and path == failed_path:
+            probes.append(path)
+            raise PermissionError("SYNTHETIC_QA metadata unavailable")
+        return original_is_file(path)
+    def refuse(item):
+        nonlocal refused
+        assert item["name"] == old.name
+        refused = True
+        return False
+    monkeypatch.setattr(vault, "_delete_backup_item", refuse)
+    monkeypatch.setattr(vault, "_sqlite_snapshot_estimate_bytes", lambda _: 1024)
+    monkeypatch.setattr(vault.shutil, "disk_usage", lambda _: SimpleNamespace(free=1024, total=2**30))
+    monkeypatch.setattr(Path, "is_file", denied_probe)
+    result = vault.ensure_backup_capacity(source, root)
+    assert probes == [failed_path]
+    assert result["ok"] is False and result["error"] == "backup_storage_insufficient"
+    assert result["removed"] == [] and result["preserved_unmanifested"] == []
+    assert result["preserved_verified"] == latest.name
+    assert old.read_bytes() == content and latest.exists()
