@@ -56,13 +56,18 @@ def calendar_markup_for(app_module, query):
 def test_public_home_get_receives_the_same_snapshot_matchday(app_module, monkeypatch):
     data = {'all_valid_matches':[]}
     monkeypatch.setattr(app_module,'capture_growth_attribution_from_request',lambda:None)
-    monkeypatch.setattr(app_module,'get_public_home_sports_summary',lambda *, _home_only=False:data)
+    requested_modes=[]
+    def prepared_source(*, _prepare_only=False):
+        requested_modes.append(_prepare_only)
+        return data
+    monkeypatch.setattr(app_module,'get_public_home_sports_summary',prepared_source)
     monkeypatch.setattr(app_module,'home_light_data',lambda *a,**kw:{'picks':[]})
     monkeypatch.setattr(app_module,'get_v934_realtime_context',lambda *a:{})
     monkeypatch.setattr(app_module,'render_template',lambda name,**kw:kw)
     with app_module.app.test_request_context('/'):
         result = app_module.home()
     assert result['data']['home_matchday']['today']['total'] == 0
+    assert requested_modes==[True]
 
 
 def test_runtime_asset_flag_uses_the_generated_bundle(app_module,monkeypatch):

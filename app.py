@@ -21357,7 +21357,7 @@ def get_v932_real_sports_value_context(summary=None):
     return dict(result)
 
 
-def _v931_legacy_home_summary(summary):
+def _v931_legacy_home_summary(summary, *, _store_fresh_sections=False):
     existing_sports_home = summary.get("sports_home") if isinstance(summary, dict) else None
     personalized = bool(has_request_context() and current_user_id())
     sports_home = (
@@ -21365,6 +21365,8 @@ def _v931_legacy_home_summary(summary):
         if personalized or not isinstance(existing_sports_home, dict)
         else existing_sports_home
     )
+    if _store_fresh_sections:
+        summary["sports_home"] = sports_home
     pick_ids = {
         str(item.get("match_id") or "").strip()
         for item in summary.get("valid_active_picks") or []
@@ -21424,9 +21426,10 @@ def home_live_summary_data(sports_summary=None):
     return _v931_legacy_home_summary(summary)
 
 
-def home_light_data(sports_summary=None, include_payments=True):
+def home_light_data(sports_summary=None, include_payments=True, *, _prepared_home_source=False):
     """Datos seguros para / con resumen real de producción cuando exista DB."""
-    live = home_live_summary_data(sports_summary)
+    live = (_v931_legacy_home_summary(sports_summary, _store_fresh_sections=True)
+            if _prepared_home_source else home_live_summary_data(sports_summary))
     counts = live.get("counts") or {}
     sports_home = live.get("sports_home") or {}
     try:
@@ -23468,8 +23471,8 @@ def home():
     capture_growth_attribution_from_request()
     if request.method == "HEAD":
         return Response("", status=200)
-    summary = get_public_home_sports_summary(_home_only=True)
-    data = home_light_data(summary, include_payments=False)
+    summary = get_public_home_sports_summary(_prepare_only=True)
+    data = home_light_data(summary, include_payments=False, _prepared_home_source=True)
     # Reuse the same cached matchday agenda on public and signed-in Home.
     data["home_matchday"] = home_matchday_context(summary)
     data["v925_picks"] = get_safe_picks_context(data.get("picks") or [])
