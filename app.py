@@ -1795,10 +1795,9 @@ def _api_football_deep_enrichment_candidates(limit=1, with_prediction_roles=Fals
     from datetime import datetime,timezone
     now=datetime.now(timezone.utc)
     due_objects={id(item) for item in due_prediction_rows(DB_PATH,[value[3] for value in ranked],now=now)}
-    # A saturated all-non-NS recent cohort is not prematch coverage. Keep the
+    # A full cache without a due forecast is not prematch coverage. Keep the
     # already chosen primary, release that cohort, then use one bounded RO pool.
-    if not due_objects and len(ranked) == 160 and not any(
-            str(value[3].get("status", "")).upper() == "NS" for value in ranked):
+    if not due_objects and len(ranked) == 160:
         from engines.forecast_prematch_cache import prematch_candidates
         candidates = []; ranked = []; primary = item = None
         ranked = [rank_cached(value) for value in prematch_candidates(DB_PATH, now, start_date, end_date)]
