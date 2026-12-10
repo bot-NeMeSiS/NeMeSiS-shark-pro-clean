@@ -193,7 +193,9 @@ def classify_autopilot_issue(issue: dict[str, Any]) -> dict[str, Any]:
     text = f"{title} {evidence}".lower()
 
     severity = str(issue.get("severity") or "low")
-    if any(token in text for token in ["secret visible", "admin exposed", "cron without secret", "500", "traceback", "db destructive"]):
+    # Digits in snapshot hashes/counts are not observed HTTP failures.
+    http_500 = re.search(r"\b(?:http(?:[_\s]+status)?|error)[\s:=_-]*500\b|\b500\s+(?:internal\s+server\s+error|en\s+ruta)\b", text)
+    if http_500 or any(token in text for token in ["secret visible", "admin exposed", "cron without secret", "traceback", "db destructive"]):
         severity = "critical"
     elif category == "production_alignment" or any(token in text for token in ["render/local", "telegram cron", "login roto", "fake pick"]):
         severity = "high"
