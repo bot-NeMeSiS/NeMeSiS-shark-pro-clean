@@ -167,3 +167,22 @@ def test_calendar_status_only_keeps_visible_contract_and_full_defaults(owned_hom
     assert_temporal_parity(data["v925_calendar"],{k:v for k,v in full_provider.items() if k not in {"sports_metrics","counts"}},elapsed_real,"provider")
     assert b'data-v933-template="calendar"' in body
     assert r.table_hashes()==before
+
+
+def test_calendar_real_get_exposes_first_match_without_expanding_a_league(owned_home):
+    from test_design02_calendar_presentation import Structure
+    r,a=owned_home,owned_home.app
+    r.seed()
+    before=r.table_hashes()
+    with r.bounded("calendar first content"),captured(a) as actual:
+        response=r.clients["anonymous"].get("/calendar",query_string={"date":a.today_iso(1)},base_url="http://localhost")
+    assert response.status_code==200
+    assert [item[0] for item in actual]==["calendar.html"]
+    dom=Structure(response.get_data(as_text=True))
+    leagues=dom.with_class("v940-calendar-league")
+    cards=[node for node in dom.nodes if "data-v934-match-card" in node["attrs"]]
+    assert leagues and cards
+    containing=[league for league in leagues if league in cards[0]["parents"]]
+    assert len(containing)==1 and "open" in containing[0]["attrs"]
+    assert not any(row.get("is_favorite") for row in actual[0][1]["calendar"]["matches"])
+    assert r.table_hashes()==before

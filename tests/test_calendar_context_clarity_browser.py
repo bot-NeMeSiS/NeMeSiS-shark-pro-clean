@@ -11,6 +11,64 @@ from test_app_navigation_browser import browser
 ROOT=Path(__file__).resolve().parents[1]
 
 
+@pytest.mark.parametrize('width',[320,1440])
+def test_unfiltered_first_content_before_after_without_javascript(browser,app_module,width,tmp_path):
+    import hashlib
+    import json
+    from flask import render_template
+    from jinja2 import ChoiceLoader, DictLoader
+    source=(ROOT/'templates/calendar.html').read_text(encoding='utf-8')
+    before=source.replace('      {% set initial_content = namespace(opened=false) %}\n','',1).replace(
+        "        {% if league.get('matches') and not initial_content.opened %}\n"
+        "          {% set open_group = true %}\n"
+        "          {% set initial_content.opened = true %}\n"
+        "        {% endif %}\n",'',1)
+    raw=before.encode('utf-8')
+    assert before != source
+    baseline_blob=hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()
+    day,summary=sample(app_module)
+    markup={}
+    with app_module.app.test_request_context('/calendario?date='+day):
+        cal=app_module.v940_calendar_context(summary,'today')
+        params={'data':{'calendar':cal,'v925_calendar':{'has_real_data':True}},'current_user':None}
+        app_module.app.update_template_context(params)
+        env=app_module.app.jinja_env.overlay(loader=ChoiceLoader([DictLoader({'calendar.html':before}),app_module.app.jinja_env.loader]))
+        markup['before']=env.get_template('calendar.html').render(**params)
+        markup['after']=render_template('calendar.html',**params)
+    context=browser.new_context(viewport={'width':width,'height':900},java_script_enabled=False,
+                                locale='es-ES',reduced_motion='reduce',service_workers='block')
+    page=context.new_page();calls=[];measurements={'baseline_blob':baseline_blob}
+    def serve(route):
+        url=urlsplit(route.request.url);calls.append((route.request.method,url.path))
+        if url.netloc!='calendar.invalid':route.abort();return
+        if url.path in ('/before','/after'):
+            route.fulfill(status=200,content_type='text/html; charset=utf-8',body=markup[url.path[1:]]);return
+        asset=(ROOT/url.path.lstrip('/')).resolve()
+        if url.path.startswith('/static/') and asset.is_relative_to(ROOT/'static') and asset.is_file():
+            route.fulfill(status=200,content_type=mimetypes.guess_type(str(asset))[0] or 'application/octet-stream',body=asset.read_bytes());return
+        route.fulfill(status=200,content_type='text/plain',body='SIMULATED_QA asset absent')
+    page.route('**/*',serve)
+    try:
+        for version in ('before','after'):
+            page.goto('https://calendar.invalid/'+version)
+            first=page.locator('[data-v934-match-card]').first
+            assert page.locator('[data-v934-match-card]').count()==8
+            if version=='before':
+                assert page.locator('.v940-calendar-league[open]').count()==0
+                assert not first.is_visible()
+            else:
+                assert page.locator('.v940-calendar-league[open]').count()==1
+                assert first.is_visible()
+            measurements[version]={'first_card_box':first.bounding_box(),
+                                   'first_summary_box':page.locator('.v940-calendar-league > summary').first.bounding_box()}
+            page.screenshot(path=str(tmp_path/f'calendar-first-content-{version}-{width}.png'),full_page=True)
+        assert measurements['before']['first_card_box'] is None
+        assert measurements['after']['first_card_box'] is not None
+        assert all(method=='GET' and not path.startswith('/api/') for method,path in calls)
+        (tmp_path/f'calendar-first-content-{width}.json').write_text(json.dumps(measurements),encoding='utf-8')
+    finally:context.close()
+
+
 def wait_for_calendar_paint(page, javascript):
     if javascript:
         page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
