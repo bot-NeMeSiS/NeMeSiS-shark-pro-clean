@@ -65,7 +65,7 @@
     </aside>
   </section>
   {% else %}
-  <details class="v933-panel"{% if not data.get('provider_predictions') %} open{% endif %}><summary>Pronósticos editoriales SHARK · estado de esta consulta</summary>
+  <details class="v933-panel"{% if readiness.get('state') == 'membership_locked' %} open{% endif %}><summary>Pronósticos editoriales SHARK · estado de esta consulta</summary>
   <section class="ns-video-empty-dashboard ns-video-picks-empty" data-empty-dashboard="resolved">
     {% if readiness.get('state') == 'membership_locked' %}
       {{ empty_state('Acceso a pronósticos restringido', readiness.get('message'), 'Ver calendario', '/calendario', 'matches') }}

@@ -174,6 +174,10 @@ def test_forecast_quotes_are_actionable_in_the_current_customer_journey(customer
             'same_fixture_market_selection_quotes':3,'eligible_choices':len(offered),
             'editorial_approved_count':len(center['candidates']),'missing':gaps,
         }
+        empty=c.get('/picks?q=No-owned-fixture-has-this-name');assert empty.status_code==200
+        empty_body=empty.get_data(as_text=True)
+        assert 'No hay predicciones del proveedor disponibles para esta consulta' in empty_body
+        assert '<details class="v933-panel"><summary>Pronósticos editoriales SHARK' in empty_body
         for item in data['provider_opportunities']:
             assert item['quotes'] and all(leg['market']==item['forecast']['market'] and
                 leg['selection']==item['forecast']['selection'] for leg in item['quotes'])
@@ -300,6 +304,17 @@ def test_composed_quote_view_retains_vetoes_and_bounds_transfer(customer_cohort)
         assert service['provider_proposals']==[]
         service=store._provider_service(conn,user,at,filters={'date_mode':'today'})
         assert not service['provider_predictions']
+        conn.execute('SAVEPOINT own_quote_failure')
+        conn.execute('ALTER TABLE odds_snapshots RENAME COLUMN created_at TO own_missing_created_at')
+        service=store._provider_service(conn,user,at)
+        assert service['provider_read_state']=='READ_UNAVAILABLE'
+        assert len(service['provider_predictions'])==3
+        assert len(service['provider_opportunities'])==3
+        with p['a'].app.test_request_context('/picks'):
+            html=p['a'].app.jinja_env.get_template('components/provider_opportunities.html').render(service=service)
+        assert 'No hemos podido confirmar la lectura actual' in html
+        assert html.count('data-provider-match=')==3 and 'data-provider-valid-until=' not in html
+        conn.execute('ROLLBACK TO own_quote_failure');conn.execute('RELEASE own_quote_failure')
         conn.rollback()
 
 
@@ -321,6 +336,12 @@ def test_jornada_first_action_without_javascript(browser,customer_cohort,tmp_pat
         action.focus();assert action.evaluate('(e)=>e===document.activeElement')
         page.keyboard.press('Enter');page.wait_for_load_state('networkidle')
         assert page.locator('#combi-manual-builder input[name=pick_ids]:checked').count()==1
+        assert page.goto('http://jornada-owned.test/picks?q=No-owned-fixture-has-this-name',wait_until='networkidle').status==200
+        assert page.get_by_text('No hay predicciones del proveedor disponibles para esta consulta.',exact=False).is_visible()
+        assert not page.locator('[data-pick-readiness]').is_visible()
+        status=page.get_by_text('Pronósticos editoriales SHARK · estado de esta consulta',exact=True)
+        status.focus();page.keyboard.press('Enter')
+        assert page.locator('[data-pick-readiness]').is_visible()
         assert not errors
     finally:context.close()
 

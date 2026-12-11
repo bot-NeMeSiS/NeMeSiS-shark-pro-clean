@@ -561,6 +561,9 @@ def _provider_service(conn, user, now, *, filters=None):
     if day:
         try:datetime.strptime(day,'%Y-%m-%d')
         except ValueError:raise CombiError('INVALID_DATE','Selecciona una fecha válida.') from None
+    empty.update(provider_day=day,
+        provider_date_mode='explicit' if filters.get('day') else 'today' if filters.get('date_mode')=='today' else 'upcoming',
+        provider_query=text(filters.get('q'),100),provider_league=text(filters.get('league'),160))
     def scoped_native(db,match_id,at):
         row=db.execute('SELECT * FROM matches WHERE id=?',(match_id,)).fetchone()
         if row is None:return None
@@ -586,7 +589,10 @@ def _provider_service(conn, user, now, *, filters=None):
         bound=_bind_fixture_identity(conn,flat) if flat else []
     except (CombiError,sqlite3.Error,ValueError,TypeError,KeyError,AttributeError,RecursionError):
         if owned_transaction and not conn.in_transaction:raise
-        return {**empty,'provider_predictions':forecasts,'provider_read_state':'READ_UNAVAILABLE'}
+        return {**empty,'provider_predictions':forecasts,'provider_read_state':'READ_UNAVAILABLE',
+            'provider_opportunities':[{'forecast':f,'quotes':[],'state':'READ_UNAVAILABLE',
+                'match_url':'/match/'+f['match_id'],
+                'catalogue_url':'/combinadas?match_id='+f['match_id']} for f in forecasts]}
     # Current proof is operation-local. Keep it through ordering, then strip it
     # from every public leg; submitted IDs are verified again by normal preview.
     bound=[leg for leg in bound if leg.get('_verified_fixture_key')]

@@ -1,10 +1,9 @@
 """Historical render-elision control, with today's Jornada projection held equal."""
 from pathlib import Path
-from datetime import datetime, timezone
 import pytest
 from test_picks_read_path_efficiency import (
     _owned_supervisor, prepared_probe, shark_probe, measured_page,
-    business_state, assert_same_with_elapsed_age,
+    business_state, assert_same_with_elapsed_age, same_provider_read_cutoff,
 )
 
 PUBLISHED_BASE = "176a6eef4852bb2471011fda893845240232aade"
@@ -38,11 +37,7 @@ if _owned_supervisor:
         probe = prepared_probe
         app = probe["a"]
         client = app.app.test_client() if principal == "ANONYMOUS" else probe["login"](principal)[0]
-        from engines import client_combi_store as service
-        original_service=service.read_provider_service
-        cutoff=datetime.now(timezone.utc)
-        monkeypatch.setattr(service,'read_provider_service',lambda *args,**kwargs:
-            original_service(*args,**{**kwargs,'now':cutoff}))
+        same_provider_read_cutoff(monkeypatch)
         assert client.get("/picks", base_url="http://127.0.0.1").status_code == 200
         before = business_state(probe["path"])
         candidate, data, calls = measured_page(app, client)

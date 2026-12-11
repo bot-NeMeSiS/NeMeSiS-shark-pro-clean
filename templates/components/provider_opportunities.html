@@ -1,6 +1,7 @@
 {% from 'components/combi_quote_clock.html' import quote_clock_label %}
 <div data-combi-catalogue data-provider-opportunities>
 {% set opportunities = service.get('provider_opportunities') or [] %}
+{% if service.get('provider_read_state') == 'READ_UNAVAILABLE' %}<p role="status">No hemos podido confirmar la lectura actual de cuotas. Vuelve a revisar antes de preparar un borrador.</p>{% endif %}
 {% if opportunities %}
   <div class="ns-jornada-grid">
   {% for item in opportunities %}{% set forecast = item.forecast %}
@@ -29,6 +30,6 @@
     </article>
   {% endfor %}
   </div>
-{% else %}<p class="v933-safe-copy">No hay predicciones del proveedor disponibles para esta consulta. Consulta la agenda o cambia los filtros.</p>{% endif %}
+{% elif service.get('provider_read_state') != 'READ_UNAVAILABLE' %}<p class="v933-safe-copy">No hay predicciones del proveedor disponibles para esta consulta. Consulta la agenda o cambia los filtros.</p>{% endif %}
 {% include 'components/provider_proposals.html' %}
 </div>
