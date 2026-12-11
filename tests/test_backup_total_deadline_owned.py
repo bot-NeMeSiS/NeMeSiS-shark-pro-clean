@@ -220,6 +220,68 @@ def test_budget_spent_publishing_manifest_does_not_start_database_publication(ow
 def test_unproven_ok_cannot_authorize_the_daily_success_record(app_module,receipt):
     assert app_module._automatic_backup_succeeded(receipt) is False
 
+@pytest.mark.parametrize("receipt",[
+    {"backup_created":True},
+    {"ok":None,"backup_created":True},
+    {"ok":0,"backup_created":True},
+    {"ok":1,"backup_created":True},
+    {"ok":"true","backup_created":True},
+    {"ok":False,"backup_created":True},
+    {"ok":True,"backup_created":True},
+    {"ok":False,"backup_created":False},
+    {"ok":True,"backup_created":None},
+    {},
+    {"ok":True,"backup_created":1},
+    {"ok":None,"backup_created":False},
+])
+@pytest.mark.parametrize("existing_claim",[False,True])
+def test_stored_daily_success_distinguishes_uncertain_publication_from_retry(
+    app_module,monkeypatch,receipt,existing_claim,
+):
+    # Handler-level acceptance, not HTTP middleware coverage. All SQL is in the
+    # original supervisor-owned App DB; the physical backup boundary is replaced.
+    a=app_module;calls=[];recorded=[]
+    monkeypatch.setenv("AUTOMATION_SECRET","owned-backup-secret")
+    monkeypatch.setenv("DATA_BACKUP_ENABLED","1")
+    stored={"time":a.today_iso()+"T03:00:00+01:00","result":receipt}
+    monkeypatch.setattr(a,"automation_get",lambda key,default=None:
+        stored if key=="last_successful_data_backup_call" else default)
+    monkeypatch.setattr(a,"automation_safe_set",lambda key,value:recorded.append(key))
+    def uncertain(*args,**kwargs):
+        calls.append(kwargs)
+        return {"ok":False,"backup_created":None,"status":"OWNED_UNCERTAIN"}
+    monkeypatch.setattr(a,"create_sqlite_backup",uncertain)
+    with sqlite3.connect(a.DB_PATH) as conn:
+        a.ensure_automation_schema_conn(conn)
+        conn.execute("DELETE FROM automation_dedupe WHERE job_key='data_backup'")
+        if existing_claim:
+            assert a.v818_claim_dedupe(conn,"data_backup",
+                "v941:data_backup_lock:"+a.today_iso(),ttl_hours=1)
+        prior_claims=conn.execute("SELECT * FROM automation_dedupe WHERE job_key='data_backup'").fetchall()
+    def invoke():
+        with a.app.test_request_context("/api/automation/data-backup/run",method="POST",
+                headers={"X-Automation-Secret":"owned-backup-secret"}):
+            return a.api_automation_data_backup_run().get_json()
+    first=invoke();second=invoke()
+    proven=receipt.get("ok") is True and receipt.get("backup_created") is True
+    uncertain=not proven and receipt.get("backup_created") is not False
+    if proven:
+        assert first["status"]==second["status"]=="SKIPPED_ALREADY_DONE"
+    elif uncertain:
+        assert first["status"]==second["status"]=="SKIPPED_PRIOR_BACKUP_UNCERTAIN"
+        assert first["ok"] is False and first["backup_created"] is None
+    else:
+        assert first["status"]==("SKIPPED_ALREADY_RUNNING" if existing_claim else "OWNED_UNCERTAIN")
+        assert second["status"]=="SKIPPED_ALREADY_RUNNING"
+    attempted=not proven and not uncertain and not existing_claim
+    assert len(calls)==int(attempted)
+    with sqlite3.connect(a.DB_PATH) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM automation_dedupe WHERE job_key='data_backup'").fetchone()[0]==int(existing_claim or attempted)
+        if not attempted:
+            assert conn.execute("SELECT * FROM automation_dedupe WHERE job_key='data_backup'").fetchall()==prior_claims
+    assert "last_successful_data_backup_call" not in recorded
+    assert stored=={"time":a.today_iso()+"T03:00:00+01:00","result":receipt}
+
 def test_real_owned_producer_receipts_feed_the_strict_success_rule(own,app_module,monkeypatch):
     source,root=own
     complete=vault.create_sqlite_backup(source,root,"OWNED",backup_type="auto")

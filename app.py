@@ -37700,13 +37700,19 @@ def api_automation_data_backup_run():
     last_result = last_success.get("result") if isinstance(last_success.get("result"), dict) else {}
     already_done = (
         str(last_success.get("time") or "")[:10] == madrid_day
-        and last_result.get("ok") is not False
-        and last_result.get("backup_created") is True
+        and _automatic_backup_succeeded(last_result)
+    )
+    prior_publication_uncertain = (
+        str(last_success.get("time") or "")[:10] == madrid_day
+        and not already_done
+        and last_result.get("backup_created") is not False
     )
     if not env_bool("DATA_BACKUP_ENABLED", False):
         result = {"ok": True, "backup_created": False, "status": "DISABLED", "message": "DATA_BACKUP_ENABLED no está activo."}
     elif already_done:
         result = {"ok": True, "backup_created": False, "status": "SKIPPED_ALREADY_DONE", "message": "El backup diario ya fue creado y verificado para esta fecha Madrid."}
+    elif prior_publication_uncertain:
+        result = {"ok": False, "backup_created": None, "status": "SKIPPED_PRIOR_BACKUP_UNCERTAIN", "message": "El resultado de la copia anterior de hoy es incierto; no se inicia otra copia."}
     else:
         dedupe_key = f"v941:data_backup_lock:{madrid_day}"
         conn = sqlite3.connect(DB_PATH, timeout=2)
