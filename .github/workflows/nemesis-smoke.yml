@@ -317,6 +317,14 @@ jobs:
           do
             python tools/check_local_candidate.py "$test_file"
           done
+      - name: Retain owned Jornada viewport evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: owned-jornada-${{ github.run_id }}
+          path: data/local_dev/candidate-*/temp/**/jornada-*-nojs.png
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Run Sentinel boundary tests in fresh processes
         run: |
           set -e
