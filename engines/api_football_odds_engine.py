@@ -213,37 +213,40 @@ def _forecast_quote_targets(conn, now):
         columns = {row[1] for row in conn.execute('PRAGMA table_info(matches)')}
         native_fields = ('id','external_id','source','kickoff_iso','home_team_id','away_team_id',
                          'competition_id','league_id','season','home_team','away_team','status','raw_json')
+        has_state = _table_exists(conn, STATE_TABLE)
+        state_join = (' LEFT JOIN '+STATE_TABLE+' AS refresh ON refresh.fixture_id=substr(m.id,4)') if has_state else ''
+        state_projection = ',refresh.next_due_at AS hint_due,refresh.lease_until AS hint_lease' if has_state else ''
         projection = []
         for field in native_fields:
             if field not in columns:
                 continue
-            expression = field
+            expression = 'm.'+field
             if field == 'raw_json':
                 # Same Unicode/NUL transport bounds used by constructor admission.
-                expression = ("CASE WHEN typeof(raw_json)='text' AND length(CAST(raw_json AS BLOB))<=800000 "
-                              "AND length(raw_json)<=200000 AND instr(raw_json,char(0))=0 THEN raw_json END AS raw_json")
+                expression = ("CASE WHEN typeof(m.raw_json)='text' AND length(CAST(m.raw_json AS BLOB))<=800000 "
+                              "AND length(m.raw_json)<=200000 AND instr(m.raw_json,char(0))=0 THEN m.raw_json END AS raw_json")
             elif field in {'home_team','away_team'}:
-                expression = 'substr('+field+',1,161) AS '+field
+                expression = 'substr(m.'+field+',1,161) AS '+field
             projection.append(expression)
         def native_hint(db,match_id,at):
             if not isinstance(match_id,str) or not re.fullmatch(r'af-[1-9][0-9]{0,23}',match_id) or exhausted():
                 return None
-            rows = db.execute('SELECT '+','.join(projection)+' FROM matches WHERE id=? LIMIT 2',(match_id,)).fetchall()
-            return native_match(dict(rows[0]),at) if len(rows) == 1 else None
+            rows = db.execute('SELECT '+','.join(projection)+state_projection+
+                              ' FROM matches AS m'+state_join+' WHERE m.id=? LIMIT 2',(match_id,)).fetchall()
+            if len(rows) != 1:
+                return None
+            row = dict(rows[0])
+            # Filter within the existing top12 window before the reader returns
+            # six hints. A future due/lease must not consume a returned slot.
+            if has_state and any((_parse_stamp(row[field]) or at) > at for field in ('hint_due','hint_lease')):
+                return None
+            return native_match(row,at)
         records = _read_predictions_from_connection(conn,now=now,limit=6,native_reader=native_hint)
         if exhausted():
             return {}
         targets = {row['fixture_id']:row for row in records if (
             row.get('market') == '1X2' and row.get('selection') in {'1','X','2'}
             or row.get('market') == 'DOUBLE_CHANCE' and row.get('selection') in {'1X','X2','12'})}
-        if not targets or not _table_exists(conn, STATE_TABLE):
-            return targets
-        ids = tuple(targets)
-        states = conn.execute('SELECT fixture_id,next_due_at,lease_until FROM '+STATE_TABLE+
-                              ' WHERE fixture_id IN ('+','.join('?' for _ in ids)+')',ids).fetchall()
-        for row in states:
-            if any(((_parse_stamp(row[field]) or now) > now) for field in ('next_due_at','lease_until')):
-                targets.pop(row['fixture_id'],None)
         return targets
     except (sqlite3.Error,OSError,ValueError,TypeError,KeyError,AttributeError,RecursionError,CronTimeBudget):
         if owned_transaction and not conn.in_transaction:
