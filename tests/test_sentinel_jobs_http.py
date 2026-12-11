@@ -1,6 +1,8 @@
 import uuid
 
 import pytest
+from test_v1000_auth_layout_browser import auth_server
+from test_prediction_receipt_admin import _login
 
 
 @pytest.fixture(scope="module")
@@ -133,3 +135,59 @@ def test_disabled_outside_local_safe(runtime, monkeypatch):
     client = login(module)
     monkeypatch.setitem(module.app.config, "SENTINEL_JOBS_ENABLED", False)
     assert client.get("/api/admin/sentinel/jobs").status_code == 503
+
+
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
+def test_actual_admin_latest_company_read_never_creates_directories(
+        app_module, auth_server, monkeypatch, method):
+    from pathlib import Path
+    a, _database, _origin, users, password, _responses = auth_server
+    assert a is app_module
+    client = _login(a, users, password)
+    def forbidden(*args, **kwargs):
+        pytest.fail("Archived company reader attempted directory creation or a diagnostic")
+    monkeypatch.setattr(Path, "mkdir", forbidden)
+    monkeypatch.setattr(a, "run_continuous_sentinel_cycle", forbidden)
+    monkeypatch.setattr(a, "_v894_run_company_sentinel", forbidden)
+    response = client.open('/api/admin/autonomous-company-sentinel/latest-run', method=method)
+    assert response.status_code == 200
+    if method == 'GET':
+        assert response.json['ok'] is True
+        assert isinstance(response.json['latest_run'], dict)
+
+
+def test_company_status_missing_root_is_a_read_not_initialization(tmp_path, monkeypatch):
+    from pathlib import Path
+    from engines.autonomous_company_sentinel_engine import build_company_sentinel_status
+    root = tmp_path / 'not-initialized'
+    assert not root.exists()
+    def forbidden(*args, **kwargs):
+        pytest.fail("Status read attempted initialization")
+    monkeypatch.setattr(Path, 'mkdir', forbidden)
+    result = build_company_sentinel_status('OWNED', root)
+    assert result['latest_run'] == {}
+    assert not root.exists()
+
+
+def test_company_status_preserves_archived_receipt_and_explicit_writer_paths(tmp_path, monkeypatch):
+    import json
+    from pathlib import Path
+    from engines.autonomous_company_sentinel_engine import (
+        build_company_sentinel_status, ensure_company_sentinel_dirs,
+    )
+    root = tmp_path / 'owned-project'
+    dirs = ensure_company_sentinel_dirs(root)
+    assert dirs['base'] == root / 'data/runtime/autonomous_company_sentinel'
+    assert all(path.is_dir() for path in dirs.values())
+    latest = {'run_id':'ACS-OWNED', 'timestamp_madrid':'2026-12-10T12:34:56+01:00',
+              'status':'completed_diagnostic_only'}
+    archive = dirs['base'] / 'latest_run.json'
+    archive.write_text(json.dumps(latest), encoding='utf-8')
+    before = {str(path.relative_to(root)):path.read_bytes() for path in root.rglob('*') if path.is_file()}
+    def forbidden(*args, **kwargs):
+        pytest.fail("Read changed the archived filesystem")
+    monkeypatch.setattr(Path, 'mkdir', forbidden)
+    monkeypatch.setattr(Path, 'write_text', forbidden)
+    result = build_company_sentinel_status('OWNED', root)
+    assert result['latest_run'] == latest
+    assert {str(path.relative_to(root)):path.read_bytes() for path in root.rglob('*') if path.is_file()} == before
