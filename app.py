@@ -14803,7 +14803,7 @@ def _v999_authorized_snapshot_picks(items, user=None, *, active_only=False):
             and (not active_only or allowed[str(item.get("id"))] == "published")]
 
 
-def shark_briefing(sports_summary=None):
+def shark_briefing(sports_summary=None, *, _assistant_summary_only=False):
     sports_summary = sports_summary if isinstance(sports_summary, dict) else get_public_home_sports_summary()
     sports_metrics = build_sports_metrics_contract(sports_summary)
     today_matches = list(sports_summary.get("valid_matches_today") or [])
@@ -14816,6 +14816,22 @@ def shark_briefing(sports_summary=None):
     quality_groups = split_picks_by_quality(all_picks)
     picks = [p for p in active_candidates if permitted.get(str(p.get("id"))) == "published"][:8]
     imported_real = [m for m in today_matches if "seed" not in str(m.get("source") or "").lower()]
+    summary = {
+        "matches_today": sports_metrics["matches_today"],
+        "matches_available": sports_metrics["matches_available"],
+        "real_or_imported_matches": len(imported_real),
+        "live_now": sports_metrics["live_confirmed"],
+        "picks_ready": sports_metrics["picks_ready"],
+        "picks_study": len(quality_groups.get("study", [])),
+        "coverage": "football-first",
+        "snapshot_id": sports_metrics["snapshot_id"],
+        "scope": sports_metrics["scope"],
+        "generated_at_madrid": sports_metrics["generated_at_madrid"],
+    }
+    if _assistant_summary_only:
+        # The page's assistant consumes only these two values. Keep metrics and
+        # permission reads above fresh; do not build discarded legacy context.
+        return {"time": now_iso(), "summary": summary}
     explained = []
     for pick in picks:
         pick = normalize_pick_row(pick)
@@ -14840,23 +14856,11 @@ def shark_briefing(sports_summary=None):
     context["favorite_leagues"] = [f for f in get_favorites("league")]
     context["quality_groups"] = {k: len(v or []) for k, v in quality_groups.items()}
     ready_count = sports_metrics["picks_ready"]
-    study_count = len(quality_groups.get("study", []))
     return {
         "time": now_iso(),
         "profile": profile,
         "context": context,
-        "summary": {
-            "matches_today": sports_metrics["matches_today"],
-            "matches_available": sports_metrics["matches_available"],
-            "real_or_imported_matches": len(imported_real),
-            "live_now": sports_metrics["live_confirmed"],
-            "picks_ready": sports_metrics["picks_ready"],
-            "picks_study": study_count,
-            "coverage": "football-first",
-            "snapshot_id": sports_metrics["snapshot_id"],
-            "scope": sports_metrics["scope"],
-            "generated_at_madrid": sports_metrics["generated_at_madrid"],
-        },
+        "summary": summary,
         "risk": {
             "level": "CONTROLADO" if ready_count <= 3 else "MEDIO",
             "note": "SHARK prioriza picks con cuota real, selección clara, riesgo explicado y stake bajo antes que volumen.",
@@ -28700,7 +28704,7 @@ def shark_page():
     _v999_shark_record_phase("admission", started)
     briefing = timed_phase(
         "briefing",
-        lambda: v931_safe_context(request.path, "briefing", lambda: shark_briefing(summary), {}),
+        lambda: v931_safe_context(request.path, "briefing", lambda: shark_briefing(summary, _assistant_summary_only=True), {}),
     )
     data["briefing"] = briefing
     started = time.perf_counter()

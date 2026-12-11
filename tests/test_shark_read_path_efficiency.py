@@ -330,6 +330,62 @@ def _observe_page_builders(a, monkeypatch):
     monkeypatch.setattr(a, "get_v935_customer_trust_context", observed_trust)
     return observed
 
+@pytest.mark.parametrize("plan",["FREE","PRO","ELITE"])
+def test_real_page_briefing_builds_only_what_the_assistant_consumes(prepared_probe,monkeypatch,plan):
+    a=prepared_probe["a"];client,_=prepared_probe["login"](plan)
+    original=a.shark_briefing;active=[];calls=[]
+    stamp=a.now_iso();monkeypatch.setattr(a,"now_iso",lambda:stamp)
+    def observe(name):
+        target=getattr(a,name)
+        @wraps(target)
+        def wrapped(*args,**kwargs):
+            if active:active[-1][name]+=1
+            return target(*args,**kwargs)
+        monkeypatch.setattr(a,name,wrapped)
+    names=("get_favorites","build_shark_context","normalize_pick_row","explain_pick_risk",
+           "build_sports_metrics_contract","_v999_snapshot_pick_permissions")
+    for name in names:observe(name)
+    @wraps(original)
+    def briefing(*args,**kwargs):
+        call={name:0 for name in names};active.append(call);calls.append(call)
+        try:
+            call["input"]=args[0] if args else None
+            call["result"]=original(*args,**kwargs)
+            return call["result"]
+        finally:active.pop()
+    monkeypatch.setattr(a,"shark_briefing",briefing)
+    rendered=_observe_page_builders(a,monkeypatch)
+    before=prepared_probe["quota_count"](prepared_probe["users"][plan][0])
+    with client:
+        response=client.get("/shark",base_url="http://127.0.0.1",query_string={"q":"favoritos"})
+        assert response.status_code==200
+        assert len(calls)==1
+        page=calls[0]
+        assert page["get_favorites"]==page["build_shark_context"]==0
+        assert page["normalize_pick_row"]==page["explain_pick_risk"]==0
+        assert page["build_sports_metrics_contract"]==page["_v999_snapshot_pick_permissions"]==1
+        assert set(page["result"])=={"summary","time"}
+        # Compare with the real default builder under the same retained request,
+        # prepared snapshot, session authority and owned fixed receipt clock.
+        full=briefing(page["input"])
+        assert {key:full[key] for key in ("summary","time")}==page["result"]
+        assert {"context","explained_picks","picks","risk","profile"}<=set(full)
+        assert calls[-1]["get_favorites"]==2 and calls[-1]["build_shark_context"]==1
+        assistant=rendered["render"][0]["data"]["shark_assistant"]
+        assert assistant["context"]["briefing"]==page["result"]
+        assert assistant["execution_source"]=="LOCAL" and assistant["generation_enabled"] is False
+        assert assistant["context"]["collections"]["favorites"]["state"] in {"AVAILABLE","EMPTY"}
+        api=client.get("/api/shark/briefing",base_url="http://127.0.0.1",
+            query_string={"_assistant_summary_only":"true"})
+        assert api.status_code==200
+        assert {"context","explained_picks","picks","risk","profile"}<=set(api.get_json()["briefing"])
+        # The default API also builds its own summary, including that summary's
+        # existing favorites read; a query argument cannot select the fast path.
+        assert calls[-1]["get_favorites"]==3 and calls[-1]["build_shark_context"]==1
+        assert calls[-1]["build_sports_metrics_contract"]==2
+        assert calls[-1]["_v999_snapshot_pick_permissions"]==1
+    assert prepared_probe["quota_count"](prepared_probe["users"][plan][0])==before
+
 
 def _assert_page_reuses_compact_values(observed, count):
     assert len(observed["compact"]) == len(observed["render"]) == count
