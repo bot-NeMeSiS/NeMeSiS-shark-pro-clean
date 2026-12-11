@@ -1,5 +1,6 @@
-"""Actual Picks HTML/authorization equivalence against published176a6eef route."""
+"""Historical render-elision control, with today's Jornada projection held equal."""
 from pathlib import Path
+from datetime import datetime, timezone
 import pytest
 from test_picks_read_path_efficiency import (
     _owned_supervisor, prepared_probe, shark_probe, measured_page,
@@ -14,7 +15,20 @@ def published_route(app):
     # Defining the exact old function neither registers a route nor replaces any
     # principal/SQL/builder results. Flask's real request guards still run.
     local = {}
-    exec(compile(PUBLISHED_ROUTE_SOURCE, "<published-picks-176a6eef>", "exec"), app.__dict__, local)
+    # Keep the historical removed-work control intact. The new, separately
+    # tested product projection must be present on both sides: comparing a new
+    # feature to a route predating that feature would test the wrong invariant.
+    addition='''    if user.get("id") and prediction_membership_allows(get_user_membership(user), "PRO"):
+        from engines.client_combi_store import read_provider_service, CombiError
+        try:
+            data.update(read_provider_service(DB_PATH,user["id"],filters={
+                k:request.args.get(k,'')[:160] for k in ('q','day','date_mode','league')}))
+        except (CombiError,ValueError,TypeError,KeyError):
+            data["provider_read_state"]="READ_UNAVAILABLE"
+'''
+    source=PUBLISHED_ROUTE_SOURCE.replace('    return render_template("picks.html", data=data)',
+        addition+'    return render_template("picks.html", data=data)')
+    exec(compile(source, "<published-elision-control-with-current-jornada>", "exec"), app.__dict__, local)
     return local["picks_page"]
 
 
@@ -24,6 +38,11 @@ if _owned_supervisor:
         probe = prepared_probe
         app = probe["a"]
         client = app.app.test_client() if principal == "ANONYMOUS" else probe["login"](principal)[0]
+        from engines import client_combi_store as service
+        original_service=service.read_provider_service
+        cutoff=datetime.now(timezone.utc)
+        monkeypatch.setattr(service,'read_provider_service',lambda *args,**kwargs:
+            original_service(*args,**{**kwargs,'now':cutoff}))
         assert client.get("/picks", base_url="http://127.0.0.1").status_code == 200
         before = business_state(probe["path"])
         candidate, data, calls = measured_page(app, client)
