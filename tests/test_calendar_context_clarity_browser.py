@@ -223,3 +223,80 @@ def test_calendar_order_context_and_get_continuity(browser,app_module,width,lang
         assert all(method=='GET' and not path.startswith('/api/') for method,path in calls)
         assert not errors
     finally:context.close()
+
+@pytest.mark.parametrize('javascript',[True,False])
+def test_first_fixture_is_actionable_in_observed_desktop_viewport(
+        browser,app_module,javascript,tmp_path):
+    """Own270-fixture/120-competition cohort; no production requests or scroll."""
+    from flask import render_template
+    import json
+    day=app_module.today_iso(0)
+    rows=[]
+    for index in range(270):
+        rows.append({
+            'id':f'first-viewport-{index}','match_id':f'first-viewport-{index}',
+            'match_date':day,'kickoff_time':'23:59',
+            'home_team':f'Club QA {index}','away_team':'Visitante QA',
+            'competition_name':f'Liga QA {index%120:03d}','country':'España',
+            'source':'fixture-test','v935_lifecycle':'UPCOMING',
+            'home_score':'','away_score':'',
+        })
+    summary={
+        'all_valid_matches':rows,'valid_upcoming_matches':rows,
+        'valid_matches_available':rows,'valid_matches_today':rows,
+        'valid_live_events':[],'finished_matches':[],'valid_active_picks':[],
+        'incident_matches':[],'incomplete_matches':[],
+    }
+    with app_module.app.test_request_context('/calendario?lane=today'):
+        cal=app_module.v940_calendar_context(summary,'today')
+        params={'data':{'calendar':cal,'v925_calendar':{'has_real_data':True}},
+                'current_user':None}
+        app_module.app.update_template_context(params)
+        markup=render_template('calendar.html',**params)
+    context=browser.new_context(viewport={'width':1345,'height':599},
+                               java_script_enabled=javascript,locale='es-ES',
+                               reduced_motion='reduce',service_workers='block')
+    page=context.new_page();calls=[]
+    def serve(route):
+        url=urlsplit(route.request.url);calls.append((route.request.method,url.path))
+        if url.netloc!='calendar.invalid':route.abort();return
+        if url.path=='/calendario':
+            route.fulfill(status=200,content_type='text/html; charset=utf-8',body=markup);return
+        asset=(ROOT/url.path.lstrip('/')).resolve()
+        if url.path.startswith('/static/') and asset.is_relative_to(ROOT/'static') and asset.is_file():
+            route.fulfill(status=200,content_type=mimetypes.guess_type(str(asset))[0] or 'application/octet-stream',
+                          body=asset.read_bytes());return
+        route.fulfill(status=200,content_type='text/plain',body='SIMULATED_QA asset absent')
+    page.route('**/*',serve)
+    try:
+        page.goto('https://calendar.invalid/calendario?lane=today')
+        wait_for_calendar_paint(page,javascript)
+        assert page.locator('[data-v934-match-card]').count()==270
+        assert page.locator('.v940-calendar-league').count()==120
+        first=page.locator('.v940-calendar-league[open] [data-v934-match-card]').first
+        box=first.bounding_box()
+        observed={'viewport':page.viewport_size,'first_card':box,'javascript':javascript,
+                  'scroll':page.evaluate('scrollY') if javascript else 'not_evaluated'}
+        (tmp_path/f'calendar-first-viewport-{javascript}.json').write_text(json.dumps(observed),encoding='utf-8')
+        page.screenshot(path=str(tmp_path/f'calendar-first-viewport-{javascript}.png'))
+        assert box is not None
+        assert 0<=box['y'] and box['y']+box['height']<=599, observed
+        explorer=page.locator('.ns-calendar-more-views')
+        explorer.locator(':scope > summary').focus();page.keyboard.press('Enter')
+        primary=explorer.locator('.v959-calendar-primary-competition-nav a')
+        remaining=explorer.locator('[data-v959-more-competitions]')
+        assert primary.count()==6
+        assert remaining.locator('a').count()==114
+        assert primary.first.is_visible() and not remaining.locator('a').first.is_visible()
+        remaining.locator(':scope > summary').focus();page.keyboard.press('Enter')
+        assert remaining.locator('a').last.is_visible()
+        target=remaining.locator('a').last.get_attribute('href')[1:]
+        remaining.locator('a').last.focus();page.keyboard.press('Enter')
+        target_group=page.locator('details[id='+json.dumps(target)+']')
+        if target_group.get_attribute('open') is None:
+            target_group.locator(':scope > summary').focus();page.keyboard.press('Enter')
+        assert target_group.get_attribute('open') is not None
+        assert target_group.locator('[data-v934-match-card]').first.is_visible()
+        assert page.locator('[data-v934-match-card]').count()==270
+        assert all(method=='GET' and not path.startswith('/api/') for method,path in calls)
+    finally:context.close()

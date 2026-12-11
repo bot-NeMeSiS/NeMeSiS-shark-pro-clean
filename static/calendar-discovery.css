@@ -104,8 +104,20 @@ body.ns-app[data-v928-shell="true"] .v933-page[data-calendar-discovery="v1"] .v9
 [data-calendar-discovery="v1"] .v940-calendar-position[hidden] { display: none; }
 @media (min-width: 761px) {
   body.ns-app[data-v928-shell="true"] .v933-page[data-calendar-discovery="v1"] .v940-calendar-command { grid-template-columns: minmax(0,1fr) auto; }
+  /* The closed native filter stays beside the primary controls; opening it
+     retains its full-width row without changing values or submission. */
+  [data-calendar-discovery="v1"] .v940-calendar-filter-form {
+    grid-template-columns: minmax(0,1fr) minmax(175px,220px) auto auto !important;
+  }
+  [data-calendar-discovery="v1"] .v940-calendar-advanced:not([open]) {
+    grid-column: 4; grid-row: 1; align-self: center;
+  }
+  [data-calendar-discovery="v1"] .v940-calendar-advanced[open] {
+    grid-column: 1 / -1; grid-row: 2;
+  }
+
   [data-calendar-discovery="v1"] .ns-calendar-more-views { grid-column: 2 !important; grid-row: 2 !important; }
-  [data-calendar-discovery="v1"] .ns-calendar-more-views[open] { grid-column: 1 / -1 !important; grid-row: 3 !important; }
+  [data-calendar-discovery="v1"] .ns-calendar-more-views[open] { display: block; grid-column: 1 / -1 !important; grid-row: 3 !important; }
 }
 @media (max-width: 760px) {
   [data-calendar-discovery="v1"] .v940-calendar-filter-form { grid-template-columns: minmax(0,1fr) auto !important; }
@@ -192,6 +204,24 @@ body.ns-app[data-v928-shell="true"] .v933-page[data-calendar-discovery="v1"] .v9
   }
   body.ns-app .v933-page.v940-calendar-experience[data-calendar-discovery="v1"] .v940-calendar-command {
     padding-block: 6px;
+  }
+}
+
+/* On wide screens, the title and primary view links share one row. All later
+   calendar regions still span the page; the sticky context remains intact. */
+@media (min-width: 1200px) {
+  body.ns-app .v933-page[data-calendar-discovery="v1"] {
+    grid-template-columns: minmax(0,1fr) max-content;
+    column-gap: 16px;
+  }
+  [data-calendar-discovery="v1"] > .v933-page-header {
+    grid-column: 1; grid-row: 1;
+  }
+  [data-calendar-discovery="v1"] > .v940-results-calendar-tabs {
+    grid-column: 2; grid-row: 1; align-self: center;
+  }
+  [data-calendar-discovery="v1"] > :not(.v933-page-header):not(.v940-results-calendar-tabs) {
+    grid-column: 1 / -1;
   }
 }
 

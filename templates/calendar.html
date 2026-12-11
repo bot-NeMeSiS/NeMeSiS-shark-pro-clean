@@ -4,7 +4,7 @@
 {% from "components/v937_sports_lifecycle.html" import lifecycle_story %}
 {% from "components/sports_search.html" import suggestions with context %}
 {% block content %}
-<link rel="stylesheet" href="{{ url_for('static', filename='calendar-discovery.css') }}?v=calendar-discovery-12-surfaces-1">
+<link rel="stylesheet" href="{{ url_for('static', filename='calendar-discovery.css') }}?v=calendar-discovery-13-first-viewport-1">
 <link rel="stylesheet" href="{{ url_for('static', filename='competition-grouping.css') }}?v={{ app_version }}-1">
 {# Standalone delivery: existing catalogue for labels; one page-owned status message. #}
 {% set pending_copy = {'es': 'Cambios sin aplicar. Pulsa Encontrar partidos.', 'en': 'Changes not applied. Select Find matches.', 'fr': 'Modifications non appliquées. Choisissez Trouver des matchs.'} %}
@@ -129,6 +129,39 @@
       <summary>{{ ui('Más opciones') }}</summary>
       {{ filter_tabs((calendar.get('tabs') or [])|rejectattr('key', 'in', ['today', 'tomorrow'])|list, lane) }}
       <div class="client-sports-subviews" aria-label="{{ ui('Explorar datos deportivos') }}"><a href="/competiciones">{{ ui('Competiciones') }}</a><a href="/mercados">{{ ui('Mercados') }}</a></div>
+      {# The optional explorer keeps every original competition anchor. #}
+      {% for day in day_groups %}
+        {% set competition_navigation = day.get('league_navigation') or [] %}
+        {% if competition_navigation|length > 1 %}
+        {% if day_groups|length > 1 %}<h3>{{ ui_calendar_date(day.get('date'), detail=true) }}</h3>{% endif %}
+        {% if competition_navigation|length > 12 %}
+        <div class="v959-calendar-league-navigation" data-v959-competition-navigation>
+          <nav class="v940-calendar-league-index v959-calendar-primary-competition-nav" aria-label="{{ ui('Competiciones principales de {date}', date=ui_calendar_date(day.get('date'))) }}">
+            {% for item in competition_navigation[:6] %}
+            <a href="{{ item.get('href') }}" data-v940-scroll-link>{{ item.get('label') }} <small>{{ item.get('count') }}</small></a>
+            {% endfor %}
+          </nav>
+          <details class="v959-calendar-more-competitions" data-v959-more-competitions>
+            <summary data-v959-competition-overflow-count="{{ competition_navigation|length - 6 }}">
+              <span class="v959-competition-overflow-label v959-competition-overflow-label--closed">{{ ui_plural('Ver {count} competición más', 'Ver {count} competiciones más', competition_navigation|length - 6) }}</span>
+              <span class="v959-competition-overflow-label v959-competition-overflow-label--open">{{ ui('Mostrar menos competiciones') }}</span>
+            </summary>
+            <nav class="v940-calendar-league-index v959-calendar-overflow-competition-nav" aria-label="{{ ui('Más competiciones de {date}', date=ui_calendar_date(day.get('date'))) }}">
+              {% for item in competition_navigation[6:] %}
+              <a href="{{ item.get('href') }}" data-v940-scroll-link>{{ item.get('label') }} <small>{{ item.get('count') }}</small></a>
+              {% endfor %}
+            </nav>
+          </details>
+        </div>
+        {% else %}
+        <nav class="v940-calendar-league-index" aria-label="{{ ui('Competiciones de {date}', date=ui_calendar_date(day.get('date'))) }}">
+          {% for item in competition_navigation %}
+          <a href="{{ item.get('href') }}" data-v940-scroll-link>{{ item.get('label') }} <small>{{ item.get('count') }}</small></a>
+          {% endfor %}
+        </nav>
+        {% endif %}
+        {% endif %}
+      {% endfor %}
     </details>
 
     <div class="v940-calendar-command-section">
@@ -220,35 +253,6 @@
                data-v940-context-label="{{ day.get('context_label') }}">
         {% set day_count = day.get('matches_count') or day.get('total') or 0 %}
         {{ section_header(ui_calendar_date(day.get('date'), detail=true), '') }}
-        {% set competition_navigation = day.get('league_navigation') or [] %}
-        {% if competition_navigation|length > 1 %}
-        {% if competition_navigation|length > 12 %}
-        <div class="v959-calendar-league-navigation" data-v959-competition-navigation>
-          <nav class="v940-calendar-league-index v959-calendar-primary-competition-nav" aria-label="{{ ui('Competiciones principales de {date}', date=ui_calendar_date(day.get('date'))) }}">
-            {% for item in competition_navigation[:6] %}
-            <a href="{{ item.get('href') }}" data-v940-scroll-link>{{ item.get('label') }} <small>{{ item.get('count') }}</small></a>
-            {% endfor %}
-          </nav>
-          <details class="v959-calendar-more-competitions" data-v959-more-competitions>
-            <summary data-v959-competition-overflow-count="{{ competition_navigation|length - 6 }}">
-              <span class="v959-competition-overflow-label v959-competition-overflow-label--closed">{{ ui_plural('Ver {count} competición más', 'Ver {count} competiciones más', competition_navigation|length - 6) }}</span>
-              <span class="v959-competition-overflow-label v959-competition-overflow-label--open">{{ ui('Mostrar menos competiciones') }}</span>
-            </summary>
-            <nav class="v940-calendar-league-index v959-calendar-overflow-competition-nav" aria-label="{{ ui('Más competiciones de {date}', date=ui_calendar_date(day.get('date'))) }}">
-              {% for item in competition_navigation[6:] %}
-              <a href="{{ item.get('href') }}" data-v940-scroll-link>{{ item.get('label') }} <small>{{ item.get('count') }}</small></a>
-              {% endfor %}
-            </nav>
-          </details>
-        </div>
-        {% else %}
-        <nav class="v940-calendar-league-index" aria-label="{{ ui('Competiciones de {date}', date=ui_calendar_date(day.get('date'))) }}">
-          {% for item in competition_navigation %}
-          <a href="{{ item.get('href') }}" data-v940-scroll-link>{{ item.get('label') }} <small>{{ item.get('count') }}</small></a>
-          {% endfor %}
-        </nav>
-        {% endif %}
-        {% endif %}
         {% for collection in day.get('league_sections') or [] %}
         <section class="v940-calendar-competition-section v940-calendar-competition-section--{{ collection.get('kind') }}" data-calendar-competition-group="{{ collection.get('key') }}">
           <header class="v940-calendar-competition-heading">
