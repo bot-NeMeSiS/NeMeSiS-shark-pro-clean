@@ -210,3 +210,115 @@ def test_missing_forecast_store_is_read_only_ordinary_fallback(current_forecast)
         assert odds._forecast_quote_targets(conn,at)=={}
         assert conn.total_changes==before
         assert conn.execute("SELECT 1 FROM sqlite_master WHERE name=?",(prediction.TABLE,)).fetchone() is None
+
+def _seven_forecast_window(path,at,count=7):
+    with sqlite3.connect(path) as conn:
+        conn.row_factory=sqlite3.Row
+        prediction.ensure_schema(conn);odds._ensure_schema(conn)
+        for index in range(count):
+            fid=970601+index;value=fixture_payload(fid,status='NS')
+            value['fixture']['date']=(at+timedelta(hours=2)).isoformat()
+            value['league']['season']=at.year
+            value['goals']={'home':None,'away':None}
+            assert live._upsert_fixture(conn,value)==1
+            row=dict(conn.execute('SELECT * FROM matches WHERE id=?',('af-'+str(fid),)).fetchone())
+            subject=prediction.native_match(row,at);assert subject is not None
+            item={'teams':value['teams'],'league':value['league'],'predictions':{
+                'winner':{'id':value['teams']['home']['id']},'win_or_draw':False,
+                'percent':{'home':'50%','draw':'30%','away':'20%'}}}
+            status,forecast=prediction.parse_response({'ok':True,'response':[item],
+                'raw':{'get':'predictions','parameters':{'fixture':str(fid)},'errors':[]}},subject)
+            assert status=='AVAILABLE'
+            packed=prediction.packed({'contract':prediction.CONTRACT,'identity':subject,'forecast':forecast})
+            conn.execute('INSERT INTO '+prediction.TABLE+'(fixture_id,match_id,identity_json,received_at,status,forecast_json,payload_hash) VALUES(?,?,?,?,?,?,?)',
+                (str(fid),subject['match_id'],prediction.packed(subject),(at-timedelta(minutes=index+1)).isoformat(),status,packed,prediction.hashlib.sha256(packed.encode()).hexdigest()))
+
+@pytest.mark.parametrize('field',['next_due_at','lease_until'])
+def test_six_not_due_forecasts_do_not_hide_seventh_due_hint(statistics_db,field):
+    at=datetime(2026,12,11,12,tzinfo=timezone.utc)
+    _seven_forecast_window(statistics_db,at)
+    with sqlite3.connect(statistics_db) as conn:
+        conn.row_factory=sqlite3.Row
+        for fid in range(970601,970607):
+            conn.execute('INSERT INTO '+odds.STATE_TABLE+'(fixture_id,status,'+field+') VALUES(?,?,?)',
+                (str(fid),'AVAILABLE',(at+timedelta(hours=1)).isoformat()))
+        conn.commit();before=conn.total_changes
+        client_before=prediction._read_predictions_from_connection(conn,now=at)
+        assert [x['fixture_id'] for x in client_before]==[str(fid) for fid in range(970601,970607)]
+        assert set(odds._forecast_quote_targets(conn,at))=={'970607'}
+        assert prediction._read_predictions_from_connection(conn,now=at)==client_before
+        assert conn.total_changes==before and not conn.in_transaction
+
+@pytest.mark.parametrize('field',['next_due_at','lease_until'])
+@pytest.mark.parametrize('stamp,blocked',[
+    ('2026-12-11T13:00:00+00:00',True),
+    ('2026-12-11T15:00:00+02:00',True),
+    ('2026-12-11T12:00:00.000001+00:00',True),
+    ('2026-12-11T12:00:00+00:00',False),
+    ('2026-12-11T11:59:59+00:00',False),
+    ('2026-12-11T13:00:00',False),
+    ('invalid',False),(None,False),(b'2026-12-11T13:00:00Z',False),
+])
+def test_hint_window_preserves_original_strict_clock_semantics(statistics_db,field,stamp,blocked):
+    at=datetime(2026,12,11,12,tzinfo=timezone.utc)
+    _seven_forecast_window(statistics_db,at)
+    with sqlite3.connect(statistics_db) as conn:
+        conn.row_factory=sqlite3.Row
+        for fid in range(970601,970607):
+            conn.execute('INSERT INTO '+odds.STATE_TABLE+'(fixture_id,status,'+field+') VALUES(?,?,?)',
+                (str(fid),'AVAILABLE',stamp))
+        conn.commit();before=conn.total_changes
+        assert set(odds._forecast_quote_targets(conn,at))==(
+            {'970607'} if blocked else {str(fid) for fid in range(970601,970607)})
+        assert conn.total_changes==before and not conn.in_transaction
+
+def test_scheduler_keeps_top_twelve_read_and_six_result_bounds(statistics_db):
+    at=datetime(2026,12,11,12,tzinfo=timezone.utc)
+    _seven_forecast_window(statistics_db,at,count=13)
+    with sqlite3.connect(statistics_db) as conn:
+        conn.row_factory=sqlite3.Row
+        assert len(prediction._read_predictions_from_connection(conn,now=at,match_id='af-970613'))==1
+        for fid in range(970601,970613):
+            conn.execute('INSERT INTO '+odds.STATE_TABLE+'(fixture_id,status,next_due_at) VALUES(?,?,?)',
+                (str(fid),'AVAILABLE',(at+timedelta(hours=1)).isoformat()))
+        conn.commit();reads=[];conn.set_trace_callback(reads.append)
+        assert odds._forecast_quote_targets(conn,at)=={}
+        native_reads=[sql for sql in reads if 'WHERE m.id=' in sql]
+        assert len(native_reads)<=12 and all('af-970613' not in sql for sql in native_reads)
+        conn.set_trace_callback(None)
+        conn.execute('DROP TABLE '+odds.STATE_TABLE);conn.commit();before=conn.total_changes
+        assert len(odds._forecast_quote_targets(conn,at))==6
+        assert conn.total_changes==before
+        assert conn.execute("SELECT 1 FROM sqlite_master WHERE name=?",(odds.STATE_TABLE,)).fetchone() is None
+
+def test_due_seventh_uses_one_existing_slot_and_claim_rereads_future_state(statistics_db,monkeypatch):
+    at=datetime(2026,12,11,12,tzinfo=timezone.utc)
+    _seven_forecast_window(statistics_db,at)
+    with sqlite3.connect(statistics_db) as conn:
+        conn.row_factory=sqlite3.Row
+        for fid in range(970601,970607):
+            conn.execute('INSERT INTO '+odds.STATE_TABLE+'(fixture_id,status,next_due_at) VALUES(?,?,?)',
+                (str(fid),'AVAILABLE',(at+timedelta(hours=1)).isoformat()))
+        conn.commit()
+        candidates=odds._candidates(conn,at,14)
+        assert '970607' in {row['fixture_id'] for row in candidates}
+    # Another writer defers the subject after discovery, before BEGIN IMMEDIATE.
+    with sqlite3.connect(statistics_db) as writer:
+        writer.execute('INSERT INTO '+odds.STATE_TABLE+'(fixture_id,status,lease_until) VALUES(?,?,?)',
+            ('970607','FETCHING',(at+timedelta(minutes=1)).isoformat()))
+    with sqlite3.connect(statistics_db) as conn:
+        conn.row_factory=sqlite3.Row
+        before=conn.execute('SELECT COUNT(*) FROM '+odds.DAILY_TABLE).fetchone()[0]
+        assert odds._claim(conn,candidates,odds._settings(ENV,2),ENV,at)[0]==[]
+        assert not conn.in_transaction
+        assert conn.execute('SELECT COUNT(*) FROM '+odds.DAILY_TABLE).fetchone()[0]==before
+        conn.execute('DELETE FROM '+odds.STATE_TABLE+" WHERE fixture_id='970607'");conn.commit()
+    monkeypatch.setattr(odds,'_now',lambda:at);calls=[]
+    def fake(endpoint,params,timeout):
+        calls.append((endpoint,params));return payload(fixture_id=int(params['fixture']),update=odds._stamp(at))
+    result=odds.refresh_api_football_odds_if_due(statistics_db,env=ENV,transport=fake)
+    assert calls==[('odds',{'fixture':'970607'})] and result['external_calls']==1
+    with sqlite3.connect(statistics_db) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM odds_snapshots WHERE match_id='af-970607'").fetchone()[0]==1
+        assert conn.execute('SELECT COUNT(*) FROM '+odds.STATE_TABLE+' WHERE next_due_at=?',
+            ((at+timedelta(hours=1)).isoformat(),)).fetchone()[0]==6
