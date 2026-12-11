@@ -316,6 +316,25 @@ def build_workflow_summary(version: str = "", sentinel_result: dict[str, Any] | 
     return build_workflow_from_sentinel_result(sentinel_result, version)
 
 
+def build_workflow_read_summary(version: str = "") -> dict[str, Any]:
+    """Legacy readers have no admitted archived CSL result to project.
+
+    Static workflow guidance is available, but empty placeholders must not
+    certify a completed scan or borrow an ACS/company or NWR aggregate receipt.
+    Explicit diagnostic callers continue using build_workflow_summary.
+    """
+    workflow = build_workflow_summary(version)
+    workflow["workflow_status"] = "unavailable"
+    workflow["suggested_next_version"] = None
+    workflow["summary"] = {key: None for key in workflow["summary"]}
+    workflow["observation"] = {
+        "state": "UNKNOWN", "source": None, "run_id": None,
+        "timestamp_madrid": None, "current_observation": False,
+        "reason": "NO_ADMITTED_WORKFLOW_RECEIPT",
+    }
+    return workflow
+
+
 def update_issue_state(issue: dict[str, Any], status: str) -> dict[str, Any]:
     normalized = normalize_issue(issue)
     normalized["status"] = status if status in ISSUE_LIFECYCLE else "acknowledged"

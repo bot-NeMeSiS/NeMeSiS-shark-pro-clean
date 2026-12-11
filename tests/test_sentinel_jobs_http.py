@@ -191,3 +191,107 @@ def test_company_status_preserves_archived_receipt_and_explicit_writer_paths(tmp
     result = build_company_sentinel_status('OWNED', root)
     assert result['latest_run'] == latest
     assert {str(path.relative_to(root)):path.read_bytes() for path in root.rglob('*') if path.is_file()} == before
+
+
+_WORKFLOW_READS = [
+    pytest.param(path, method, id=name + '-' + method.lower())
+    for name, path in (
+        ('summary', '/api/admin/sentinel-workflow/summary'),
+        ('tasks', '/api/admin/sentinel-workflow/tasks'),
+        ('prompt', '/api/admin/sentinel-workflow/generate-prompt'),
+        ('page', '/admin/sentinel-workflow'),
+        ('issue-alias', '/admin/issue-to-improvement'),
+        ('fix-alias', '/admin/fix-pipeline'),
+    )
+    for method in ('GET', 'HEAD')
+]
+
+
+@pytest.mark.parametrize('path,method', _WORKFLOW_READS)
+def test_actual_workflow_reads_do_not_dispatch_diagnostics(
+        app_module, auth_server, monkeypatch, path, method):
+    from pathlib import Path
+    a, _database, _origin, users, password, _responses = auth_server
+    assert a is app_module
+    client = _login(a, users, password)
+    calls = []
+    def scan(*args, **kwargs):
+        calls.append(kwargs)
+        return {'issues': [], 'workflow': a.build_workflow_summary(a.APP_VERSION)}
+    def forbidden(*args, **kwargs):
+        pytest.fail('Workflow read attempted filesystem initialization or company scan')
+    monkeypatch.setattr(a, 'run_continuous_sentinel_cycle', scan)
+    monkeypatch.setattr(a, '_v894_run_company_sentinel', forbidden)
+    monkeypatch.setattr(Path, 'mkdir', forbidden)
+    response = client.open(path, method=method)
+    assert calls == [], 'A read dispatched a new diagnostic'
+    assert response.status_code == 200
+    if method == 'GET':
+        if path.startswith('/api/'):
+            data = response.get_json()
+            assert data['ok'] is True
+            assert data['workflow_status'] == 'unavailable'
+            assert data['observation'] == {
+                'state': 'UNKNOWN', 'source': None, 'run_id': None,
+                'timestamp_madrid': None, 'current_observation': False,
+                'reason': 'NO_ADMITTED_WORKFLOW_RECEIPT',
+            }
+            if path.endswith('/summary'):
+                assert all(value is None for value in data['summary'].values())
+                assert data['suggested_next_version'] is None
+            elif path.endswith('/tasks'):
+                assert data['tasks'] == [] and data['tasks_count'] is None
+            else:
+                assert data['prompt'] == '' and data['prompts'] == []
+        else:
+            html = response.get_data(as_text=True)
+            assert 'Sin lectura archivada del workflow' in html
+            assert 'Sin incidencias abiertas' not in html
+            assert 'El ciclo actual no generó' not in html
+            assert 'data-sentinel-run="workflow"' in html
+
+
+def test_workflow_read_does_not_invent_receipt_or_observed_zero():
+    from engines.sentinel_improvement_workflow_engine import build_workflow_read_summary
+    result = build_workflow_read_summary('OWNED')
+    assert result['workflow_status'] == 'unavailable'
+    assert result['summary']['issues_total'] is None
+    assert result['summary']['tasks_total'] is None
+    assert result['observation']['run_id'] is None
+    assert result['observation']['timestamp_madrid'] is None
+    assert result['observation']['current_observation'] is False
+    assert result['open_issues'] == [] and result['improvement_tasks'] == []
+
+
+@pytest.mark.parametrize('mode', [None, 'client'])
+def test_workflow_read_authorization_precedes_projection(
+        app_module, auth_server, monkeypatch, mode):
+    a, _database, _origin, users, password, _responses = auth_server
+    client = _login(a, users, password, mode) if mode else a.app.test_client()
+    def forbidden(*args, **kwargs):
+        pytest.fail('Unauthorized reader reached projection or scan')
+    monkeypatch.setattr(a, 'build_workflow_read_summary', forbidden)
+    monkeypatch.setattr(a, 'run_continuous_sentinel_cycle', forbidden)
+    for path, method in [(case.values[0], case.values[1]) for case in _WORKFLOW_READS]:
+        response = client.open(path, method=method)
+        assert response.status_code == (403 if path.startswith('/api/') else 302)
+
+
+def test_explicit_workflow_prompt_post_keeps_real_auth_csrf_and_single_dispatch(
+        app_module, auth_server, monkeypatch):
+    a, _database, _origin, users, password, _responses = auth_server
+    client = _login(a, users, password)
+    calls = []
+    def scan(*args, **kwargs):
+        calls.append(kwargs)
+        return {'workflow': {'codex_prompts': ['OWNED_POST_RESULT']}}
+    monkeypatch.setattr(a, 'run_continuous_sentinel_cycle', scan)
+    path = '/api/admin/sentinel-workflow/generate-prompt'
+    assert client.post(path, json={}).status_code == 403
+    assert calls == []
+    with client.session_transaction() as state:
+        csrf = state['csrf_token']
+    response = client.post(path, json={}, headers={'X-CSRF-Token': csrf})
+    assert response.status_code == 200
+    assert response.get_json()['prompts'] == ['OWNED_POST_RESULT']
+    assert calls == [{'mode': 'workflow', 'dry_run': True}]

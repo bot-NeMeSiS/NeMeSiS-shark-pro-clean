@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% from "partials/ui_components.html" import stat_card, status_chip, action_button, empty_state, sentinel_issue_card %}
 {% block content %}
+{% set read_unavailable = workflow.workflow_status == 'unavailable' %}
 <section class="v865-sentinel-workflow v862-continuous-sentinel v860-admin-board">
   <header class="v862-sentinel-hero">
     <span>Sentinel Improvement Workflow</span>
@@ -17,10 +18,10 @@
   </header>
 
   <section class="v862-sentinel-summary v860-kpi-row">
-    {{ stat_card('Issues', workflow.summary.issues_total, 'Detectados en ciclo dry-run', 'warning') }}
-    {{ stat_card('Grupos', workflow.summary.groups_total, 'Incidencias deduplicadas', 'info') }}
-    {{ stat_card('Tareas', workflow.summary.tasks_total, 'Mejoras propuestas', 'brand') }}
-    {{ stat_card('Próxima versión', workflow.suggested_next_version, 'Sugerida, no creada automáticamente', 'success') }}
+    {{ stat_card('Issues', workflow.summary.issues_total if workflow.summary.issues_total is not none else '—', 'No observado' if read_unavailable else 'Detectados en ciclo dry-run', 'warning') }}
+    {{ stat_card('Grupos', workflow.summary.groups_total if workflow.summary.groups_total is not none else '—', 'Incidencias deduplicadas', 'info') }}
+    {{ stat_card('Tareas', workflow.summary.tasks_total if workflow.summary.tasks_total is not none else '—', 'Mejoras propuestas', 'brand') }}
+    {{ stat_card('Próxima versión', workflow.suggested_next_version if workflow.suggested_next_version is not none else 'Pendiente', 'Sugerida, no creada automáticamente', 'success') }}
   </section>
 
   <section class="v862-sentinel-panels">
@@ -55,8 +56,14 @@
       {{ sentinel_issue_card(issue.title, issue.severity, issue.affected_routes|join(', '), issue.suggested_fix) }}
     {% else %}
       <article class="ns-empty">
+        {% if read_unavailable %}
+        <h3>Sin lectura archivada del workflow</h3>
+        <p>No hay un recibo individual admitido en este lector. Abrir la pantalla no ejecuta diagnósticos ni confirma cero incidencias.</p>
+        <p><a href="/admin/sentinel-issues">Consultar incidencias guardadas</a> o ejecutar un diagnóstico con el botón protegido.</p>
+        {% else %}
         <h3>Sin incidencias abiertas</h3>
         <p>El ciclo actual no generó incidencias persistidas. Ejecuta diagnóstico para revisar sin salir de esta pantalla.</p>
+        {% endif %}
         <button class="ns-button ns-button-primary" type="button" data-sentinel-run="workflow">Ejecutar workflow</button>
       </article>
     {% endfor %}
@@ -77,7 +84,7 @@
         </ul>
       </div>
       {% else %}
-      <p>No hay tareas generadas en este ciclo.</p>
+      <p>{{ 'Tareas pendientes de una lectura admitida del workflow.' if read_unavailable else 'No hay tareas generadas en este ciclo.' }}</p>
       {% endfor %}
     </article>
     <article>
@@ -86,7 +93,7 @@
         {% for prompt in workflow.codex_prompts[:4] %}
         <code>{{ prompt }}</code>
         {% else %}
-        <code>Sin prompt pendiente. Ejecuta workflow cuando haya incidencias abiertas.</code>
+        <code>{{ 'Sin lectura admitida de prompts; no se ha ejecutado un diagnóstico al abrir.' if read_unavailable else 'Sin prompt pendiente. Ejecuta workflow cuando haya incidencias abiertas.' }}</code>
         {% endfor %}
       </div>
     </article>
