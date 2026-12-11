@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 from urllib.parse import quote
@@ -43,10 +44,25 @@ def choice_id(row, selection):
     return PREFIX + sid + ':' + selection + ':' + _anchor(row)
 
 
-def _odds(conn, mids):
+def _odds(conn, mids, *, _max_transfer_bytes=None):
     from engines import client_combi_store as store
     if not mids or not store._table(conn, 'odds_snapshots'):
         return [], False
+    if _max_transfer_bytes is not None:
+        # New small forecast surfaces use the same quote authority, but must not
+        # transfer an arbitrarily wide history. The caller owns a read snapshot;
+        # this guard and the existing fetch below see the same revisions.
+        columns = [r[1] for r in conn.execute('PRAGMA table_info(odds_snapshots)')]
+        sizes = '+'.join('COALESCE(length(CAST("'+c.replace('"','""')+'" AS BLOB)),0)' for c in columns)
+        total, count = 0, 0
+        for offset in range(0,len(mids),400):
+            chunk=mids[offset:offset+400]
+            for row in conn.execute('SELECT '+sizes+' FROM odds_snapshots WHERE match_id IN ('+
+                    ','.join('?' for _ in chunk)+') ORDER BY created_at DESC,id DESC LIMIT ?',
+                    [*chunk,4001-count]):
+                total+=row[0];count+=1
+                if total>_max_transfer_bytes or count>4000:
+                    return [], True
     # Keep the lookup batched and below SQLite's variable limit. A visible card
     # may represent several provider records for the same canonical fixture.
     rows = []
@@ -62,6 +78,56 @@ def _odds(conn, mids):
             return rows[:4000], True
     rows.sort(key=lambda row: (_quote_clock(row), str(row.get('id') or '')), reverse=True)
     return rows, False
+
+
+def provider_opportunities(conn, user, forecasts, now, *, day=''):
+    """Compose existing native receipts with existing assessed market choices.
+
+    A receipt is never an editorial pick. Quotes keep their own source, original
+    clock and immutable market ID, and the normal preview/save gates reread them.
+    """
+    from engines import client_combi_store as store
+    forecasts=list({f['match_id']:f for f in reversed(forecasts[:6])}.values())
+    forecasts.sort(key=lambda f:(f['kickoff'],f['fixture_id']))
+    if day:
+        forecasts=[f for f in forecasts if clock(f['kickoff']).astimezone(ZoneInfo('Europe/Madrid')).date().isoformat()==day]
+    mids=[f['match_id'] for f in forecasts]
+    if not mids:
+        return [], False
+    observations,truncated=_odds(conn,mids,_max_transfer_bytes=2000000)
+    matches={str(r['id']):dict(r) for r in conn.execute('SELECT * FROM matches WHERE id IN ('+
+        ','.join('?' for _ in mids)+')',mids)}
+    opportunities=[]
+    for forecast in forecasts:
+        match=matches.get(forecast['match_id']);anchors={};quotes=[]
+        if match and not truncated:
+            for row in observations:
+                if (str(row.get('match_id'))!=forecast['match_id']
+                        or market_family(row.get('market'))!=market_family(forecast.get('market'))
+                        or any(key(row.get(s+'_team'))!=key(match.get(s+'_team')) for s in ('home','away'))):
+                    continue
+                book=key(row.get('bookmaker'))
+                if book and (book not in anchors or _quote_clock(row)>_quote_clock(anchors[book])):
+                    anchors[book]=row
+            for book,anchor in sorted(anchors.items()):
+                choices,_=_assess_market_group(anchor,match,observations,user,now)
+                leg=next((x for x in choices if x['selection']==forecast.get('selection')),None)
+                if not leg or not leg['eligible'] or leg.get('quote_clock_scope')!='PROVIDER_QUOTE_TIME':
+                    continue
+                current=next((r for r in observations if str(r.get('id'))==str(leg.get('quote_id'))),None)
+                # Do not discard an adverse revision before the normal cohort
+                # evaluator. Reject a mismatched effective native receipt here;
+                # never fall back to an older positive quote.
+                native_source=re.sub(r'[^a-z0-9]+','_',str((current or {}).get('source') or '').casefold()).strip('_')
+                if (current and native_source in {'api_football','api_football_odds','api_sports','api_football_live','api_sports_api_football'}
+                        and str(current.get('external_id'))!=forecast['fixture_id']):
+                    continue
+                quotes.append(leg)
+        opportunities.append({'forecast':forecast,'quotes':quotes[:12],
+            'books_truncated':len(quotes)>12,'state':'READ_LIMIT' if truncated else 'CURRENT_QUOTE' if quotes else 'NO_CURRENT_QUOTE',
+            'match_url':'/match/'+quote(forecast['match_id'],safe=''),
+            'catalogue_url':'/combinadas?match_id='+quote(forecast['match_id'],safe='')})
+    return opportunities,truncated
 
 
 def _fixture_record_score(item):

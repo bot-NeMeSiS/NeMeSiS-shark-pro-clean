@@ -16,10 +16,10 @@
 {% set readiness = data.get('pick_readiness') or {} %}
 
 <div class="v933-page v933-sports-board v933-picks-board" data-v933-template="picks" data-v933-reference="official-ref-11" data-top100-improvement="8" {{ sports_contract_attributes(sports_metrics) }}>
-  {{ page_header('Pronósticos SHARK', 'Selecciones reales con mercado, cuota y riesgo visibles.', 'target', [{'label':'Historial','href':'/historico','icon':'history'},{'label':'Consultar SHARK','href':'/shark','primary':true,'icon':'shark'}]) }}
+  {{ page_header('Pronósticos de tu jornada', 'Partido, mercado, origen y cuota propia, cuando está disponible.', 'target', [{'label':'Combinadas','href':'/combinadas','primary':true,'icon':'target'},{'label':'Historial','href':'/historico','icon':'history'}]) }}
 
   {% include 'components/picks_workspace_nav.html' %}
-  {% with provider_predictions = data.get('provider_predictions') %}{% include 'components/api_football_prediction.html' %}{% endwith %}
+  {% include 'components/provider_jornada.html' %}
 
   {% if picks %}<section class="v933-kpi-grid">
     {{ kpi_card('Pronósticos completos', sports_metrics.get('picks_ready', 0), 'Partido, mercado, selección y cuota', 'cyan', 'target', '/picks') }}
@@ -65,6 +65,7 @@
     </aside>
   </section>
   {% else %}
+  <details class="v933-panel"{% if not data.get('provider_predictions') %} open{% endif %}><summary>Pronósticos editoriales SHARK · estado de esta consulta</summary>
   <section class="ns-video-empty-dashboard ns-video-picks-empty" data-empty-dashboard="resolved">
     {% if readiness.get('state') == 'membership_locked' %}
       {{ empty_state('Acceso a pronósticos restringido', readiness.get('message'), 'Ver calendario', '/calendario', 'matches') }}
@@ -112,6 +113,7 @@
     {{ quick_action('Ver historial', 'Consulta resultados evaluables.', '/historico', 'history', 'green') }}
     {% endif %}
   </nav>
+  </details>
   {% endif %}
 </div>
 {% endblock %}

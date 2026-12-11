@@ -27,12 +27,14 @@
 (() => {
   'use strict';
   const root = document.querySelector('[data-combi-as-of]');
-  const form = document.getElementById('combi-manual-builder');
+  const providerView = root && root.dataset.combiView === 'provider';
+  const form = document.getElementById('combi-manual-builder') || (providerView && root.querySelector('[data-provider-service-form]'));
   if (!root || !form || root.dataset.combiRefreshStarted) return;
   root.dataset.combiRefreshStarted = 'true';
-  const options = form.querySelector('[data-combi-options]');
-  const retained = form.querySelector('[data-combi-session-selection]');
-  const status = form.querySelector('[data-combi-refresh-status]');
+  const scope = providerView ? root : form;
+  const options = scope.querySelector('[data-combi-options]');
+  const retained = scope.querySelector('[data-combi-session-selection]');
+  const status = scope.querySelector('[data-combi-refresh-status]');
   if (!options || !retained || !status) return;
   status.hidden = false;
   const aware = (value) => typeof value === 'string' && /(?:Z|[+-]\d{2}:\d{2})$/.test(value) ? Date.parse(value) : NaN;
@@ -85,6 +87,13 @@
     // A cached document or clock rollback must not mint another quote lifetime.
     // Wall time is an additional conservative veto, never an admission clock.
     const now = Math.max(serverNow(), Date.now());
+    root.querySelectorAll('a[data-provider-valid-until]').forEach((link) => {
+      const deadline = aware(link.dataset.providerValidUntil);
+      if (!Number.isFinite(now) || !Number.isFinite(deadline) || now >= deadline) {
+        link.removeAttribute('href'); link.setAttribute('aria-disabled','true');
+        link.textContent = 'Cuota vencida · vuelve a revisar';
+      }
+    });
     form.querySelectorAll('input[name="pick_ids"][data-combi-valid-until]').forEach((input) => {
       const deadline = aware(input.dataset.combiValidUntil);
       if (!Number.isFinite(now) || !Number.isFinite(deadline) || now >= deadline) {
@@ -112,6 +121,9 @@
   }
   function unavailable(message) {
     status.textContent = message;
+    root.querySelectorAll('a[data-provider-valid-until]').forEach((link) => {
+      link.removeAttribute('href'); link.setAttribute('aria-disabled','true');
+    });
     root.querySelectorAll('[data-combi-suggest]').forEach((button) => { button.disabled = true; });
     form.querySelectorAll('input[name="pick_ids"]').forEach((input) => {
       input.dataset.combiUnconfirmed = 'true';
@@ -122,6 +134,8 @@
   }
   const filters = () => ['q','day','date_mode','league'].map((name) => [name,field(name) ? field(name).value : '']);
   function detailsKey(node) {
+    const provider = node.closest('[data-provider-match]');
+    if (provider) return provider.dataset.providerMatch + ':' + (node.hasAttribute('data-provider-original-advice') ? 'basis' : 'books');
     const card = node.closest('[data-market-match]');
     const kind = ['ns-market-quotes','ns-market-info','ns-market-search'].find((name) => node.classList.contains(name))
       || (node.closest('.ns-editorial-options') ? 'editorial-more' : '');
@@ -140,11 +154,18 @@
     const fragment = document.createElement('div');
     fragment.innerHTML = payload.html;
     if (!fragment.querySelector('[data-combi-catalogue]') || fragment.querySelector('script,form,iframe')) throw new Error('invalid fragment');
+    const proposals = root.querySelector('[data-provider-proposals]');
+    let proposalFragment = null;
+    if (proposals && typeof payload.provider_html === 'string') {
+      if (payload.provider_html.length > 1000000) throw new Error('invalid proposals');
+      proposalFragment = document.createElement('div'); proposalFragment.innerHTML = payload.provider_html;
+      if (proposalFragment.querySelector('script,form,iframe')) throw new Error('invalid proposals');
+    }
     const active = document.activeElement;
     const activeKey = active && active.name ? {name:active.name,value:active.value} : null;
     const activeDetails = active && active.tagName === 'SUMMARY' ? detailsKey(active.parentElement) : '';
     const activeHref = active && active.tagName === 'A' ? active.getAttribute('href') : '';
-    const focusWasInside = options.contains(active);
+    const focusWasInside = options.contains(active) || (proposals && proposals.contains(active));
     const detailsState = new Map([...options.querySelectorAll('details')].map((node) => [detailsKey(node),node.open]));
     let changed = false;
     selected().forEach((input) => {
@@ -170,6 +191,7 @@
       // Never extend a chosen price's original lifetime from a later receipt.
     });
     options.replaceChildren(...fragment.childNodes);
+    if (proposalFragment) proposals.replaceChildren(...proposalFragment.childNodes);
     options.querySelectorAll('details').forEach((node) => {
       const key = detailsKey(node); if (key && detailsState.has(key)) node.open = detailsState.get(key);
     });
@@ -184,7 +206,7 @@
       if (details) details.querySelector('summary').focus({preventScroll:true});
       else { status.setAttribute('tabindex','-1'); status.focus({preventScroll:true}); }
     } else if (activeHref) {
-      const link = [...options.querySelectorAll('a')].find((node) => node.getAttribute('href') === activeHref);
+      const link = [...root.querySelectorAll('a')].find((node) => node.getAttribute('href') === activeHref);
       if (link) link.focus({preventScroll:true});
       else { status.setAttribute('tabindex','-1'); status.focus({preventScroll:true}); }
     } else if (focusWasInside) {
@@ -194,7 +216,8 @@
     root.dataset.combiPage = String(payload.catalogue.page || 1);
     root.querySelectorAll('[data-combi-suggest]').forEach((button) => { button.disabled = payload.can_suggest !== true; });
     if (changed) requireReview();
-    status.textContent = changed ? 'Catálogo actualizado. Revisa las condiciones de tus selecciones conservadas.'
+    status.textContent = providerView ? 'Pronósticos y cuotas actualizados. Tus borradores no se han sustituido.'
+      : changed ? 'Catálogo actualizado. Revisa las condiciones de tus selecciones conservadas.'
       : 'Catálogo actualizado. Tus selecciones y borradores no se han sustituido.';
     expire();
     return true;
@@ -217,11 +240,12 @@
   }
   async function refresh() {
     if (pending || stopped || document.hidden || !navigator.onLine || performance.now() < retryUntil || performance.now() - lastAttempt < 30000) return;
-    if (options.contains(document.activeElement) && document.activeElement.matches('input:not([type="checkbox"]),select')) return;
+    if ((options.contains(document.activeElement) || (providerView && form.contains(document.activeElement)))
+        && document.activeElement.matches('input:not([type="checkbox"]),select')) return;
     const ids = selected().map((input) => input.value);
     const header = JSON.stringify(ids).replace(/[\u007f-\uffff]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4,'0'));
     if (ids.length > 15 || header.length > 4096) { status.textContent = 'Conservamos tu selección. Revisa el máximo de 15 partidos antes de actualizarla.'; next = performance.now() + 300000; return; }
-    const query = new URLSearchParams({view:'catalogue',page:root.dataset.combiPage || '1'});
+    const query = new URLSearchParams({view:providerView ? 'provider' : 'catalogue',page:root.dataset.combiPage || '1'});
     ['q','day','date_mode','league'].forEach((name) => { const input = field(name); if (input && input.value) query.set(name,input.value); });
     if (root.dataset.combiTarget) query.set('match_id',root.dataset.combiTarget);
     const controller = new AbortController(); pending = controller;

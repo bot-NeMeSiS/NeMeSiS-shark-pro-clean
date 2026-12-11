@@ -155,8 +155,15 @@ def test_partial_market_and_visible_provider_forecast_are_distinguished(auth_ser
     fill_owned_database(a, database, [match(a, 1, quoted=True, partial=True)])
     with sqlite3.connect(database) as conn:
         conn.execute("UPDATE users SET role='ELITE',membership='ELITE' WHERE id=?", (users["client"]["id"],))
-    import engines.api_football_prediction_engine as provider
-    monkeypatch.setattr(provider, "read_predictions", lambda *args, **kwargs: [forecast()])
+    # The paid page now reads the composed service; this presentation canary
+    # still supplies a forecast with no quote, never a fabricated eligible leg.
+    import engines.client_combi_store as service
+    value=forecast()
+    monkeypatch.setattr(service, "read_provider_service", lambda *args, **kwargs: {
+        'provider_predictions':[value], 'provider_capabilities':{'can_build':True},
+        'provider_opportunities':[{'forecast':value,'quotes':[],
+            'match_url':'/match/'+value['match_id']}], 'provider_proposals':[],
+        'provider_read_state':'OBSERVED','as_of':value['received_at']})
     client = a.app.test_client()
     first = client.get("/cliente-login?next=/picks", base_url="http://127.0.0.1")
     token = re.search(r'name="csrf_token" value="([^"]+)"', first.get_data(as_text=True)).group(1)

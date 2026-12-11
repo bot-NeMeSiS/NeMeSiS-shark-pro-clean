@@ -1,0 +1,22 @@
+{% if data.get('provider_capabilities',{}).get('can_build') %}
+{% set service = data %}
+<script src="{{ url_for('static', filename='combinadas.js') }}?v=jornada-current-offers-1" defer></script>
+<section class="ns-jornada v933-panel" data-combi-as-of="{{ service.as_of }}" data-combi-view="provider" aria-labelledby="jornada-provider-title">
+  <header class="ns-jornada-heading"><div><span class="v933-eyebrow">Tu jornada · Hora Madrid</span><h2 id="jornada-provider-title">Partidos para revisar</h2></div></header>
+  <p>Pronóstico y cuota del mismo partido y mercado, cuando están disponibles.</p>
+  <details class="ns-jornada-filter-panel"><summary>Filtrar jornada{% if service.get('provider_query') %} · {{ service.provider_query }}{% endif %}</summary>
+  <form method="get" action="{{ request.path }}" data-provider-service-form class="ns-jornada-filters">
+    <label>Partido o competición<input type="search" name="q" value="{{ service.get('provider_query','') }}" maxlength="100"></label>
+    <label>Jornada<select name="date_mode"><option value="upcoming"{% if service.get('provider_date_mode') != 'today' %} selected{% endif %}>Próximos encuentros</option><option value="today"{% if service.get('provider_date_mode') == 'today' %} selected{% endif %}>Hoy · Madrid</option></select></label>
+    <label>Fecha concreta<input type="date" name="day" value="{{ service.provider_day if service.get('provider_date_mode') == 'explicit' else '' }}"></label>
+    <button type="submit" class="v933-action is-blue">Aplicar</button>
+  </form>
+  </details>
+  <p data-combi-refresh-status role="status" hidden>Lectura con actualización automática.</p>
+  <div data-combi-session-selection hidden></div>
+  <div data-combi-options>{% include 'components/provider_opportunities.html' %}</div>
+  <small>Hasta seis predicciones válidas de una lectura acotada; no es toda la agenda. La consulta no pide datos al proveedor.</small>
+</section>
+{% elif data.get('provider_read_state') == 'READ_UNAVAILABLE' %}
+<section class="v933-panel"><h2>Partidos para revisar</h2><p>No hemos podido confirmar la lectura actual. Vuelve a abrir la página en unos instantes.</p></section>
+{% endif %}

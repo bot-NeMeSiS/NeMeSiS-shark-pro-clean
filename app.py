@@ -23493,6 +23493,14 @@ def home():
     # Reuse the same cached matchday agenda on public and signed-in Home.
     data["home_matchday"] = home_matchday_context(summary)
     data["v925_picks"] = get_safe_picks_context(data.get("picks") or [])
+    user=current_session_user() or {}
+    if user.get("id") and prediction_membership_allows(get_user_membership(user),"PRO"):
+        from engines.client_combi_store import read_provider_service, CombiError
+        try:
+            data.update(read_provider_service(DB_PATH,user["id"],filters={
+                k:request.args.get(k,'')[:160] for k in ('q','day','date_mode','league')}))
+        except (CombiError,ValueError,TypeError,KeyError):
+            data["provider_read_state"]="READ_UNAVAILABLE"
     return render_template("home.html", data=data, title="NeMeSiS SHARK PRO | Deporte con contexto", meta_description="Partidos, equipos, competiciones y SHARK con datos reales, evidencia y limites visibles.", canonical_url=url_for("home", _external=True))
 
 
@@ -28427,10 +28435,12 @@ def picks_page():
         locked_count=data["locked_pick_count"],
     )
     if user.get("id") and prediction_membership_allows(get_user_membership(user), "PRO"):
-        from engines.api_football_prediction_engine import read_predictions
-        provider_predictions = read_predictions(DB_PATH)
-        if provider_predictions:
-            data["provider_predictions"] = provider_predictions
+        from engines.client_combi_store import read_provider_service, CombiError
+        try:
+            data.update(read_provider_service(DB_PATH,user["id"],filters={
+                k:request.args.get(k,'')[:160] for k in ('q','day','date_mode','league')}))
+        except (CombiError,ValueError,TypeError,KeyError):
+            data["provider_read_state"]="READ_UNAVAILABLE"
     return render_template("picks.html", data=data)
 
 
