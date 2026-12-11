@@ -154,9 +154,9 @@ def company_sentinel_root(root: str | Path) -> Path:
     return Path(root) / "data" / "runtime" / "autonomous_company_sentinel"
 
 
-def ensure_company_sentinel_dirs(root: str | Path) -> dict[str, Path]:
+def _company_sentinel_paths(root: str | Path) -> dict[str, Path]:
     base = company_sentinel_root(root)
-    dirs = {
+    return {
         "base": base,
         "issues": base / "issues",
         "outbox": base / "outbox",
@@ -166,6 +166,10 @@ def ensure_company_sentinel_dirs(root: str | Path) -> dict[str, Path]:
         "autofix": base / "autofix",
         "reports": base / "reports",
     }
+
+
+def ensure_company_sentinel_dirs(root: str | Path) -> dict[str, Path]:
+    dirs = _company_sentinel_paths(root)
     for path in dirs.values():
         path.mkdir(parents=True, exist_ok=True)
     return dirs
@@ -187,7 +191,7 @@ def _read_json(path: Path, default: dict[str, Any]) -> dict[str, Any]:
 
 
 def build_company_sentinel_status(app_version: str, root: str | Path) -> dict[str, Any]:
-    dirs = ensure_company_sentinel_dirs(root)
+    dirs = _company_sentinel_paths(root)
     latest = _read_json(dirs["base"] / "latest_run.json", {})
     state = _read_json(dirs["base"] / "state.json", {})
     browser_qa = _read_json(dirs["base"] / "browser_reference_comparison.json", {})
