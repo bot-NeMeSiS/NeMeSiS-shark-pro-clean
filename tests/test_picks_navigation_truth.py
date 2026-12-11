@@ -447,6 +447,15 @@ def test_membership_empty_actual_page_layout_and_keyboard_without_js(featured_pr
         title="Acceso a pronósticos restringido" if mode=="membership_locked" else "No hay pronósticos SHARK disponibles en esta vista"
         label="Ver calendario" if mode=="membership_locked" else "Ver lectura del mercado"
         target="/calendario" if mode=="membership_locked" else "/oportunidades"
+        if mode=="ordinary_empty":
+            assert page.get_by_text("No hay predicciones del proveedor disponibles para esta consulta.",exact=False).is_visible()
+            assert not section.is_visible()
+            summary=page.get_by_text("Pronósticos editoriales SHARK · estado de esta consulta",exact=True)
+            for _ in range(100):
+                page.keyboard.press("Tab")
+                if summary.evaluate("(el)=>el===document.activeElement"):break
+            else:pytest.fail("The collapsed editorial status must be keyboard reachable without JS")
+            summary.press("Enter")
         assert section.get_by_text(title,exact=True).is_visible()
         link=section.get_by_role("link",name=label,exact=True)
         assert link.is_visible() and link.get_attribute("href")==target
