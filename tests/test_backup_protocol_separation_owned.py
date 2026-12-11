@@ -19,11 +19,14 @@ from tools import backup_automatic_deadline_candidate as candidate
 # Immutable active main 7e785901b. These AST digests protect the existing
 # sequence (including claim release/receipts), rather than declaring that
 # baseline to be a complete total-deadline or recovery solution.
+# Only the daily reader digest is revised for the reviewed strict-success /
+# uncertain-publication guard. Its producer/claim sequence and the four other
+# baseline digests stay fixed; the inactive 45-second protocol stays isolated.
 BASELINE = {
     "v935_begin_route_budget_measurement": "4b63b5bf0f1b7eacb9747d032425c104783df2f4ab3a007e8d31140a2bae3b1e",
     "_automatic_backup_succeeded": "bf1db297165ba84a1cf0c2537e49fb3e295da3b6813effea292bed2de7fa4ef8",
     "_automatic_backup_deadline": "11bcb2663ed3a53537a86597f668f13a6021ca9c2e296cfff47d08a45ea97cb7",
-    "api_automation_data_backup_run": "5a689d61369eb8016a0b9a272c1df6057549e000aa50e484973d30bf511472a6",
+    "api_automation_data_backup_run": "1f6874122e2f45a58c239d6b221603fd54849cf96c58150448be174f33ac5ebd",
     "v818_backup_maintenance": "8101096045a4a227a92e3f3e606ec79f20211e34d3022a474af6f220f2b98d5a",
 }
 
