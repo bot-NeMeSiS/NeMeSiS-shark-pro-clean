@@ -15,7 +15,7 @@
   <p data-combi-refresh-status role="status" hidden>Lectura con actualización automática.</p>
   <div data-combi-session-selection hidden></div>
   <div data-combi-options>{% include 'components/provider_opportunities.html' %}</div>
-  <small>Hasta seis predicciones válidas de una lectura acotada; no es toda la agenda. La consulta no pide datos al proveedor.</small>
+  <small>Hasta seis predicciones en esta vista. Consulta toda la agenda en el <a href="/calendario">calendario</a>.</small>
 </section>
 {% elif data.get('provider_read_state') == 'READ_UNAVAILABLE' %}
 <section class="v933-panel"><h2>Partidos para revisar</h2><p>No hemos podido confirmar la lectura actual. Vuelve a abrir la página en unos instantes.</p></section>

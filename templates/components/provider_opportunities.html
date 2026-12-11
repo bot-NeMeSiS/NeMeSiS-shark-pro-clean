@@ -8,7 +8,7 @@
     <article class="v933-panel ns-jornada-card" data-provider-match="{{ forecast.match_id }}" data-api-football-prediction>
       <header><span class="v933-eyebrow">Predicción de API-Football</span>
         <h3><a href="{{ item.match_url }}">{{ forecast.home }} <span>vs</span> {{ forecast.away }}</a></h3>
-        <p><time datetime="{{ forecast.kickoff }}">{{ forecast.kickoff|madrid_datetime_label }}</time> · Madrid</p>
+        <p><time datetime="{{ forecast.kickoff }}">{{ forecast.kickoff|madrid_datetime_label }}</time></p>
       </header>
       <p class="ns-jornada-selection"><strong>{{ 'Doble oportunidad' if forecast.market == 'DOUBLE_CHANCE' else 'Resultado final · 1X2' }}: {{ forecast.selection }}</strong></p>
       {% if item.quotes %}{% set leg = item.quotes[0] %}

@@ -86,6 +86,11 @@ def customer_cohort(app_module, monkeypatch):
     fids=tuple(first+i for i in range(3))
     with closing(sqlite3.connect(db)) as conn,conn:
         conn.execute('DELETE FROM picks');conn.execute('DELETE FROM matches')
+        # Each case owns a fresh three-subject cohort. Historical receipts for
+        # subjects removed by the preceding case must not fill the unchanged
+        # top12 reader window. No due/lease/budget is reset or widened.
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(prediction.TABLE,)).fetchone():
+            conn.execute('DELETE FROM '+prediction.TABLE)
         for name,user in identities.items():
             plan='FREE' if name=='free' else 'PRO' if name=='pro' else 'ELITE'
             conn.execute('INSERT INTO users(id,name,username,email,password_hash,role,membership,membership_source,membership_expires_at,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
@@ -182,6 +187,9 @@ def test_forecast_quotes_are_actionable_in_the_current_customer_journey(customer
             assert item['quotes'] and all(leg['market']==item['forecast']['market'] and
                 leg['selection']==item['forecast']['selection'] for leg in item['quotes'])
             assert item['quotes'][0]['handoff_url'] in picks.get_data(as_text=True).replace('&amp;','&')
+            leg=item['quotes'][0]
+            handoff=c.get(leg['handoff_url']);assert handoff.status_code==200
+            assert rendered[-1][1]['form_state']['selected']==[leg['id']]
         calls=(len(p['odds_attempts']),len(p['prediction_attempts']))
         drafts=[];pending=[]
         for proposal in center['provider_proposals'][:2]:
@@ -250,8 +258,17 @@ def open_owned_page(browser,p,*,width=390,javascript=True,url='/picks'):
     root=Path(__file__).resolve().parents[1]
     def handle(route):
         request=route.request;target=urlsplit(request.url)
-        assert target.hostname=='jornada-owned.test'
-        assert request.method=='GET'  # Browser checks never save or replay a POST.
+        if target.hostname!='jornada-owned.test':
+            p.setdefault('unexpected_browser_requests',[]).append((request.method,target.hostname,target.path))
+            return route.abort()
+        if request.method=='POST' and target.path=='/api/growth/funnel-event':
+            # Existing optional base-page analytics is outside this consumer's
+            # contract. Record it, but never forward any browser write to App.
+            p.setdefault('stubbed_base_analytics',[]).append(target.path)
+            return route.fulfill(status=204,body='')
+        if request.method!='GET':
+            p.setdefault('unexpected_browser_requests',[]).append((request.method,target.hostname,target.path))
+            return route.abort()
         requests.append(target.path+('?'+target.query if target.query else ''))
         if target.path.startswith('/static/'):
             path=(root/target.path.lstrip('/')).resolve()
@@ -266,6 +283,7 @@ def open_owned_page(browser,p,*,width=390,javascript=True,url='/picks'):
     page.on('pageerror',lambda error:errors.append(str(error)))
     context.route('**/*',handle)
     assert page.goto('http://jornada-owned.test'+url,wait_until='networkidle').status==200
+    assert not p.get('unexpected_browser_requests')
     return context,page,requests,errors
 
 
@@ -334,7 +352,9 @@ def test_jornada_first_action_without_javascript(browser,customer_cohort,tmp_pat
         assert len({page.locator('[data-provider-match]').nth(i).get_attribute('data-provider-match') for i in range(3)})==3
         page.screenshot(path=str(tmp_path/('jornada-'+str(width)+'-nojs.png')),full_page=True)
         action.focus();assert action.evaluate('(e)=>e===document.activeElement')
-        page.keyboard.press('Enter');page.wait_for_load_state('networkidle')
+        with page.expect_navigation(wait_until='networkidle'):
+            page.keyboard.press('Enter')
+        assert urlsplit(page.url).path=='/combinadas'
         assert page.locator('#combi-manual-builder input[name=pick_ids]:checked').count()==1
         assert page.goto('http://jornada-owned.test/picks?q=No-owned-fixture-has-this-name',wait_until='networkidle').status==200
         assert page.get_by_text('No hay predicciones del proveedor disponibles para esta consulta.',exact=False).is_visible()
@@ -342,6 +362,7 @@ def test_jornada_first_action_without_javascript(browser,customer_cohort,tmp_pat
         status=page.get_by_text('Pronósticos editoriales SHARK · estado de esta consulta',exact=True)
         status.focus();page.keyboard.press('Enter')
         assert page.locator('[data-pick-readiness]').is_visible()
+        assert not p.get('unexpected_browser_requests')
         assert not errors
     finally:context.close()
 
@@ -365,6 +386,7 @@ def test_existing_controller_refreshes_provider_view_and_expiry_without_replacin
         p['current'][0]+=timedelta(hours=4)
         page.clock.fast_forward(4*3600000)
         expect(page.locator('[data-provider-valid-until][href]')).to_have_count(0)
+        assert not p.get('unexpected_browser_requests')
         assert not errors
     finally:context.close()
 
