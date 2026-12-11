@@ -221,7 +221,7 @@ from engines.shark_sentinel_engine import build_static_sentinel_summary, run_sta
 from engines.sentinel_jobs import Store as SentinelJobStore, Rejected as SentinelJobRejected, revision as sentinel_job_revision
 from engines.project_control_reader import snapshot as project_control_snapshot, evidence as project_control_evidence, ControlUnavailable
 from engines.continuous_shark_sentinel_engine import build_continuous_sentinel_summary, run_continuous_sentinel_cycle
-from engines.sentinel_improvement_workflow_engine import build_workflow_summary, update_issue_state
+from engines.sentinel_improvement_workflow_engine import build_workflow_summary, build_workflow_read_summary, update_issue_state
 from engines.visual_company_worker_engine import build_visual_company_worker_summary, run_visual_company_worker
 from engines.sentinel_autopilot_engine import (
     build_autopilot_daily_report,
@@ -27146,9 +27146,8 @@ def admin_continuous_sentinel_page():
 def admin_sentinel_workflow_page():
     if not is_admin_session():
         return redirect("/admin-login?next=/admin/sentinel-workflow")
-    sentinel_run = run_continuous_sentinel_cycle(app.test_client(), APP_VERSION, mode="workflow", dry_run=True)
-    workflow = sentinel_run.get("workflow") or build_workflow_summary(APP_VERSION, sentinel_run)
-    return render_template("admin_sentinel_workflow.html", data=dashboard_data(), sentinel=sentinel_run, workflow=workflow)
+    workflow = build_workflow_read_summary(APP_VERSION)
+    return render_template("admin_sentinel_workflow.html", data=dashboard_data(), sentinel=None, workflow=workflow)
 
 
 @app.route("/admin/visual-worker")
@@ -28007,8 +28006,7 @@ def api_admin_continuous_sentinel_issues():
 def api_admin_sentinel_workflow_summary():
     if not is_admin_session():
         return admin_json_forbidden()
-    sentinel_run = run_continuous_sentinel_cycle(app.test_client(), APP_VERSION, mode="workflow", dry_run=True)
-    workflow = sentinel_run.get("workflow") or build_workflow_summary(APP_VERSION, sentinel_run)
+    workflow = build_workflow_read_summary(APP_VERSION)
     return jsonify({"ok": True, **workflow})
 
 
@@ -28016,15 +28014,20 @@ def api_admin_sentinel_workflow_summary():
 def api_admin_sentinel_workflow_tasks():
     if not is_admin_session():
         return admin_json_forbidden()
-    sentinel_run = run_continuous_sentinel_cycle(app.test_client(), APP_VERSION, mode="workflow", dry_run=True)
-    workflow = sentinel_run.get("workflow") or build_workflow_summary(APP_VERSION, sentinel_run)
-    return jsonify({"ok": True, "version": APP_VERSION, "tasks": workflow.get("improvement_tasks", [])})
+    workflow = build_workflow_read_summary(APP_VERSION)
+    return jsonify({"ok": True, "version": APP_VERSION, "tasks": workflow["improvement_tasks"],
+        "tasks_count": None, "workflow_status": workflow["workflow_status"],
+        "observation": workflow["observation"]})
 
 
 @app.route("/api/admin/sentinel-workflow/generate-prompt", methods=["GET", "POST"])
 def api_admin_sentinel_workflow_generate_prompt():
     if not is_admin_session():
         return admin_json_forbidden()
+    if request.method != "POST":
+        workflow = build_workflow_read_summary(APP_VERSION)
+        return jsonify({"ok": True, "version": APP_VERSION, "prompt": "", "prompts": [],
+            "workflow_status": workflow["workflow_status"], "observation": workflow["observation"]})
     sentinel_run = run_continuous_sentinel_cycle(app.test_client(), APP_VERSION, mode="workflow", dry_run=True)
     workflow = sentinel_run.get("workflow") or build_workflow_summary(APP_VERSION, sentinel_run)
     prompts = workflow.get("codex_prompts", [])
