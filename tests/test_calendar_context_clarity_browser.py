@@ -281,5 +281,22 @@ def test_first_fixture_is_actionable_in_observed_desktop_viewport(
         page.screenshot(path=str(tmp_path/f'calendar-first-viewport-{javascript}.png'))
         assert box is not None
         assert 0<=box['y'] and box['y']+box['height']<=599, observed
+        explorer=page.locator('.ns-calendar-more-views')
+        explorer.locator(':scope > summary').focus();page.keyboard.press('Enter')
+        primary=explorer.locator('.v959-calendar-primary-competition-nav a')
+        remaining=explorer.locator('[data-v959-more-competitions]')
+        assert primary.count()==6
+        assert remaining.locator('a').count()==114
+        assert primary.first.is_visible() and not remaining.locator('a').first.is_visible()
+        remaining.locator(':scope > summary').focus();page.keyboard.press('Enter')
+        assert remaining.locator('a').last.is_visible()
+        target=remaining.locator('a').last.get_attribute('href')[1:]
+        remaining.locator('a').last.focus();page.keyboard.press('Enter')
+        target_group=page.locator('details[id='+json.dumps(target)+']')
+        if target_group.get_attribute('open') is None:
+            target_group.locator(':scope > summary').focus();page.keyboard.press('Enter')
+        assert target_group.get_attribute('open') is not None
+        assert target_group.locator('[data-v934-match-card]').first.is_visible()
+        assert page.locator('[data-v934-match-card]').count()==270
         assert all(method=='GET' and not path.startswith('/api/') for method,path in calls)
     finally:context.close()

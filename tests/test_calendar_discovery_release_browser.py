@@ -189,6 +189,13 @@ def test_large_competition_navigation_is_clear_and_reachable_without_javascript(
         details=page.locator('[data-v959-more-competitions]')
         summary=details.locator('summary')
         overflow=details.locator('.v959-calendar-overflow-competition-nav a')
+        explorer=page.locator('.ns-calendar-more-views')
+        explorer_summary=explorer.locator(':scope > summary')
+        assert not primary.is_visible()
+        assert explorer_summary.is_visible()
+        assert explorer_summary.bounding_box()['height']>=44
+        explorer_summary.focus();page.keyboard.press('Enter')
+        assert explorer.get_attribute('open') is not None
         assert primary.is_visible() and summary.is_visible()
         assert primary.locator('a').count()==6
         assert overflow.count()==7
@@ -356,7 +363,7 @@ def test_single_competition_uses_full_desktop_lane_and_mobile_layout_stays_respo
              'status_info':{'key':'UPCOMING','is_live':False},'source':'SIMULATED_QA'}
     page,requests,errors=mount(browser,app_module,width=width,day_groups=groups_for([fixture]),run_script=False)
     try:
-        assert page.locator('link[href*="calendar-discovery.css?v=calendar-discovery-12"]').count()==1
+        assert page.locator('link[href*="calendar-discovery.css?v=calendar-discovery-13"]').count()==1
         league=page.locator('details.v940-calendar-league')
         assert league.get_attribute('open') is not None
         league.locator(':scope > summary').click()
