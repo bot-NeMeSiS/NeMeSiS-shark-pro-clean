@@ -103,6 +103,8 @@ def test_imported_brand_uses_public_global_without_request_context(
     assert "CONTEXT_POISON" not in text(brand)
     assert "V9999" not in text(brand)
     assert brand["attrs"]["href"] == "/"
+    mark, = [node for node in dom.nodes if "data-brand-fallback-src" in node["attrs"]]
+    assert mark["attrs"]["data-brand-fallback-src"] == "/static/img/app-icons/app-icon-128.png"
 
 
 @pytest.mark.parametrize(
