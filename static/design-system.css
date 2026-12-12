@@ -24424,8 +24424,9 @@ body.ns-app .v933-legal-footer { position: relative; z-index: 1; }
 body.ns-app [data-brand-fallback-label][hidden] { display:none !important; }
 .ns-jornada { min-width:0; overflow-wrap:anywhere; }
 .ns-jornada [hidden] { display:none !important; }
-body.ns-app .ns-jornada:not(:has([data-provider-match])) { padding:8px 12px; }
+body.ns-app .ns-jornada:not(:has([data-provider-match])) { padding:8px 12px !important; }
 body.ns-app .ns-jornada:not(:has([data-provider-match])) .ns-jornada-heading { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
+body.ns-app .ns-jornada:not(:has([data-provider-match])) [data-provider-opportunities] > .v933-safe-copy { margin:0 !important; padding:0 !important; border:0 !important; background:transparent !important; }
 .ns-jornada-heading { display:flex; align-items:start; justify-content:space-between; gap:16px; }
 .ns-jornada-heading h2 { margin:0 0 4px; }
 .ns-jornada-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:14px; }
@@ -24449,5 +24450,19 @@ body.ns-app .ns-jornada:not(:has([data-provider-match])) .ns-jornada-heading { p
 .ns-jornada-proposal-grid article { min-width:0; }
 .ns-jornada :focus-visible { outline:2px solid var(--v933-cyan); outline-offset:3px; }
 .ns-jornada a[aria-disabled=true],.ns-jornada-proposals a[aria-disabled=true] { opacity:.65; text-decoration:none; }
+@media(min-width:1001px) {
+  body.ns-app .ns-jornada { display:grid !important; grid-template-columns:minmax(0,1fr) auto; column-gap:12px; }
+  .ns-jornada > .ns-jornada-heading { grid-column:1; grid-row:1; align-self:center; }
+  .ns-jornada > .ns-jornada-filter-panel { grid-column:2; grid-row:1; }
+  .ns-jornada > .ns-jornada-filter-panel[open] { grid-column:1 / -1; grid-row:2; }
+  .ns-jornada > [data-combi-refresh-status] { margin:0 0 6px; }
+  .ns-jornada > [data-combi-refresh-status],.ns-jornada > [data-combi-session-selection],.ns-jornada > [data-combi-options] { grid-column:1 / -1; }
+  .ns-jornada:not(:has([data-provider-match])) > [data-combi-refresh-status] { grid-column:1; grid-row:1; align-self:center; margin:0; }
+  .ns-jornada:has(.ns-jornada-filter-panel[open]) > [data-combi-refresh-status] { grid-column:1 / -1; grid-row:auto; }
+}
+@media(max-height:740px) {
+  body.ns-app .ns-jornada-quote > a.v933-action { margin-inline-end:72px !important; }
+  body.ns-app .ns-jornada-card > details > summary { padding-inline-end:72px; }
+}
 @media(max-width:1000px) { .ns-jornada-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } .ns-jornada-filters { grid-template-columns:1fr 1fr; } }
 @media(max-width:600px) { .ns-jornada-grid,.ns-jornada-filters { grid-template-columns:minmax(0,1fr); } .ns-jornada-heading { display:block; } .ns-jornada-card { padding:12px; } }

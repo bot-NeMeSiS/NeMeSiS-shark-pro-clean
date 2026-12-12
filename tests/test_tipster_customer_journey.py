@@ -522,6 +522,10 @@ def test_authenticated_app_short_viewport_keeps_first_action_usable(browser,cust
         usable=bottom.evaluate('e=>e.getBoundingClientRect().top') if bottom.is_visible() else height
         assert rect['y']+rect['height']<usable,(rect,usable)
         assert action.evaluate('e=>e.contains(document.elementFromPoint(e.getBoundingClientRect().x+e.getBoundingClientRect().width/2,e.getBoundingClientRect().y+e.getBoundingClientRect().height/2))')
+        assert action.evaluate('''e=>{const r=e.getBoundingClientRect();return [
+            [r.x+4,r.y+r.height/2],[r.right-4,r.y+r.height/2],
+            [r.x+r.width/2,r.y+4],[r.x+r.width/2,r.bottom-4]
+        ].every(([x,y])=>e.contains(document.elementFromPoint(x,y)));}''')
         assert not page.evaluate('document.documentElement.scrollWidth>innerWidth')
         page.screenshot(path=str(tmp_path/f'app-{width}-{height}-{empty}-{javascript}.png'),full_page=True)
         expected=urlsplit(action.get_attribute('href')).path
