@@ -617,7 +617,7 @@ def _provider_service(conn, user, now, *, filters=None):
     visible=sorted(opportunities,key=lambda item:(not bool(item['quotes']),
         receipt_order[item['forecast']['match_id']]))[:6]
     visible_ids={item['forecast']['match_id'] for item in visible}
-    forecasts=[f for f in forecasts if f['match_id'] in visible_ids]
+    forecasts=sorted((item['forecast'] for item in visible),key=lambda f:receipt_order[f['match_id']])
     opportunities=[item for item in opportunities if item['forecast']['match_id'] in visible_ids]
     opportunities.sort(key=lambda item:not bool(item['quotes']))
     bound=[leg for leg in bound if leg['match_id'] in visible_ids]

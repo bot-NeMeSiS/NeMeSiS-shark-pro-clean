@@ -332,6 +332,23 @@ def test_offer_window_retains_top_twelve_and_default_reader_bounds(customer_coho
             if role=='pro':assert not service['provider_proposals']
 
 
+def test_offer_window_duplicate_cached_subject_does_not_expand_public_cards(customer_cohort):
+    p=customer_cohort;_newer_unquoted_receipts(p);at=p['current'][0]
+    with closing(sqlite3.connect(p['db'])) as conn, conn:
+        conn.row_factory=sqlite3.Row
+        # A legacy/corrupt extra row may repeat a still-valid bound receipt.
+        # It cannot buy another visible slot or duplicate the informational card.
+        row=dict(conn.execute('SELECT * FROM '+prediction.TABLE+' ORDER BY received_at DESC LIMIT 1').fetchone())
+        row['fixture_id']='999999999999'
+        row['received_at']=(at-timedelta(microseconds=1)).isoformat()
+        conn.execute('INSERT INTO '+prediction.TABLE+'('+','.join(row)+') VALUES('+','.join('?' for _ in row)+')',tuple(row.values()))
+        user=store.actor(conn,p['identities']['elite']['id'],at)
+        service=store._provider_service(conn,user,at)
+        mids=[f['match_id'] for f in service['provider_predictions']]
+        assert len(mids)==len(set(mids))==len(service['provider_opportunities'])==6
+        assert set(mids)=={item['forecast']['match_id'] for item in service['provider_opportunities']}
+
+
 def test_forecast_quotes_are_actionable_in_the_current_customer_journey(customer_cohort,tmp_path):
     p=customer_cohort;a=p['a'];db=p['db'];clients=p['clients'];fids=p['fids']
     rendered=[]
