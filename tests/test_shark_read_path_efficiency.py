@@ -608,6 +608,16 @@ def test_empty_public_elision_preserves_full_consumers_and_unknown_reads(
     def observe(*args):
         value = original(*args); decisions.append(value); return value
     monkeypatch.setattr(a, "_shark_empty_public_entry", observe)
+    if mode == "locked":
+        # Keep the actual fallback/issue writers, but confine the fault's
+        # diagnostic file to this fixture, as the existing locked-read tests do.
+        for name in ("v931_record_client_route_issue", "v932_record_authenticated_issue"):
+            writer = getattr(a, name)
+            def owned_writer(*args, _writer=writer, **kwargs):
+                with monkeypatch.context() as owned:
+                    owned.setattr(a, "BASE_DIR", p["path"].parent)
+                    return _writer(*args, **kwargs)
+            monkeypatch.setattr(a, name, owned_writer)
     # Obtain the real middleware's CSRF token; never bypass authentication or
     # session revocation, source preparation, selection, quota or permissions.
     first = client.get("/shark", base_url="http://127.0.0.1")
@@ -639,6 +649,8 @@ def test_empty_public_elision_preserves_full_consumers_and_unknown_reads(
     elif mode == "locked":
         assert context == {"data_state": {}}
         assert contexts[-1]["sports_metrics"]["scope"] == "unprepared_observations"
+        issues = json.loads((p["path"].parent / "data/runtime/sentinel_client_route_issues.json").read_text(encoding="utf-8"))
+        assert any(row["route"] == "/shark" and row["count"] >= 1 for row in issues["issues"])
     else:
         assert "collections" in context and "briefing" in context
         if mode == "match": assert context["match"]["id"] == "af-99990002"
