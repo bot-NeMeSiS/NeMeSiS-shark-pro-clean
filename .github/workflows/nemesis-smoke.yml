@@ -325,7 +325,11 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: owned-jornada-${{ github.run_id }}
-          path: data/local_dev/candidate-*/temp/**/jornada-*-nojs.png
+          path: |
+            data/local_dev/candidate-*/temp/**/jornada-*-nojs.png
+            data/local_dev/candidate-*/temp/**/app-*.png
+            data/local_dev/candidate-*/temp/**/app-*.json
+            data/local_dev/candidate-*/temp/**/brand-*.json
           if-no-files-found: ignore
           retention-days: 7
       - name: Run Sentinel boundary tests in fresh processes
