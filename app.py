@@ -31155,7 +31155,10 @@ def _v991_legacy_get_v934_realtime_context(summary=None, force=False) -> dict:
     cache_key = "v934:sports:" + hashlib.sha256(str(DB_PATH).encode("utf-8")).hexdigest()[:12]
 
     def _builder():
-        source = summary if isinstance(summary, dict) else get_public_home_sports_summary()
+        # This response emits the legacy metric contract below. Keep Home's
+        # quality projection and producer acceptance, without computing an
+        # additional prepared metric payload that this builder never reads.
+        source = summary if isinstance(summary, dict) else get_public_home_sports_summary(_home_only=True)
         operation = _v991_operation_for(source)
         snapshot = build_v934_realtime_snapshot(source, fixture_snapshot=operation.snapshot if operation else None)
         sports_metrics = _v991_legacy_sports_metrics_contract(

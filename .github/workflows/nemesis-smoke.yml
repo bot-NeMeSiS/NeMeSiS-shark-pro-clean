@@ -194,6 +194,7 @@ jobs:
             --ignore=tests/test_v1000_auth_layout_browser.py
             --ignore=tests/test_entity_detail_minimal_context.py
             --ignore=tests/test_directo_render_context.py
+            --ignore=tests/test_realtime_request_read_efficiency.py
             --ignore=tests/test_prediction_receipt_admin.py
             --ignore=tests/test_startup_admin_admission.py
             --ignore=tests/test_api_football_predictions_app.py
@@ -297,6 +298,7 @@ jobs:
             tests/test_v1000_auth_layout_browser.py \
             tests/test_entity_detail_minimal_context.py \
             tests/test_directo_render_context.py \
+            tests/test_realtime_request_read_efficiency.py \
             tests/test_prediction_receipt_admin.py \
             tests/test_startup_admin_admission.py \
             tests/test_api_football_predictions_app.py \
