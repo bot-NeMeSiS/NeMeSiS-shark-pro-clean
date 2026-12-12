@@ -28634,6 +28634,22 @@ def membership_page():
     return render_template("membership.html", data=data)
 
 
+def _shark_empty_public_entry(session_user, data, summary, selection, payload):
+    """The existing empty template branch consumes no assistant collections.
+
+    Keep the ordinary source/metrics and permission preparation. Unknown reads,
+    questions, selection and every authenticated entry retain the full builder.
+    This is no identity memo or authorization decision.
+    """
+    return (request.method == "GET" and not session_user
+            and not data.get("shark_question_active") and not data.get("shark_legacy_get_ignored")
+            and not (selection.get("match") or selection.get("pick"))
+            and not (payload.get("match_id") or payload.get("pick_id"))
+            and not (data.get("v925_picks") or {}).get("picks")
+            and summary.get("storage_status") == "ok"
+            and ((data.get("sports_metrics") or {}).get("identity_coverage") or {}).get("state") == "PREPARED")
+
+
 @app.route("/shark-ai", methods=["GET", "POST"])
 @app.route("/shark", methods=["GET", "POST"])
 def shark_page():
@@ -28735,12 +28751,13 @@ def shark_page():
         provider_message = "La clave está configurada, pero aún no hay fixtures/live cacheados en las tablas detectadas."
     provider_state = {"label": provider_label, "message": provider_message, "status": provider_status}
     _v999_shark_record_phase("provider_state", started)
+    empty_public_entry = _shark_empty_public_entry(session_user, data, summary, selected_context, normalized_request)
     context = timed_phase(
         "assistant_context",
         lambda: v931_safe_context(
             request.path,
             "shark_context",
-            lambda: v845_build_product_assistant_context(
+            lambda: {"selection": {"match_id": "", "pick_id": ""}, "data_state": {}} if empty_public_entry else v845_build_product_assistant_context(
                 question,
                 payload=normalized_request,
                 page="/shark",
@@ -28758,7 +28775,7 @@ def shark_page():
         lambda: v931_safe_context(
             request.path,
             "shark_answer",
-            lambda: v845_answer_shark_question(question, context),
+            lambda: {"answer": "", "focus": "summary", "context": context} if empty_public_entry else v845_answer_shark_question(question, context),
             {},
         ),
     )

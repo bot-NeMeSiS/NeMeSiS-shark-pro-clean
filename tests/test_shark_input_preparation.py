@@ -35,6 +35,9 @@ def full_assistant(left,right,windows,elapsed):
     left,right=deepcopy(left),deepcopy(right)
     seen=set()
     for path in (('context',),('answer','context')):
+        if path==('answer','context') and 'context' not in left['answer']:
+            assert 'context' not in right['answer']
+            continue
         l,r=left,right
         for key in path:l,r=l[key],r[key]
         identity=(id(l),id(r))
@@ -96,7 +99,10 @@ if _owned_supervisor:
     def test_role_page_and_complete_context_remain_equal(prepared_probe,monkeypatch,principal,route):
         probe=prepared_probe
         client=probe['a'].app.test_client() if principal=='ANONYMOUS' else probe['login'](principal)[0]
-        r,data,calls,old_calls=compare(probe,monkeypatch,client,route)
+        # A real quick query retains the complete public assistant consumer.
+        # The ordinary unused empty envelope has its own exact-HTML/work test.
+        kwargs={'query_string':{'q':'directo'}} if principal=='ANONYMOUS' else {}
+        r,data,calls,old_calls=compare(probe,monkeypatch,client,route,**kwargs)
         if principal!='ELITE':assert probe['published_canary'] not in r.get_data(as_text=True)
         print('SHARK_INPUT_EQUIVALENCE '+json.dumps({'route':route,'principal':principal,'HTML_exact':True,'complete_context_compared':True,'candidate':calls,'published_main':old_calls}))
 

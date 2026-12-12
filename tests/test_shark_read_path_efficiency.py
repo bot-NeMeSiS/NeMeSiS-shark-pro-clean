@@ -5,9 +5,17 @@ prepared fixture ownership, SQLite, quotas, snapshots and Jinja stay in place.
 Do not import App here or run this file against production storage.
 """
 from functools import wraps
+from contextlib import closing
+from copy import deepcopy
+from datetime import datetime, timedelta, timezone
+import json
 import re
+import sqlite3
+import time
 
 import pytest
+
+from test_picks_read_path_efficiency import capture, business_state
 
 from test_shark_functional_flow import (
     Form,
@@ -488,3 +496,154 @@ def test_full_page_reuses_prepared_values_without_changing_selection_or_admissio
     assert shark_probe["quota_count"](user_id) == before + 1
     assert len(snapshots(shark_probe)) == saved + 1
     _assert_page_reuses_compact_values(observed, 3)
+
+
+def test_empty_public_page_omits_only_unrendered_assistant_work(prepared_probe, monkeypatch, tmp_path):
+    """Same real App/cohort/clock: render consumption and actual server work."""
+    p=prepared_probe; a=p['a']; now=datetime.now(timezone.utc)
+    native=datetime
+    class ClockMeta(type):
+        def __instancecheck__(cls,value):return isinstance(value,native)
+    class EvaluationClock(native,metaclass=ClockMeta):
+        @classmethod
+        def now(cls,tz=None):return now.astimezone(tz) if tz else now.replace(tzinfo=None)
+    monkeypatch.setattr(a,'datetime',EvaluationClock)
+    monkeypatch.setattr(a,'now_iso',lambda:now.isoformat())
+    # Native, internally consistent own observations; no transport or producer.
+    with closing(sqlite3.connect(p['path'])) as conn,conn:
+        conn.row_factory=sqlite3.Row
+        base=dict(conn.execute("SELECT * FROM matches WHERE id='af-99990002'").fetchone())
+        for i in range(800):
+            fid=98800000+i; state='NS' if i<750 else '2H'
+            kickoff=now+timedelta(hours=3) if state=='NS' else now-timedelta(minutes=55)
+            seen=now-timedelta(hours=2) if i>=775 else now
+            local=kickoff.astimezone(a.MADRID_TZ)
+            row={**base,'id':'af-'+str(fid),'external_id':str(fid),
+                 'home_team':'Owned Norte '+str(i),'away_team':'Owned Sur '+str(i),
+                 'home_team_id':str(880000+i*2),'away_team_id':str(880001+i*2),
+                 'match_date':local.date().isoformat(),'kickoff_iso':kickoff.isoformat(),
+                 'kickoff_time':local.strftime('%H:%M'),'status':state,
+                 'minute':'55' if state=='2H' else '', 'score':'0-0' if state=='2H' else '',
+                 'home_score':0 if state=='2H' else None,'away_score':0 if state=='2H' else None,
+                 'updated_at':seen.isoformat(),'last_synced_at':seen.isoformat()}
+            row['raw_json']=json.dumps({'fixture':{'id':fid,'date':kickoff.isoformat(),
+                'status':{'short':state,'elapsed':55 if state=='2H' else None}},
+                'league':{'id':140,'name':'LaLiga','country':'Spain','season':local.year},
+                'teams':{'home':{'id':int(row['home_team_id']),'name':row['home_team']},
+                         'away':{'id':int(row['away_team_id']),'name':row['away_team']}},
+                'goals':{'home':0,'away':0},'qa_origin':'OWNED_SYNTHETIC'})
+            conn.execute('INSERT INTO matches('+','.join(row)+') VALUES('+','.join('?' for _ in row)+')',tuple(row.values()))
+    a.invalidate_v934_realtime_cache()
+    from engines.fixture_snapshot_read_model import PreparedFixtureSnapshot
+    events={'collector':0,'metrics':0,'permissions':0,'subjects':set()}
+    for symbol,key in (('_v998_shark_collections','collector'),('build_sports_metrics_contract','metrics'),
+                       ('_v999_snapshot_pick_permissions','permissions')):
+        original=getattr(a,symbol)
+        def observe(*args,_original=original,_key=key,**kwargs):
+            events[_key]+=1; return _original(*args,**kwargs)
+        monkeypatch.setattr(a,symbol,observe)
+    check=PreparedFixtureSnapshot._checked_identity
+    def checked(self,row):
+        events['subjects'].add(str(row.get('id') or ''));return check(self,row)
+    monkeypatch.setattr(PreparedFixtureSnapshot,'_checked_identity',checked)
+    client=a.app.test_client(); observations=[]
+    compact={'selection':{'match_id':'','pick_id':''},'data_state':{}}
+    before=business_state(p['path'])
+    def read(label):
+        events.update(collector=0,metrics=0,permissions=0,subjects=set())
+        with capture(a) as contexts:
+            started=time.perf_counter(); response=client.get('/shark',base_url='http://127.0.0.1')
+            elapsed=time.perf_counter()-started
+        assert response.status_code==200
+        data=contexts[-1]
+        assert not data['v925_picks']['picks'] and not data['shark_question_active']
+        observations.append({'label':label,'seconds':elapsed,'server_timing':response.headers.get('Server-Timing'),
+            'collector':events['collector'],'metrics':events['metrics'],'permissions':events['permissions'],
+            'checked_subjects':len(events['subjects'])})
+        return response.get_data(),data
+    # This control forces the unchanged complete builder, never a fake summary,
+    # user, permission or identity result. Hashes/fields of real rows stay intact.
+    with monkeypatch.context() as control:
+        control.setattr(a,'_shark_empty_public_entry',lambda *args,**kwargs:False,raising=False)
+        full,full_data=read('full_first')
+        reference,_=read('full_repeat')
+        render=a.render_template
+        def render_consumption(template,*args,**kwargs):
+            if template=='shark.html':
+                assistant=kwargs['data']['shark_assistant']
+                assistant['context']=deepcopy(compact)
+                assistant['answer']={'answer':'','focus':'summary','context':assistant['context']}
+            return render(template,*args,**kwargs)
+        control.setattr(a,'render_template',render_consumption)
+        elided,_=read('full_work_render_consumption_control')
+    current,current_data=read('current_first')
+    repeat,_=read('current_repeat')
+    assert full==reference==elided==current==repeat
+    assert observations[1]['collector']==1
+    assert {row['permissions'] for row in observations}=={observations[1]['permissions']}
+    assert all(row['checked_subjects']>=800 for row in observations)
+    assert business_state(p['path'])==before
+    (tmp_path/'empty-public-server-cost.json').write_text(json.dumps({
+        'scope':'OWNED actual App only; 800 extra observations; fixed evaluation clock; elapsed real; no profiler',
+        'same_HTML':True,'same_business_state':True,'observations':observations},indent=2),encoding='utf-8')
+    assert observations[-1]['collector']==observations[-2]['collector']==0,observations
+    assert current_data['shark_assistant']['context']==compact
+    assert observations[-1]['metrics']==observations[1]['metrics']-1
+
+
+@pytest.mark.parametrize("principal,mode", [
+    ("ANONYMOUS", "alias"), ("FREE", "ordinary"),
+    ("PRO", "ordinary"), ("ELITE", "ordinary"),
+    ("ANONYMOUS", "match"), ("ANONYMOUS", "denied_pick"), ("ANONYMOUS", "quick"),
+    ("ANONYMOUS", "legacy"), ("ANONYMOUS", "post"),
+    ("ANONYMOUS", "locked"),
+])
+def test_empty_public_elision_preserves_full_consumers_and_unknown_reads(
+    prepared_probe, monkeypatch, principal, mode,
+):
+    p = prepared_probe; a = p["a"]
+    client = a.app.test_client() if principal == "ANONYMOUS" else p["login"](principal)[0]
+    decisions = []
+    original = a._shark_empty_public_entry
+    def observe(*args):
+        value = original(*args); decisions.append(value); return value
+    monkeypatch.setattr(a, "_shark_empty_public_entry", observe)
+    # Obtain the real middleware's CSRF token; never bypass authentication or
+    # session revocation, source preparation, selection, quota or permissions.
+    first = client.get("/shark", base_url="http://127.0.0.1")
+    assert first.status_code == 200
+    form = Form(); form.feed(first.get_data(as_text=True))
+    assert form.fields["csrf_token"]
+    decisions.clear()
+    before = business_state(p["path"])
+    kwargs = {"query_string": {"_shark_empty_public_entry": "true"}}
+    if mode == "match": kwargs["query_string"]["match_id"] = "af-99990002"
+    if mode == "denied_pick": kwargs["query_string"]["pick_id"] = p["published_pick"]
+    if mode == "quick": kwargs["query_string"]["q"] = "directo"
+    if mode == "legacy": kwargs["query_string"]["q"] = "Pregunta libre ignorada por GET"
+    if mode == "locked":
+        kwargs["environ_overrides"] = {"nemesis.v932.database_locked": True}
+    path = "/shark-ai" if mode == "alias" else "/shark"
+    with capture(a) as contexts:
+        if mode == "post":
+            response = client.post(path, base_url="http://127.0.0.1",
+                data={"q": "directo", "csrf_token": form.fields["csrf_token"]}, **kwargs)
+        else:
+            response = client.get(path, base_url="http://127.0.0.1", **kwargs)
+    assert response.status_code == 200
+    assert decisions == [mode == "alias"]
+    assistant = contexts[-1]["shark_assistant"]
+    context = assistant["context"]
+    if mode == "alias":
+        assert context == {"selection": {"match_id": "", "pick_id": ""}, "data_state": {}}
+    elif mode == "locked":
+        assert context == {"data_state": {}}
+        assert contexts[-1]["sports_metrics"]["scope"] == "unprepared_observations"
+    else:
+        assert "collections" in context and "briefing" in context
+        if mode == "match": assert context["match"]["id"] == "af-99990002"
+        if mode in {"quick", "post"}: assert assistant["answer"]["focus"] == "membership"
+    assert assistant["execution_source"] == "LOCAL" and assistant["generation_enabled"] is False
+    assert p["draft_canary"] not in response.get_data(as_text=True)
+    if principal != "ELITE": assert p["published_canary"] not in response.get_data(as_text=True)
+    assert business_state(p["path"]) == before

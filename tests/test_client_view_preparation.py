@@ -20,13 +20,13 @@ from test_picks_read_path_efficiency import (
     prepared_probe, shark_probe, differing_leaves, same_provider_read_cutoff,
 )
 
-def measured(a, client, route):
+def measured(a, client, route, **kwargs):
     profiler=cProfile.Profile()
     with capture(a) as contexts:
         started=datetime.now(timezone.utc)
         profiler.enable()
         try:
-            response=client.get(route,base_url='http://127.0.0.1')
+            response=client.get(route,base_url='http://127.0.0.1',**kwargs)
         finally:
             profiler.disable()
         ended=datetime.now(timezone.utc)
@@ -130,8 +130,19 @@ def same_bootstrap_html(candidate,original,data,prior,windows,elapsed):
 
 def same_assistant(a,b,windows,elapsed):
     left,right=deepcopy(a),deepcopy(b)
+    compact={'selection':{'match_id':'','pick_id':''},'data_state':{}}
+    if left.get('context')==compact or right.get('context')==compact:
+        # Only the exact empty public envelope is allowed to omit collections.
+        # Full consumers below still compare every protected row and clock.
+        assert left['context']==right['context']==compact
+        assert left['answer']==right['answer']=={'answer':'','focus':'summary','context':compact}
+        assert left==right
+        return
     seen_left,seen_right=set(),set()
     for path in (('context',),('answer','context')):
+        if path==('answer','context') and 'context' not in left['answer']:
+            assert 'context' not in right['answer']  # LOGIN_REQUIRED has no answer context.
+            continue
         l,r=left,right
         for key in path:l,r=l[key],r[key]
         assert (id(l) in seen_left)==(id(r) in seen_right)
@@ -155,9 +166,12 @@ if _owned_supervisor:
         probe=prepared_probe;a=probe['a']
         same_provider_read_cutoff(monkeypatch)
         client=a.app.test_client() if principal=='ANONYMOUS' else probe['login'](principal)[0]
-        assert client.get(route,base_url='http://127.0.0.1').status_code==200
+        # Exercise the complete assistant via its actual quick-query consumer.
+        # Ordinary anonymous empty rendering is independently byte-compared.
+        kwargs={'query_string':{'q':'directo'}} if route=='/shark' and principal=='ANONYMOUS' else {}
+        assert client.get(route,base_url='http://127.0.0.1',**kwargs).status_code==200
         before=business_state(probe['path']);started=time.perf_counter()
-        candidate,data,calls,window=measured(a,client,route)
+        candidate,data,calls,window=measured(a,client,route,**kwargs)
         real=a.get_public_home_sports_summary
         def current_main_source(*args,**kwargs):
             kwargs.pop('_prepare_only',None)
@@ -165,7 +179,7 @@ if _owned_supervisor:
             return real(*args,**kwargs)
         with monkeypatch.context() as control:
             control.setattr(a,'get_public_home_sports_summary',current_main_source)
-            original,prior,old_calls,old_window=measured(a,client,route)
+            original,prior,old_calls,old_window=measured(a,client,route,**kwargs)
         elapsed=math.ceil(time.perf_counter()-started)+1
         windows=(window,old_window)
         # Check the entire public metric contract, including sports_quality,
