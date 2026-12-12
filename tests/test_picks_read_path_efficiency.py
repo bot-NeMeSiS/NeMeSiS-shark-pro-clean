@@ -91,6 +91,40 @@ def assert_same_with_elapsed_age(left,right,max_elapsed):
         assert left==right
 
 
+def with_current_provider_projection(source):
+    """Keep the separately tested Jornada feature equal in old-work controls.
+
+    Callers still verify their immutable historical source before adding this
+    current composition. No historical hash or removed-work assertion changes.
+    """
+    target='    return render_template("picks.html", data=data)'
+    assert source.count(target)==1
+    addition='''    if user.get("id") and prediction_membership_allows(get_user_membership(user), "PRO"):
+        from engines.client_combi_store import read_provider_service, CombiError
+        try:
+            data.update(read_provider_service(DB_PATH,user["id"],filters={
+                k:request.args.get(k,'')[:160] for k in ('q','day','date_mode','league')}))
+        except (CombiError,ValueError,TypeError,KeyError):
+            data["provider_read_state"]="READ_UNAVAILABLE"
+'''
+    return source.replace(target,addition+target)
+
+
+def same_provider_read_cutoff(monkeypatch):
+    """Hold only the added read projection's evaluation clock equal for a pair.
+
+    Keep real persisted source clocks, dashboard ages, authentication and policy
+    functions. The new data-combi-as-of contains microseconds and cannot be
+    byte-identical across two different evaluation instants.
+    """
+    from datetime import datetime, timezone
+    from engines import client_combi_store as service
+    original=service.read_provider_service
+    cutoff=datetime.now(timezone.utc)
+    monkeypatch.setattr(service,'read_provider_service',lambda *args,**kwargs:
+        original(*args,**{**kwargs,'now':cutoff}))
+
+
 _loaded_app=sys.modules.get('app')
 _owned_supervisor=bool(
     _loaded_app is not None and _loaded_app.local_safe_mode_enabled()
@@ -102,8 +136,10 @@ if _owned_supervisor:
     def test_picks_display_and_authorization_equal_original_with_less_recomputation(prepared_probe,monkeypatch,principal):
         probe=prepared_probe;a=probe['a']
         client=a.app.test_client() if principal=='ANONYMOUS' else probe['login'](principal)[0]
+        same_provider_read_cutoff(monkeypatch)
         # Warm only the owned fixture's actual normal source cache, never inject a
-        # summary, identity result, principal, timestamp or membership predicate.
+        # summary, identity result, principal or membership predicate. The
+        # independent new read-projection cutoff is held equal above.
         warm=client.get('/picks',base_url='http://127.0.0.1')
         assert warm.status_code==200
         before=business_state(probe['path'])
@@ -144,6 +180,7 @@ if _owned_supervisor:
     def test_picks_existing_locked_read_guard_is_preserved(prepared_probe,monkeypatch,principal):
         probe=prepared_probe;a=probe['a']
         client=a.app.test_client() if principal=='ANONYMOUS' else probe['login'](principal)[0]
+        same_provider_read_cutoff(monkeypatch)
         # Keep the actual diagnostic writers/content active. Only their filesystem
         # root is bound synchronously to this owned fixture, never the source tree.
         # No access/route/DB/freshness function is replaced by this adapter.

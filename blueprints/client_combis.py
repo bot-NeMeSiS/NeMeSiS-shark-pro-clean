@@ -66,6 +66,9 @@ def create_client_combi_blueprint(db_path, current_user_resolver=None):
         raw_selected = submitted.get('pick_ids') or []
         raw_selected = raw_selected.split(',') if isinstance(raw_selected,str) else raw_selected
         raw_selected = [p for p in raw_selected[:200] if isinstance(p,str) and 0<len(p)<=180] if isinstance(raw_selected,list) else []
+        entry_pick=request.args.get('pick','')
+        if not submitted and not result and entry_pick.startswith('market:') and len(entry_pick)<=180:
+            raw_selected=[entry_pick]
         filters = {f: str(submitted.get(f, request.args.get(f,'')))[:160] for f in ('q','day','league','page','date_mode')}
         if not request.args.get('pick'):
             filters['target'] = request.args.get('match_id','')[:180]
@@ -89,13 +92,25 @@ def create_client_combi_blueprint(db_path, current_user_resolver=None):
         if not submitted and not result:
             raw_pick = request.args.get('pick', '')
             raw_match = request.args.get('match_id', '')
+            raw_proposal = request.args.get('proposal', '')
             target_pick = raw_pick if len(raw_pick) <= 180 else ''
             target_match = raw_match if len(raw_match) <= 180 else ''
-            if raw_pick:
+            if raw_proposal:
+                proposal=next((p for p in center.get('provider_proposals',[]) if p['id']==raw_proposal),None)
+                targeted=proposal['legs'] if proposal else []
+                selected=[p['id'] for p in targeted]
+                known={p['id'] for p in center['candidates']}
+                center['candidates'].extend(p for p in targeted if p['id'] not in known)
+                entry_message=('Propuesta seleccionada como borrador manual. Revisa las cuotas y el importe antes de guardar.'
+                    if targeted else 'La propuesta ha cambiado o ya no tiene cuotas vigentes. Elige entre las opciones actuales.')
+            elif raw_pick:
                 targeted = [p for p in center['candidates'] if target_pick and p['id'] == target_pick]
+                expected=request.args.get('evidence')
+                if expected and any(combi_evidence(p)!=expected for p in targeted):
+                    targeted=[]
                 selected = [p['id'] for p in targeted]
                 entry_message = ('Selección marcada para revisar; todavía no se ha guardado ninguna combinada.'
-                                 if targeted else 'La selección de este enlace no está disponible para combinar en esta lectura.')
+                                 if targeted else 'La cuota ha cambiado o ya no está disponible. Revisa las opciones actuales antes de elegir.')
             elif raw_match:
                 targeted = [p for p in center['candidates'] if target_match and p['match_id'] == target_match]
                 selected = [targeted[0]['id']] if len(targeted) == 1 else []
@@ -145,7 +160,8 @@ def create_client_combi_blueprint(db_path, current_user_resolver=None):
                 'catalogue':{k:catalogue.get(k) for k in ('q','day','date_mode','league','page','pages','total','truncated')},
                 'selections':{leg['id']:selection_state(leg) for leg in legs if leg['id'] in selected
                     and (leg.get('selection_origin')=='customer_market_choice' or leg.get('eligible') is True)},
-                'html':fragment})
+                'html':fragment,
+                'provider_html':render_template('components/provider_proposals.html',service=center)})
             if response.calculate_content_length() > 2000000:
                 return jsonify({'ok':False,'error':'CATALOGUE_VIEW_LIMIT','external_calls':0}), 503
             return response, 200
@@ -179,7 +195,22 @@ def create_client_combi_blueprint(db_path, current_user_resolver=None):
     @bp.get('/api/client/combinadas')
     def collection():
         try:
-            current_user_id(required=True)
+            uid=current_user_id(required=True)
+            if request.args.get('view')=='provider':
+                filters={f:request.args.get(f,'')[:160] for f in ('q','day','date_mode','league')}
+                service=store.read_provider_service(db_path,uid,filters=filters)
+                if not service['provider_capabilities']['can_build']:
+                    raise CombiError('PLAN_REQUIRED','Consulta las funciones incluidas en tu plan.',403)
+                if service['provider_read_state'] in {'READ_UNAVAILABLE','READ_LIMIT'}:
+                    raise CombiError('READ_UNAVAILABLE','No hemos podido confirmar las opciones actuales.',503)
+                response=jsonify({'ok':True,'contract':'COMBI-CATALOGUE-REFRESH-V1','as_of':service['as_of'],
+                    'external_calls':0,'poll_after_seconds':300,'selections':{},'can_suggest':False,
+                    'catalogue':{'q':service.get('provider_query',''),'day':service.get('provider_day',''),
+                        'date_mode':service.get('provider_date_mode','upcoming'),'league':service.get('provider_league',''),'page':1},
+                    'html':render_template('components/provider_opportunities.html',service=service)})
+                if response.calculate_content_length()>2000000:
+                    raise CombiError('READ_UNAVAILABLE','No hemos podido confirmar las opciones actuales.',503)
+                return response
             if request.args.get('view') == 'catalogue':
                 raw = request.headers.get('X-Combi-Selections','[]')
                 if len(raw.encode('utf-8')) > 4096:

@@ -1,0 +1,35 @@
+{% from 'components/combi_quote_clock.html' import quote_clock_label %}
+<div data-combi-catalogue data-provider-opportunities>
+{% set opportunities = service.get('provider_opportunities') or [] %}
+{% if service.get('provider_read_state') == 'READ_UNAVAILABLE' %}<p role="status">No hemos podido confirmar la lectura actual de cuotas. Vuelve a revisar antes de preparar un borrador.</p>{% endif %}
+{% if opportunities %}
+  <div class="ns-jornada-grid">
+  {% for item in opportunities %}{% set forecast = item.forecast %}
+    <article class="v933-panel ns-jornada-card" data-provider-match="{{ forecast.match_id }}" data-api-football-prediction>
+      <header><span class="v933-eyebrow">Predicción de API-Football</span>
+        <h3><a href="{{ item.match_url }}">{{ forecast.home }} <span>vs</span> {{ forecast.away }}</a></h3>
+        <p><time datetime="{{ forecast.kickoff }}">{{ forecast.kickoff|madrid_datetime_label }}</time></p>
+      </header>
+      <p class="ns-jornada-selection"><strong>{{ 'Doble oportunidad' if forecast.market == 'DOUBLE_CHANCE' else 'Resultado final · 1X2' }}: {{ forecast.selection }}</strong></p>
+      {% if item.quotes %}{% set leg = item.quotes[0] %}
+        <div class="ns-jornada-quote"><strong>{{ leg.odds }} · {{ leg.bookmaker }}</strong>
+          <a class="v933-action is-primary is-blue" href="{{ leg.handoff_url }}" data-provider-valid-until="{{ leg.valid_until }}">Añadir al borrador</a>
+          <small>{{ quote_clock_label(leg) }} · {{ leg.odds_source }}</small>
+        </div>
+        {% if item.quotes|length > 1 %}<details><summary>Otras casas ({{ item.quotes|length - 1 }}{% if item.books_truncated %}+{% endif %})</summary>
+        {% for other in item.quotes[1:] %}<p>{{ other.bookmaker }} · {{ other.odds }}<br><small>{{ quote_clock_label(other) }} · {{ other.odds_source }}</small><br><a href="{{ other.handoff_url }}" data-provider-valid-until="{{ other.valid_until }}">Elegir {{ other.bookmaker }}</a></p>{% endfor %}</details>{% endif %}
+      {% else %}<p class="v933-safe-copy">Sin cuota vigente confirmada para esta selección. Puedes consultar el partido; todavía no se puede añadir al borrador.</p><a href="{{ item.match_url }}">Ver partido</a>{% endif %}
+      <details data-provider-original-advice><summary>Fundamento y límites del proveedor</summary>
+        <dl class="ns-match-odds" aria-label="Porcentajes originales de API-Football">
+        {% for side, label in [('home','1 · Local'),('draw','X · Empate'),('away','2 · Visitante')] %}<div><dt>{{ label }}</dt><dd>{{ forecast.percent.get(side) if forecast.percent.get(side) is not none else 'No disponible' }}</dd></div>{% endfor %}
+        </dl>
+        {% if forecast.advice %}<p>Consejo original de API-Football (sin traducir): {{ forecast.advice }}</p>{% endif %}
+        <p>Recibida (Madrid): <time datetime="{{ forecast.received_at }}">{{ forecast.received_at|madrid_datetime_label }}</time>. Hora de generación no facilitada.</p>
+        <p>Análisis del proveedor; no es una probabilidad calibrada de SHARK ni un pronóstico editorial aprobado. Las selecciones de doble oportunidad se solapan. Una cuota vigente no acredita ventaja ni garantiza el resultado. Sólo +18.</p>
+      </details>
+    </article>
+  {% endfor %}
+  </div>
+{% elif service.get('provider_read_state') != 'READ_UNAVAILABLE' %}<p class="v933-safe-copy">No hay predicciones del proveedor disponibles para esta consulta. Consulta la agenda o cambia los filtros.</p>{% endif %}
+{% include 'components/provider_proposals.html' %}
+</div>

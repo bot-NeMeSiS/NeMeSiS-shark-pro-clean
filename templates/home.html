@@ -112,7 +112,7 @@
     </aside>
   </section>
 
-
+  {% include 'components/provider_jornada.html' %}
   {% if (day and (day.live.shown or day.live.has_more or not day.live.total)) or (not day and (live_matches or not original_sections.live)) %}<section class="v933-panel sports-priority-section" data-sports-priority="live-now">
     {{ section_header('En directo ahora', '', 'Abrir Directo', '/directo', 'Directo') }}
 {% if day and day.live.shown %}{{ competition_groups(day.live.groups, false, section='public-live') }}{{ remaining(day.live, '/directo') }}

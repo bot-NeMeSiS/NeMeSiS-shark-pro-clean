@@ -92,7 +92,9 @@ def test_forecast_actual_page_keyboard_no_script_no_overflow(forecast_probe,brow
         card=page.locator('[data-api-football-prediction]')
         assert card.is_visible()
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
-        link=card.get_by_role('link')
+        # The card now also has current-quote/constructor actions. This contract
+        # exercises the original match heading link, including keyboard reach.
+        link=card.locator('h3').get_by_role('link')
         assert link.get_attribute('href')=='/match/af-123'
         for _ in range(120):
             page.keyboard.press('Tab')

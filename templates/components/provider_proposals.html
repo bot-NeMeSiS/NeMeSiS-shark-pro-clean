@@ -1,0 +1,16 @@
+{% if service.get('provider_proposals') %}
+<section class="ns-jornada-proposals" aria-label="Combinaciones para revisar">
+  <h3>Del pronóstico al borrador</h3>
+  <p>Opciones del proveedor con cuota vigente del mismo partido y mercado. Ordenadas por inicio, con una selección por encuentro y la misma casa. Tú decides qué conservar.</p>
+  <div class="ns-jornada-proposal-grid">
+  {% for proposal in service.provider_proposals %}
+    <article data-provider-proposal="{{ proposal.id }}">
+      <h4>{{ proposal.legs|length }} partidos · {{ proposal.bookmaker }}</h4>
+      <ol>{% for leg in proposal.legs %}<li>{{ leg.match }} · {{ 'Doble oportunidad' if leg.market in ['DOUBLE_CHANCE','double_chance'] else 'Resultado final · 1X2' }} · {{ leg.selection_label }} · {{ leg.odds }}</li>{% endfor %}</ol>
+      <a class="v933-action is-primary is-blue" href="{{ proposal.handoff_url }}" data-provider-valid-until="{{ proposal.valid_until }}">Revisar estos {{ proposal.legs|length }} partidos</a>
+    </article>
+  {% endfor %}
+  </div>
+  <small>No son pronósticos editoriales aprobados ni una oferta conjunta de la casa. No se calcula probabilidad conjunta; no se guarda ni apuesta automáticamente.</small>
+</section>
+{% endif %}

@@ -1,9 +1,10 @@
-"""Actual Picks HTML/authorization equivalence against published176a6eef route."""
+"""Historical render-elision control, with today's Jornada projection held equal."""
 from pathlib import Path
 import pytest
 from test_picks_read_path_efficiency import (
     _owned_supervisor, prepared_probe, shark_probe, measured_page,
-    business_state, assert_same_with_elapsed_age,
+    business_state, assert_same_with_elapsed_age, same_provider_read_cutoff,
+    with_current_provider_projection,
 )
 
 PUBLISHED_BASE = "176a6eef4852bb2471011fda893845240232aade"
@@ -14,7 +15,11 @@ def published_route(app):
     # Defining the exact old function neither registers a route nor replaces any
     # principal/SQL/builder results. Flask's real request guards still run.
     local = {}
-    exec(compile(PUBLISHED_ROUTE_SOURCE, "<published-picks-176a6eef>", "exec"), app.__dict__, local)
+    # Keep the historical removed-work control intact. The new, separately
+    # tested product projection must be present on both sides: comparing a new
+    # feature to a route predating that feature would test the wrong invariant.
+    source=with_current_provider_projection(PUBLISHED_ROUTE_SOURCE)
+    exec(compile(source, "<published-elision-control-with-current-jornada>", "exec"), app.__dict__, local)
     return local["picks_page"]
 
 
@@ -24,6 +29,7 @@ if _owned_supervisor:
         probe = prepared_probe
         app = probe["a"]
         client = app.app.test_client() if principal == "ANONYMOUS" else probe["login"](principal)[0]
+        same_provider_read_cutoff(monkeypatch)
         assert client.get("/picks", base_url="http://127.0.0.1").status_code == 200
         before = business_state(probe["path"])
         candidate, data, calls = measured_page(app, client)

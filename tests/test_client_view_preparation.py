@@ -17,7 +17,7 @@ import xml.etree.ElementTree as ET
 import pytest
 from test_picks_read_path_efficiency import (
     capture, business_state, assert_same_with_elapsed_age, _owned_supervisor,
-    prepared_probe, shark_probe, differing_leaves,
+    prepared_probe, shark_probe, differing_leaves, same_provider_read_cutoff,
 )
 
 def measured(a, client, route):
@@ -153,6 +153,7 @@ if _owned_supervisor:
     @pytest.mark.parametrize('principal',('ANONYMOUS','FREE','PRO','ELITE'))
     def test_source_prepare_view_equals_current_main(prepared_probe,monkeypatch,route,principal):
         probe=prepared_probe;a=probe['a']
+        same_provider_read_cutoff(monkeypatch)
         client=a.app.test_client() if principal=='ANONYMOUS' else probe['login'](principal)[0]
         assert client.get(route,base_url='http://127.0.0.1').status_code==200
         before=business_state(probe['path']);started=time.perf_counter()

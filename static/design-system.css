@@ -24419,3 +24419,31 @@ body.ns-app .v933-legal-footer { position: relative; z-index: 1; }
 @media (forced-colors: active) {
   body.ns-app .ns-brand-scene { display: none; }
 }
+/* Jornada uses the canonical sport surfaces; provider evidence stays separate
+   from editorial approval and from a customer's original draft conditions. */
+.ns-jornada { min-width:0; overflow-wrap:anywhere; }
+.ns-jornada-heading { display:flex; align-items:start; justify-content:space-between; gap:16px; }
+.ns-jornada-heading h2 { margin:4px 0 8px; }
+.ns-jornada-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:14px; }
+.ns-jornada-card { min-width:0; margin:0; padding:16px; }
+.ns-jornada-card h3 { font-size:1.05rem; line-height:1.45; margin:8px 0; }
+.ns-jornada-card h3 a { display:block; }
+.ns-jornada-card h3 span { color:var(--v933-text-soft); font-weight:400; }
+.ns-jornada-card p { margin:8px 0; }
+.ns-jornada :is(a,summary,button) { min-height:44px; }
+.ns-jornada a { display:inline-flex; align-items:center; }
+.ns-jornada details summary { cursor:pointer; padding:10px 0; }
+.ns-jornada-quote { border-top:1px solid var(--v933-border); padding-top:12px; display:grid; gap:10px; }
+.ns-jornada-quote > strong { color:var(--v933-green,var(--v933-cyan)); font-size:1.2rem; }
+.ns-jornada small { display:block; line-height:1.5; color:var(--v933-text-soft); }
+.ns-jornada-selection { color:var(--v933-text); }
+.ns-jornada-filters { display:grid; grid-template-columns:2fr 1fr 1fr auto; align-items:end; gap:12px; margin:10px 0 16px; }
+.ns-jornada-filters label { display:grid; gap:6px; min-width:0; }
+.ns-jornada-filters :is(input,select) { width:100%; min-width:0; min-height:44px; box-sizing:border-box; font:inherit; font-size:16px; padding:8px; background:var(--v933-surface); color:var(--v933-text); border:1px solid var(--v933-border); border-radius:8px; }
+.ns-jornada-proposals { margin:18px 0; padding:16px; border:1px solid var(--v933-border); border-radius:14px; background:var(--v933-surface); overflow-wrap:anywhere; }
+.ns-jornada-proposal-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr)); gap:16px; }
+.ns-jornada-proposal-grid article { min-width:0; }
+.ns-jornada :focus-visible { outline:2px solid var(--v933-cyan); outline-offset:3px; }
+.ns-jornada a[aria-disabled=true],.ns-jornada-proposals a[aria-disabled=true] { opacity:.65; text-decoration:none; }
+@media(max-width:1000px) { .ns-jornada-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } .ns-jornada-filters { grid-template-columns:1fr 1fr; } }
+@media(max-width:600px) { .ns-jornada-grid,.ns-jornada-filters { grid-template-columns:minmax(0,1fr); } .ns-jornada-heading { display:block; } .ns-jornada-card { padding:12px; } }

@@ -182,6 +182,8 @@ jobs:
             --ignore=tests/test_shark_featured_pick_boundary.py
             --ignore=tests/test_client_advice_snapshot_boundary.py
             --ignore=tests/test_picks_navigation_truth.py
+            --ignore=tests/test_picks_read_path_efficiency.py
+            --ignore=tests/test_picks_render_only_context.py
             --ignore=tests/test_v1000_match_header_browser.py
             --ignore=tests/test_startup_request_admission_native.py
             --ignore=tests/test_health_worker_queue_native.py
@@ -198,6 +200,7 @@ jobs:
             --ignore=tests/test_startup_caller_lifecycle.py
             --ignore=tests/test_catalog_caller_lifecycle.py
             --ignore=tests/test_combi_compact_actual_app.py
+            --ignore=tests/test_tipster_customer_journey.py
             --ignore=tests/test_double_chance_app.py
             --ignore=tests/test_admin_login_recovery.py
             --ignore=tests/test_csrf_response_byte_reuse.py
@@ -263,6 +266,7 @@ jobs:
             tests/test_status_absent_dispatch.py \
             tests/test_pick_assessment_once.py \
             tests/test_picks_render_only_context.py \
+            tests/test_picks_read_path_efficiency.py \
             tests/test_picks_navigation_truth.py \
             tests/test_workforce_visual_evidence.py \
             tests/test_match_field_availability.py \
@@ -299,6 +303,7 @@ jobs:
             tests/test_startup_caller_lifecycle.py \
             tests/test_catalog_caller_lifecycle.py \
             tests/test_combi_compact_actual_app.py \
+            tests/test_tipster_customer_journey.py \
               tests/test_double_chance_app.py \
             tests/test_admin_login_recovery.py \
             tests/test_csrf_response_byte_reuse.py \
@@ -315,6 +320,14 @@ jobs:
           do
             python tools/check_local_candidate.py "$test_file"
           done
+      - name: Retain owned Jornada viewport evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: owned-jornada-${{ github.run_id }}
+          path: data/local_dev/candidate-*/temp/**/jornada-*-nojs.png
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Run Sentinel boundary tests in fresh processes
         run: |
           set -e

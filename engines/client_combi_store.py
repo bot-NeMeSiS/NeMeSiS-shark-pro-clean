@@ -535,9 +535,107 @@ def read_center(path, user_id='', *, now=None, catalogue_filters=None, selected=
             if selected:
                 current = {p['id'] for p in pool}
                 pool.extend(p for p in candidates(conn,user,now,selected) if p['id'] not in current)
+        provider = _provider_service(conn,user,now,filters=catalogue_filters)
         return {**extra, 'contract':CONTRACT, 'capabilities':capabilities(user), 'signed_in':bool(user['id']),
                 'candidates':[p for p in pool if p['eligible']], 'blocked':[p for p in pool if not p['eligible']],
-                'saved':_saved(conn,user), 'sample_limit':200, 'as_of':now.isoformat(), 'external_calls':0}
+                'saved':_saved(conn,user), 'sample_limit':200, 'as_of':now.isoformat(), 'external_calls':0,
+                **provider}
+
+
+def _provider_service(conn, user, now, *, filters=None):
+    """One read snapshot; existing forecast, quote, identity and draft policies."""
+    empty={'provider_predictions':[],'provider_opportunities':[],'provider_proposals':[],
+           'provider_read_state':'NOT_AVAILABLE','as_of':now.isoformat(),'external_calls':0,
+           'provider_capabilities':capabilities(user),'provider_signed_in':bool(user.get('id'))}
+    cap=capabilities(user)
+    if not user.get('id') or not cap['can_build']:
+        return {**empty,'provider_read_state':'LOCKED'}
+    from engines.api_football_prediction_engine import _read_predictions_from_connection, native_match
+    from engines.combi_match_catalogue import provider_opportunities
+    filters=filters if isinstance(filters,dict) else {}
+    day=text(filters.get('day'),10)
+    q=key(text(filters.get('q'),100));league=key(text(filters.get('league'),160))
+    if not day and filters.get('date_mode')=='today':
+        from zoneinfo import ZoneInfo
+        day=now.astimezone(ZoneInfo('Europe/Madrid')).date().isoformat()
+    if day:
+        try:datetime.strptime(day,'%Y-%m-%d')
+        except ValueError:raise CombiError('INVALID_DATE','Selecciona una fecha válida.') from None
+    empty.update(provider_day=day,
+        provider_date_mode='explicit' if filters.get('day') else 'today' if filters.get('date_mode')=='today' else 'upcoming',
+        provider_query=text(filters.get('q'),100),provider_league=text(filters.get('league'),160))
+    def scoped_native(db,match_id,at):
+        row=db.execute('SELECT * FROM matches WHERE id=?',(match_id,)).fetchone()
+        if row is None:return None
+        row=dict(row);subject=native_match(row,at)
+        if not subject:return None
+        if day:
+            from zoneinfo import ZoneInfo
+            if clock(subject['kickoff']).astimezone(ZoneInfo('Europe/Madrid')).date().isoformat()!=day:return None
+        if q and q not in key(' '.join(str(row.get(k) or '') for k in ('home_team','away_team','competition_name','league_name','country'))):return None
+        if league and league!=key(row.get('competition_name') or row.get('league_name')):return None
+        return subject
+    owned_transaction=conn.in_transaction
+    try:
+        # Criteria filter within the existing top12 before the six-result bound;
+        # no new global scan or larger receipt window.
+        forecasts=_read_predictions_from_connection(conn,now=now,native_reader=scoped_native)
+    except (sqlite3.Error,ValueError,TypeError,KeyError,AttributeError,RecursionError):
+        if owned_transaction and not conn.in_transaction:raise
+        return {**empty,'provider_read_state':'READ_UNAVAILABLE'}
+    try:
+        opportunities,truncated=provider_opportunities(conn,user,forecasts,now,day=day)
+        flat=[leg for item in opportunities for leg in item['quotes']]
+        bound=_bind_fixture_identity(conn,flat) if flat else []
+    except (CombiError,sqlite3.Error,ValueError,TypeError,KeyError,AttributeError,RecursionError):
+        if owned_transaction and not conn.in_transaction:raise
+        return {**empty,'provider_predictions':forecasts,'provider_read_state':'READ_UNAVAILABLE',
+            'provider_opportunities':[{'forecast':f,'quotes':[],'state':'READ_UNAVAILABLE',
+                'match_url':'/match/'+f['match_id'],
+                'catalogue_url':'/combinadas?match_id='+f['match_id']} for f in forecasts]}
+    # Current proof is operation-local. Keep it through ordering, then strip it
+    # from every public leg; submitted IDs are verified again by normal preview.
+    bound=[leg for leg in bound if leg.get('_verified_fixture_key')]
+    by_id={leg['id']:leg for leg in bound}
+    from engines.combi_refresh_contract import evidence, valid_until
+    from urllib.parse import urlencode
+    for item in opportunities:
+        item['quotes']=[{k:v for k,v in by_id[leg['id']].items()
+                        if k not in {'_verified_fixture_key','_verified_fixture_basis'}}
+                       for leg in item['quotes'] if leg['id'] in by_id]
+        for leg in item['quotes']:
+            leg['valid_until']=valid_until(leg)
+            leg['handoff_url']='/combinadas?'+urlencode({'pick':leg['id'],'evidence':evidence(leg)})
+        if not item['quotes'] and item['state']=='CURRENT_QUOTE':item['state']='NO_CURRENT_QUOTE'
+    proposals=[]
+    if cap['can_suggest']:
+        count_limit=min(6,cap['max_legs'],len(opportunities))
+        for count in range(2,count_limit+1):
+            try:legs=suggest(bound,count,user=user,risk='equilibrado',date=day)
+            except CombiError as exc:
+                if exc.code=='INSUFFICIENT_EVIDENCE':continue
+                raise
+            public=[{k:v for k,v in leg.items() if k not in {'_verified_fixture_key','_verified_fixture_basis'}} for leg in legs]
+            receipts={f['match_id']:f for f in forecasts}
+            basis=[[leg['id'],leg['quote_id'],leg['observed_at'],leg['odds'],receipts[leg['match_id']]] for leg in public]
+            digest=hashlib.sha256(json.dumps(basis,ensure_ascii=False,sort_keys=True).encode()).hexdigest()
+            proposals.append({'id':digest,'legs':public,'bookmaker':public[0]['bookmaker'],
+                'criterion':'Próximos '+str(count)+' encuentros con cuota vigente',
+                'forecast_match_ids':[leg['match_id'] for leg in public],
+                'valid_until':min(valid_until(leg) for leg in public),
+                'handoff_url':'/combinadas?'+urlencode({'proposal':digest,'day':day,
+                    'date_mode':'today' if filters.get('date_mode')=='today' and not filters.get('day') else 'upcoming',
+                    'q':text(filters.get('q'),100),'league':text(filters.get('league'),160)})})
+    return {**empty,'provider_predictions':forecasts,'provider_opportunities':opportunities,
+            'provider_proposals':proposals,'provider_read_state':'READ_LIMIT' if truncated else 'OBSERVED',
+            'provider_day':day,'provider_date_mode':'explicit' if filters.get('day') else 'today' if filters.get('date_mode')=='today' else 'upcoming',
+            'provider_query':text(filters.get('q'),100),'provider_league':text(filters.get('league'),160)}
+
+
+def read_provider_service(path, user_id='', *, now=None, filters=None):
+    now=clock(now) or datetime.now(timezone.utc)
+    with connection(path) as conn:
+        return _provider_service(conn,actor(conn,user_id,now),now,filters=filters)
 
 
 def make_preview(path, user_id, values, *, now=None):
