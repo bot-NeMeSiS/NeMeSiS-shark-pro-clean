@@ -6,6 +6,7 @@
   <p>Pronóstico y cuota del mismo partido y mercado, cuando están disponibles.</p>
   <details class="ns-jornada-filter-panel"><summary>Filtrar jornada{% if service.get('provider_query') %} · {{ service.provider_query }}{% endif %}</summary>
   <form method="get" action="{{ request.path }}" data-provider-service-form class="ns-jornada-filters">
+    <input type="hidden" name="league" value="{{ service.get('provider_league','') }}">
     <label>Partido o competición<input type="search" name="q" value="{{ service.get('provider_query','') }}" maxlength="100"></label>
     <label>Jornada<select name="date_mode"><option value="upcoming"{% if service.get('provider_date_mode') != 'today' %} selected{% endif %}>Próximos encuentros</option><option value="today"{% if service.get('provider_date_mode') == 'today' %} selected{% endif %}>Hoy · Madrid</option></select></label>
     <label>Fecha concreta<input type="date" name="day" value="{{ service.provider_day if service.get('provider_date_mode') == 'explicit' else '' }}"></label>

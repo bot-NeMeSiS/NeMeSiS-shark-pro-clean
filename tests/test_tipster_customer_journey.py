@@ -8,7 +8,7 @@ import pytest
 from pathlib import Path
 import secrets
 import sqlite3
-from urllib.parse import urlsplit, parse_qs
+from urllib.parse import urlsplit, parse_qs, urlencode
 
 from flask import template_rendered
 from werkzeug.security import generate_password_hash
@@ -63,7 +63,11 @@ def customer_cohort(app_module, monkeypatch):
     assert a.local_safe_mode_enabled() and db.is_relative_to(Path(a.LOCAL_SAFE_DATA_DIR).resolve())
     # Keep the original App/blueprint database binding. No DB, route, actor or auth rebinding.
     a.seed_core(); live.ensure_live_tracker_schema(str(db))
-    final_at=datetime.now(timezone.utc).replace(microsecond=0)
+    # A finite own-day scenario at midday keeps the real daily pacing gate
+    # meaningful. Near UTC midnight its original60/day allocation legitimately
+    # releases too few slots for this three-fixture acceptance cohort. No
+    # budget, due/lease, pacing function or physical-call guard is overridden.
+    final_at=datetime.now(timezone.utc).replace(hour=12,minute=0,second=0,microsecond=0)
     current=[final_at-timedelta(minutes=10)]
     native=datetime
     class ClockMeta(type):
@@ -183,6 +187,12 @@ def test_forecast_quotes_are_actionable_in_the_current_customer_journey(customer
         empty_body=empty.get_data(as_text=True)
         assert 'No hay predicciones del proveedor disponibles para esta consulta' in empty_body
         assert '<details class="v933-panel"><summary>Pronósticos editoriales SHARK' in empty_body
+        scope='Owned scope & "review"'
+        scoped=c.get('/picks',query_string={'league':scope});assert scoped.status_code==200
+        assert rendered[-1][1]['data']['provider_league']==scope
+        filter_form=next(f for f in Forms(scoped.get_data(as_text=True)).forms
+                         if 'data-provider-service-form' in f['attrs'])
+        assert fields(filter_form)['league']==scope  # Native submit and existing poller must retain this scope.
         for item in data['provider_opportunities']:
             assert item['quotes'] and all(leg['market']==item['forecast']['market'] and
                 leg['selection']==item['forecast']['selection'] for leg in item['quotes'])
@@ -368,7 +378,10 @@ def test_jornada_first_action_without_javascript(browser,customer_cohort,tmp_pat
 
 
 def test_existing_controller_refreshes_provider_view_and_expiry_without_replacing_drafts(browser,customer_cohort):
-    p=customer_cohort;context,page,requests,errors=open_owned_page(browser,p)
+    p=customer_cohort
+    with closing(sqlite3.connect(p['db'])) as conn:
+        league=conn.execute('SELECT competition_name FROM matches WHERE id=?',('af-'+str(p['fids'][0]),)).fetchone()[0]
+    context,page,requests,errors=open_owned_page(browser,p,url='/picks?'+urlencode({'q':'Owned HTTP','league':league}))
     try:
         from playwright.sync_api import expect
         root=page.locator('[data-combi-view=provider]')
@@ -382,6 +395,9 @@ def test_existing_controller_refreshes_provider_view_and_expiry_without_replacin
         assert page.locator('[data-provider-original-advice]').first.get_attribute('open') is not None
         assert page.locator('[data-provider-original-advice] summary').first.evaluate('(e)=>e===document.activeElement')
         assert sum('view=provider' in request for request in requests)==1
+        refresh=next(request for request in requests if 'view=provider' in request)
+        assert parse_qs(urlsplit(refresh).query)['league']==[league]
+        assert parse_qs(urlsplit(refresh).query)['q']==['Owned HTTP']
         assert (len(p['odds_attempts']),len(p['prediction_attempts']))==before_calls
         p['current'][0]+=timedelta(hours=4)
         page.clock.fast_forward(4*3600000)
