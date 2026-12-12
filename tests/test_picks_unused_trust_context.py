@@ -26,7 +26,7 @@ import pytest
 from test_client_view_preparation import same_evaluation
 from test_picks_read_path_efficiency import (
     _owned_supervisor, assert_same_with_elapsed_age, business_state, capture,
-    prepared_probe, shark_probe,
+    prepared_probe, shark_probe, same_provider_read_cutoff, with_current_provider_projection,
 )
 
 
@@ -59,7 +59,10 @@ def published_page(app, monkeypatch):
     """Execute the pinned route and original view without changing either hash."""
     assert hashlib.sha256(BASELINE_SOURCE.encode()).hexdigest() == BASELINE_SOURCE_SHA256
     namespace = {}
-    exec(compile(BASELINE_SOURCE, "<published-62eeb305-picks>", "exec"), app.__dict__, namespace)
+    # The pinned trust-scan control predates Jornada. Preserve its exact source
+    # hash, then hold the new product composition equal on both route controls.
+    source = with_current_provider_projection(BASELINE_SOURCE)
+    exec(compile(source, "<published-62eeb305-with-current-jornada>", "exec"), app.__dict__, namespace)
     with monkeypatch.context() as control:
         control.setitem(app.app.view_functions, "picks_page", namespace["picks_page"])
         with historical_presentation(app, monkeypatch):
@@ -92,6 +95,7 @@ def measured_page(app, client, calls, **kwargs):
 
 def compare(probe, monkeypatch, principal, **kwargs):
     app = probe["a"]
+    same_provider_read_cutoff(monkeypatch)
     client = app.app.test_client() if principal == "ANONYMOUS" else probe["login"](principal)[0]
     calls = []
     original = app.get_v935_customer_trust_context
@@ -118,6 +122,8 @@ def compare(probe, monkeypatch, principal, **kwargs):
     assert current_calls == historical_calls == 0 and baseline_calls == 1
     assert historical_candidate.get_data() == baseline.get_data()
     assert set(prior) == set(data) | {"v935_customer_trust"}
+    assert {k:v for k,v in data.items() if k.startswith('provider_') or k in {'as_of','external_calls'}} == {
+        k:v for k,v in prior.items() if k.startswith('provider_') or k in {'as_of','external_calls'}}
     # These are the complete values used by the actual Picks template, plus
     # the authorized records, principal and locked count that feed them.
     for key in ("picks", "locked_pick_count", "pick_stats", "v925_picks", "v925_odds",

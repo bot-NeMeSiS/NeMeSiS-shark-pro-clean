@@ -5,7 +5,7 @@ from contextlib import contextmanager
 import xml.etree.ElementTree as ET
 import pytest
 from test_shark_input_preparation import measure,exact_briefing,full_assistant,prepared_probe,shark_probe
-from test_picks_read_path_efficiency import business_state,assert_same_with_elapsed_age
+from test_picks_read_path_efficiency import business_state,assert_same_with_elapsed_age,same_provider_read_cutoff
 from test_display_name_normalization import legacy
 
 @contextmanager
@@ -27,6 +27,7 @@ if _owned_supervisor:
     @pytest.mark.parametrize("route",("/picks","/shark","/shark-ai"))
     def test_customer_output_permissions_and_fresh_checks_are_unchanged(prepared_probe,monkeypatch,principal,route):
         p=prepared_probe;a=p["a"]
+        same_provider_read_cutoff(monkeypatch)
         client=a.app.test_client() if principal=="ANONYMOUS" else p["login"](principal)[0]
         assert client.get(route,base_url="http://127.0.0.1").status_code==200
         before=business_state(p["path"])
@@ -54,6 +55,7 @@ if _owned_supervisor:
     @pytest.mark.parametrize("route",("/picks","/shark","/shark-ai"))
     def test_locked_reads_keep_the_original_unknown_state(prepared_probe,monkeypatch,principal,route):
         p=prepared_probe;a=p["a"]
+        same_provider_read_cutoff(monkeypatch)
         client=a.app.test_client() if principal=="ANONYMOUS" else p["login"](principal)[0]
         for name in ("v931_record_client_route_issue","v932_record_authenticated_issue"):
             writer=getattr(a,name)

@@ -91,6 +91,25 @@ def assert_same_with_elapsed_age(left,right,max_elapsed):
         assert left==right
 
 
+def with_current_provider_projection(source):
+    """Keep the separately tested Jornada feature equal in old-work controls.
+
+    Callers still verify their immutable historical source before adding this
+    current composition. No historical hash or removed-work assertion changes.
+    """
+    target='    return render_template("picks.html", data=data)'
+    assert source.count(target)==1
+    addition='''    if user.get("id") and prediction_membership_allows(get_user_membership(user), "PRO"):
+        from engines.client_combi_store import read_provider_service, CombiError
+        try:
+            data.update(read_provider_service(DB_PATH,user["id"],filters={
+                k:request.args.get(k,'')[:160] for k in ('q','day','date_mode','league')}))
+        except (CombiError,ValueError,TypeError,KeyError):
+            data["provider_read_state"]="READ_UNAVAILABLE"
+'''
+    return source.replace(target,addition+target)
+
+
 def same_provider_read_cutoff(monkeypatch):
     """Hold only the added read projection's evaluation clock equal for a pair.
 

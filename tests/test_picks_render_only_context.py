@@ -4,6 +4,7 @@ import pytest
 from test_picks_read_path_efficiency import (
     _owned_supervisor, prepared_probe, shark_probe, measured_page,
     business_state, assert_same_with_elapsed_age, same_provider_read_cutoff,
+    with_current_provider_projection,
 )
 
 PUBLISHED_BASE = "176a6eef4852bb2471011fda893845240232aade"
@@ -17,16 +18,7 @@ def published_route(app):
     # Keep the historical removed-work control intact. The new, separately
     # tested product projection must be present on both sides: comparing a new
     # feature to a route predating that feature would test the wrong invariant.
-    addition='''    if user.get("id") and prediction_membership_allows(get_user_membership(user), "PRO"):
-        from engines.client_combi_store import read_provider_service, CombiError
-        try:
-            data.update(read_provider_service(DB_PATH,user["id"],filters={
-                k:request.args.get(k,'')[:160] for k in ('q','day','date_mode','league')}))
-        except (CombiError,ValueError,TypeError,KeyError):
-            data["provider_read_state"]="READ_UNAVAILABLE"
-'''
-    source=PUBLISHED_ROUTE_SOURCE.replace('    return render_template("picks.html", data=data)',
-        addition+'    return render_template("picks.html", data=data)')
+    source=with_current_provider_projection(PUBLISHED_ROUTE_SOURCE)
     exec(compile(source, "<published-elision-control-with-current-jornada>", "exec"), app.__dict__, local)
     return local["picks_page"]
 
