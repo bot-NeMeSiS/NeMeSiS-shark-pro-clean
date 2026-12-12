@@ -278,7 +278,8 @@ def sync_prediction(conn, row, transport, now):
         "clock_scope": "RECEIPT_ONLY", "persisted": persisted}
 
 
-def _read_predictions_from_connection(conn, *, match_id=None, now, limit=6, native_reader=None):
+def _read_predictions_from_connection(conn, *, match_id=None, now, limit=6, native_reader=None,
+                                      _composition_window=False):
     """Existing bounded projection on a caller-owned connection; no transaction ownership."""
     if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (TABLE,)).fetchone():
         return []
@@ -307,7 +308,11 @@ def _read_predictions_from_connection(conn, *, match_id=None, now, limit=6, nati
         if data.get("contract") != CONTRACT or data.get("identity") != subject or packed(subject) != row["identity_json"]:
             continue
         result.append({**subject, **data["forecast"], "received_at": received.isoformat(), "clock_scope": "RECEIPT_ONLY"})
-    return result[:max(0, min(6, limit))]
+    # The client composer may assess the same already-read twelve receipts
+    # before choosing its six visible cards. Ordinary/client/scheduler readers
+    # retain their original six-result bound and the SQL window never grows.
+    bound = 12 if _composition_window is True and native_reader is not None else 6
+    return result[:max(0, min(bound, limit))]
 
 
 def read_predictions(path, *, match_id=None, now=None, limit=6):

@@ -577,18 +577,21 @@ def _provider_service(conn, user, now, *, filters=None):
         return subject
     owned_transaction=conn.in_transaction
     try:
-        # Criteria filter within the existing top12 before the six-result bound;
-        # no new global scan or larger receipt window.
-        forecasts=_read_predictions_from_connection(conn,now=now,native_reader=scoped_native)
+        # Assess quotes inside the same top12, before choosing six visible
+        # cards. Criteria and native validation still run on this read snapshot.
+        forecasts=_read_predictions_from_connection(conn,now=now,limit=12,
+            native_reader=scoped_native,_composition_window=True)
     except (sqlite3.Error,ValueError,TypeError,KeyError,AttributeError,RecursionError):
         if owned_transaction and not conn.in_transaction:raise
         return {**empty,'provider_read_state':'READ_UNAVAILABLE'}
     try:
-        opportunities,truncated=provider_opportunities(conn,user,forecasts,now,day=day)
+        opportunities,truncated=provider_opportunities(conn,user,forecasts,now,day=day,
+            _composition_window=True)
         flat=[leg for item in opportunities for leg in item['quotes']]
         bound=_bind_fixture_identity(conn,flat) if flat else []
     except (CombiError,sqlite3.Error,ValueError,TypeError,KeyError,AttributeError,RecursionError):
         if owned_transaction and not conn.in_transaction:raise
+        forecasts=forecasts[:6]
         return {**empty,'provider_predictions':forecasts,'provider_read_state':'READ_UNAVAILABLE',
             'provider_opportunities':[{'forecast':f,'quotes':[],'state':'READ_UNAVAILABLE',
                 'match_url':'/match/'+f['match_id'],
@@ -607,6 +610,17 @@ def _provider_service(conn, user, now, *, filters=None):
             leg['valid_until']=valid_until(leg)
             leg['handoff_url']='/combinadas?'+urlencode({'pick':leg['id'],'evidence':evidence(leg)})
         if not item['quotes'] and item['state']=='CURRENT_QUOTE':item['state']='NO_CURRENT_QUOTE'
+    # Quote eligibility alone is insufficient: use only the legs that survived
+    # the current operation's fixture-identity binding above. Keep informative
+    # receipts too, and preserve receipt recency within each usefulness group.
+    receipt_order={f['match_id']:index for index,f in enumerate(forecasts)}
+    visible=sorted(opportunities,key=lambda item:(not bool(item['quotes']),
+        receipt_order[item['forecast']['match_id']]))[:6]
+    visible_ids={item['forecast']['match_id'] for item in visible}
+    forecasts=[f for f in forecasts if f['match_id'] in visible_ids]
+    opportunities=[item for item in opportunities if item['forecast']['match_id'] in visible_ids]
+    opportunities.sort(key=lambda item:not bool(item['quotes']))
+    bound=[leg for leg in bound if leg['match_id'] in visible_ids]
     proposals=[]
     if cap['can_suggest']:
         count_limit=min(6,cap['max_legs'],len(opportunities))

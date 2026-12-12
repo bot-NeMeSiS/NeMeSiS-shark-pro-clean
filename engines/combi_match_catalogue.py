@@ -80,14 +80,15 @@ def _odds(conn, mids, *, _max_transfer_bytes=None):
     return rows, False
 
 
-def provider_opportunities(conn, user, forecasts, now, *, day=''):
+def provider_opportunities(conn, user, forecasts, now, *, day='', _composition_window=False):
     """Compose existing native receipts with existing assessed market choices.
 
     A receipt is never an editorial pick. Quotes keep their own source, original
     clock and immutable market ID, and the normal preview/save gates reread them.
     """
     from engines import client_combi_store as store
-    forecasts=list({f['match_id']:f for f in reversed(forecasts[:6])}.values())
+    bound = 12 if _composition_window is True else 6
+    forecasts=list({f['match_id']:f for f in reversed(forecasts[:bound])}.values())
     forecasts.sort(key=lambda f:(f['kickoff'],f['fixture_id']))
     if day:
         forecasts=[f for f in forecasts if clock(f['kickoff']).astimezone(ZoneInfo('Europe/Madrid')).date().isoformat()==day]

@@ -32,6 +32,39 @@ from test_combi_routes_and_browser import browser
 _OWNED_COHORT_DAYS = count()
 
 
+def _newer_unquoted_receipts(p, count=9):
+    """Fill the same twelve-receipt window with real parsed OWNED subjects."""
+    p['current'][0] += timedelta(minutes=1)
+    at=p['current'][0]
+    mids=[]
+    with closing(sqlite3.connect(p['db'])) as conn, conn:
+        conn.row_factory=sqlite3.Row
+        for index in range(count):
+            fid=p['fids'][0]+100+index
+            native=fixture_payload(fid,status='NS')
+            native['league']['season']=at.year
+            native['fixture'].update(date=(at+timedelta(hours=24,minutes=index)).isoformat(),
+                                     status={'short':'NS','elapsed':None})
+            native['goals']={'home':None,'away':None}
+            native['teams']['home'].update(id=20000+2*index,name='Owned Unquoted Home '+str(index))
+            native['teams']['away'].update(id=20001+2*index,name='Owned Unquoted Away '+str(index))
+            assert live._upsert_fixture(conn,native)==1
+            row=dict(conn.execute('SELECT * FROM matches WHERE id=?',('af-'+str(fid),)).fetchone())
+            subject=prediction.native_match(row,at);assert subject is not None
+            response={'teams':native['teams'],'league':native['league'],'predictions':{
+                'winner':{'id':native['teams']['home']['id']},'win_or_draw':False,
+                'percent':{'home':'50%','draw':'30%','away':'20%'}}}
+            status,forecast=prediction.parse_response({'ok':True,'response':[response],
+                'raw':{'get':'predictions','parameters':{'fixture':str(fid)},'errors':[]}},subject)
+            assert status=='AVAILABLE'
+            body=prediction.packed({'contract':prediction.CONTRACT,'identity':subject,'forecast':forecast})
+            conn.execute('INSERT INTO '+prediction.TABLE+'(fixture_id,match_id,identity_json,received_at,status,forecast_json,payload_hash) VALUES(?,?,?,?,?,?,?)',
+                         (str(fid),subject['match_id'],prediction.packed(subject),(at-timedelta(seconds=index)).isoformat(),
+                          status,body,sha256(body.encode()).hexdigest()))
+            mids.append(subject['match_id'])
+    return mids
+
+
 class Forms(HTMLParser):
     def __init__(self, html):
         super().__init__(); self.forms=[]; self.form=None; self.choices=[]; self.match=None; self.csrf=None
@@ -185,6 +218,118 @@ def customer_cohort(app_module, monkeypatch, request):
         for module in tuple(sys.modules.values()):
             if module is not None and vars(module).get('datetime') is OwnedClock:
                 module.datetime=native
+
+
+def test_current_quoted_forecasts_survive_newer_informative_receipts(customer_cohort,tmp_path):
+    p=customer_cohort
+    newest=_newer_unquoted_receipts(p)
+    calls=(len(p['odds_attempts']),len(p['prediction_attempts']))
+    expected={'af-'+str(fid) for fid in p['fids']}
+    with closing(sqlite3.connect(p['db'])) as conn:
+        conn.row_factory=sqlite3.Row
+        # The public informational reader retains its existing default six.
+        ordinary=prediction._read_predictions_from_connection(conn,now=p['current'][0])
+        assert [f['match_id'] for f in ordinary]==newest[:6]
+        before=conn.total_changes
+        service=store._provider_service(conn,store.actor(conn,p['identities']['elite']['id'],p['current'][0]),p['current'][0])
+        assert conn.total_changes==before
+    actual={item['forecast']['match_id'] for item in service['provider_opportunities'] if item['quotes']}
+    assert actual==expected, {'offered':actual,'expected':expected,'visible':[f['match_id'] for f in service['provider_predictions']]}
+    assert len(service['provider_predictions'])==len(service['provider_opportunities'])==6
+    assert sum(not item['quotes'] for item in service['provider_opportunities'])==3
+    assert len(service['provider_proposals'])>=2
+    captured=[]
+    def observe(sender,template,context,**kwargs):captured.append(context)
+    template_rendered.connect(observe,p['a'].app,weak=False)
+    try:
+        for path in ('/app','/picks'):
+            page=p['clients']['elite'].get(path)
+            assert page.status_code==200
+            data=captured[-1]['data']
+            assert {i['forecast']['match_id'] for i in data['provider_opportunities'] if i['quotes']}==expected
+            assert len(data['provider_opportunities'])==6
+        drafts=[]
+        c=p['clients']['elite']
+        for proposal in service['provider_proposals'][:2]:
+            assert {leg['match_id'] for leg in proposal['legs']} <= expected
+            response=c.get(proposal['handoff_url']);assert response.status_code==200
+            ctx=captured[-1]
+            manual=Forms(response.get_data(as_text=True)).manual()
+            response=c.post(manual['attrs']['action'],data={**fields(manual),'pick_ids':ctx['form_state']['selected']})
+            assert response.status_code==200
+            preview=captured[-1]['preview'];assert preview and preview['probability'] is None
+            assert [(l['match_id'],l['market'],l['selection'],l['odds'],l['observed_at']) for l in preview['legs']]==[
+                (l['match_id'],l['market'],l['selection'],l['odds'],l['observed_at']) for l in proposal['legs']]
+            save=Forms(response.get_data(as_text=True)).save()
+            response=c.post(save['attrs']['action'],data=fields(save));assert response.status_code==303
+            saved=store.read_center(str(p['db']),p['identities']['elite']['id'],now=p['current'][0])['saved']
+            draft=next(d for d in saved if d['id'] not in {d['id'] for d in drafts});drafts.append(draft)
+            assert draft['payload']==preview
+            response=c.get('/combinadas?borrador='+draft['id']);assert response.status_code==200
+            review=captured[-1]['review']
+            assert review['can_prepare'] and review['changed_count']==review['blocked_count']==0
+            assert p['clients']['other'].get('/api/client/combinadas/'+draft['id']+'/review').status_code==404
+        assert len({d['id'] for d in drafts})==2
+    finally:template_rendered.disconnect(observe,p['a'].app)
+    assert (len(p['odds_attempts']),len(p['prediction_attempts']))==calls
+    (tmp_path/'current-offer-window.json').write_text(json.dumps({
+        'owned_only':True,'raw_window':12,'visible_limit':6,'quoted_fixture_ids':sorted(expected),
+        'informative_without_quote':3,'proposals':len(service['provider_proposals']),
+        'extra_transport_calls_on_read':0,'routes':['/app','/picks'],'http_saved_reopened_revalidated_drafts':2,
+    },indent=2),encoding='utf-8')
+
+
+@pytest.mark.parametrize('case',['closed','old_original','foreign_id','missing_dc','wide_payload','read_error'])
+def test_offer_window_never_prioritizes_unusable_quotes(customer_cohort,case):
+    p=customer_cohort;newest=_newer_unquoted_receipts(p);at=p['current'][0]
+    calls=(len(p['odds_attempts']),len(p['prediction_attempts']))
+    with closing(sqlite3.connect(p['db'])) as conn:
+        conn.row_factory=sqlite3.Row;conn.execute('BEGIN')
+        user=store.actor(conn,p['identities']['elite']['id'],at)
+        for row in conn.execute('SELECT * FROM odds_snapshots').fetchall():
+            body=json.loads(row['payload_json'])
+            if case=='closed':body['market_closed']=True
+            if case=='old_original':body['odds_updated_at']=body['last_update']=(at-timedelta(hours=4)).isoformat()
+            if case=='wide_payload':body['unused']='x'*2000001
+            conn.execute('UPDATE odds_snapshots SET payload_json=? WHERE id=?',(json.dumps(body),row['id']))
+        if case=='foreign_id':conn.execute("UPDATE odds_snapshots SET external_id='9999999999'")
+        if case=='missing_dc':conn.execute("DELETE FROM odds_snapshots WHERE market='double_chance'")
+        if case=='read_error':conn.execute('ALTER TABLE odds_snapshots RENAME COLUMN created_at TO own_missing_created_at')
+        changes=conn.total_changes
+        service=store._provider_service(conn,user,at)
+        assert conn.in_transaction and conn.total_changes==changes
+        quoted={item['forecast']['match_id'] for item in service['provider_opportunities'] if item['quotes']}
+        assert quoted==({'af-'+str(p['fids'][1])} if case=='missing_dc' else set())
+        assert len(service['provider_predictions'])==len(service['provider_opportunities'])==6
+        assert not service['provider_proposals']
+        if not quoted:assert [f['match_id'] for f in service['provider_predictions']]==newest[:6]
+        if case=='wide_payload':assert service['provider_read_state']=='READ_LIMIT'
+        if case=='read_error':assert service['provider_read_state']=='READ_UNAVAILABLE'
+        conn.rollback()
+    assert (len(p['odds_attempts']),len(p['prediction_attempts']))==calls
+
+
+def test_offer_window_retains_top_twelve_and_default_reader_bounds(customer_cohort):
+    p=customer_cohort;newest=_newer_unquoted_receipts(p,count=10);at=p['current'][0]
+    with closing(sqlite3.connect(p['db'])) as conn:
+        conn.row_factory=sqlite3.Row
+        ordinary=prediction._read_predictions_from_connection(conn,now=at,limit=99)
+        assert [f['match_id'] for f in ordinary]==newest[:6]
+        assert len(prediction._read_predictions_from_connection(conn,now=at,limit=99,_composition_window=True))==6
+        window=prediction._read_predictions_from_connection(conn,now=at,limit=99,
+            native_reader=prediction.canonical,_composition_window=True)
+        assert len(window)==12
+        assert 'af-'+str(p['fids'][0]) not in {f['match_id'] for f in window}
+        for role in ('elite','pro','free'):
+            service=store._provider_service(conn,store.actor(conn,p['identities'][role]['id'],at),at)
+            if role=='free':
+                assert service['provider_read_state']=='LOCKED' and not service['provider_predictions']
+                continue
+            assert len(service['provider_predictions'])==len(service['provider_opportunities'])==6
+            assert {i['forecast']['match_id'] for i in service['provider_opportunities'] if i['quotes']}=={
+                'af-'+str(fid) for fid in p['fids'][1:]}
+            assert ('af-'+str(p['fids'][0])) not in {f['match_id'] for f in service['provider_predictions']}
+            if role=='pro':assert not service['provider_proposals']
 
 
 def test_forecast_quotes_are_actionable_in_the_current_customer_journey(customer_cohort,tmp_path):
