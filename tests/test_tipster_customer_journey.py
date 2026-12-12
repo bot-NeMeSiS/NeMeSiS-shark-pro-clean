@@ -1,6 +1,7 @@
 """One finite actual-App HTTP acceptance; only disposable SQLite and fake transport."""
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
+import datetime as datetime_module
 from hashlib import sha256
 from html.parser import HTMLParser
 import json
@@ -8,6 +9,7 @@ import pytest
 from pathlib import Path
 import secrets
 import sqlite3
+from itertools import count
 from urllib.parse import urlsplit, parse_qs, urlencode
 
 from flask import template_rendered
@@ -24,6 +26,8 @@ from engines import combi_draft_review as draft_review
 from engines import madrid_time_engine
 from browser_http_server import owned_http_server
 from test_combi_routes_and_browser import browser
+
+_OWNED_COHORT_DAYS = count()
 
 
 class Forms(HTMLParser):
@@ -58,7 +62,7 @@ def fields(form):
 
 
 @pytest.fixture
-def customer_cohort(app_module, monkeypatch):
+def customer_cohort(app_module, monkeypatch, request):
     a=app_module; db=Path(a.DB_PATH).resolve()
     assert a.local_safe_mode_enabled() and db.is_relative_to(Path(a.LOCAL_SAFE_DATA_DIR).resolve())
     # Keep the original App/blueprint database binding. No DB, route, actor or auth rebinding.
@@ -67,7 +71,12 @@ def customer_cohort(app_module, monkeypatch):
     # meaningful. Near UTC midnight its original60/day allocation legitimately
     # releases too few slots for this three-fixture acceptance cohort. No
     # budget, due/lease, pacing function or physical-call guard is overridden.
-    final_at=datetime.now(timezone.utc).replace(hour=12,minute=0,second=0,microsecond=0)
+    # App is session-scoped. Give each finite scenario its own UTC day instead
+    # of accumulating its simulated reservations into another scenario's day.
+    # Every original budget, pacing check and stored reservation stays intact.
+    final_at=(datetime.now(timezone.utc).replace(hour=12,minute=0,second=0,microsecond=0)
+              +timedelta(days=next(_OWNED_COHORT_DAYS)))
+    scenario=getattr(request,'param',{})
     current=[final_at-timedelta(minutes=10)]
     native=datetime
     class ClockMeta(type):
@@ -75,7 +84,16 @@ def customer_cohort(app_module, monkeypatch):
     class OwnedClock(native,metaclass=ClockMeta):
         @classmethod
         def now(cls,tz=None):return current[0].astimezone(tz) if tz else current[0].replace(tzinfo=None)
+        @classmethod
+        def utcnow(cls):return current[0].replace(tzinfo=None)
+        @classmethod
+        def today(cls):return cls.now()
+    # The real candidate selector imports datetime inside its call. Freeze that
+    # same clock as its consumers; keep monotonic deadlines and all gates real.
+    monkeypatch.setattr(datetime_module,'datetime',OwnedClock)
     monkeypatch.setattr(deep,'datetime',OwnedClock)
+    monkeypatch.setattr(deep,'_today',lambda:current[0].date())
+    monkeypatch.setattr(a,'datetime',OwnedClock)
     monkeypatch.setattr(prediction,'utc_now',lambda:current[0])
     monkeypatch.setattr(odds,'_now',lambda:current[0])
     monkeypatch.setattr(store,'datetime',OwnedClock)
@@ -102,10 +120,14 @@ def customer_cohort(app_module, monkeypatch):
                           'LOCAL_SAFE_QA',(final_at+timedelta(days=30)).isoformat(),final_at.isoformat()))
         for index,fid in enumerate(fids):
             row=fixture_payload(fid,status='NS')
-            row['fixture'].update(date=(final_at+timedelta(days=1,minutes=index)).isoformat(),status={'short':'NS','elapsed':None})
+            row['league']['season']=final_at.year
+            kickoff=final_at+timedelta(hours=2 if scenario.get('same_day') else 24,minutes=index)
+            row['fixture'].update(date=kickoff.isoformat(),status={'short':'NS','elapsed':None})
             row['goals']={'home':None,'away':None}
-            row['teams']['home'].update(id=8000+index*2,name='Owned HTTP Home '+str(index))
-            row['teams']['away'].update(id=8001+index*2,name='Owned HTTP Away '+str(index))
+            home=('Club Atlético de la Jornada del Norte ' if scenario.get('long_names') else 'Owned HTTP Home ')+str(index)
+            away=('Real Unión Deportiva de la Costa del Sur ' if scenario.get('long_names') else 'Owned HTTP Away ')+str(index)
+            row['teams']['home'].update(id=8000+index*2,name=home)
+            row['teams']['away'].update(id=8001+index*2,name=away)
             assert live._upsert_fixture(conn,row)==1
     prediction_attempts=[];odds_attempts=[];rounds=[];changed=[False]
     def simulated_deep(endpoint,params=None,timeout=18):
@@ -139,11 +161,14 @@ def customer_cohort(app_module, monkeypatch):
         roles=a._api_football_deep_enrichment_candidates(limit=1,with_prediction_roles=True)
         assert roles.get('forecast')
         enriched=deep.run_api_exploitation_if_due(str(db),fixture_ids=[v['fixture_id'] for v in roles.values()],selection_roles=roles,deep_limit=1)
-        assert enriched['metrics']['predictions_inserted']==1 and enriched['metrics']['external_calls']<=7
+        assert enriched.get('metrics',{}).get('predictions_inserted')==1,enriched
+        assert enriched['metrics']['external_calls']<=7
         quoted=odds.refresh_api_football_odds_if_due(str(db),env=ENV,transport=simulated_odds)
         assert quoted['external_calls']<=2
         rounds.append({'at':current[0].isoformat(),'roles':roles,'forecast':enriched['capabilities']['predictions'],
                        'odds_calls':quoted['external_calls'],'captures':quoted['snapshots_inserted']})
+    assert {attempt['fixture_id'] for attempt in odds_attempts}==set(map(str,fids)),rounds
+    a.invalidate_v934_realtime_cache('v934:sports:')
     clients={name:_login(a,{'client':user},password,'client') for name,user in identities.items()}
     yield dict(a=a,db=db,current=current,final_at=final_at,fids=fids,clients=clients,
                identities=identities,changed=changed,simulated_odds=simulated_odds,
@@ -418,7 +443,9 @@ def test_canonical_brand_recovers_failed_images_in_real_app(browser,customer_coh
         assets_from_app=True,brand_fault=fault,delay_product_client=timing=='early')
     try:
         images=page.locator('.ns-brand-mark img,[data-ns-assistant-open] img')
-        assert images.count()==2
+        # Header and rail share the approved macro; the launcher is the third
+        # instance. Keep the hidden responsive instance in the error exercise.
+        assert images.count()==3
         if timing=='early':
             page.wait_for_function("[...document.querySelectorAll('.ns-brand-mark img,[data-ns-assistant-open] img')].every(i=>i.complete&&i.naturalWidth===0)")
             page.add_script_tag(url='http://jornada-owned.test/static/v937-product-client.js?owned-reconcile=1')
@@ -434,7 +461,8 @@ def test_canonical_brand_recovers_failed_images_in_real_app(browser,customer_coh
         page.screenshot(path=str(tmp_path/('app-brand-'+timing+'.png')))
         assert all(i['complete'] and i['width']>0 and not i['hidden'] for i in state),state
         assert all('/static/img/app-icons/' in i['src'] for i in state),state
-        assert page.locator('.ns-brand-name').is_visible() and page.locator('.ns-brand-name').inner_text()=='NeMeSiS'
+        wordmark=page.locator('.ns-brand-name:visible').first
+        assert wordmark.is_visible() and wordmark.inner_text()=='NeMeSiS'
         launcher=page.locator('[data-ns-assistant-open]')
         assert launcher.get_attribute('href')=='/shark' and launcher.get_attribute('aria-label')
         launcher.focus();assert launcher.evaluate('e=>e===document.activeElement')
@@ -445,27 +473,19 @@ def test_canonical_brand_recovers_failed_images_in_real_app(browser,customer_coh
 @pytest.mark.parametrize('width,height',[(390,700),(1345,537)])
 @pytest.mark.parametrize('empty',[False,True])
 @pytest.mark.parametrize('javascript',[False,True])
+@pytest.mark.parametrize('customer_cohort',[{'same_day':True,'long_names':True}],indirect=True)
 def test_authenticated_app_short_viewport_keeps_first_action_usable(browser,customer_cohort,tmp_path,width,height,empty,javascript):
     p=customer_cohort
-    with closing(sqlite3.connect(p['db'])) as conn,conn:
-        for index,fid in enumerate(p['fids']):
-            raw=json.loads(conn.execute('SELECT raw_json FROM matches WHERE external_id=?',(str(fid),)).fetchone()[0])
-            home='Club Atlético de la Jornada del Norte '+str(index)
-            away='Real Unión Deportiva de la Costa del Sur '+str(index)
-            raw['teams']['home']['name']=home;raw['teams']['away']['name']=away
-            conn.execute('UPDATE matches SET home_team=?,away_team=?,raw_json=? WHERE external_id=?',
-                (home,away,json.dumps(raw),str(fid)))
-    p['a'].invalidate_v934_realtime_cache('v934:sports:')
     url='/app'+('?q=No-owned-fixture-has-this-name' if empty else '')
     context,page,requests,errors=open_owned_page(browser,p,width=width,height=height,javascript=javascript,url=url,assets_from_app=True)
     try:
         assert page.evaluate('scrollY')==0
+        page.screenshot(path=str(tmp_path/f'app-observed-{width}-{height}-{empty}-{javascript}.png'),full_page=True)
         geometry=page.locator('[data-home-featured] .v933-match-card-actions a').first.bounding_box()
         (tmp_path/'app-first-action-before.json').write_text(json.dumps({'width':width,'height':height,
             'empty':empty,'javascript':javascript,'featuredAction':geometry,
             'featuredBox':page.locator('[data-home-featured]').bounding_box(),
             'editorialBox':page.locator('.ns16-featured-pick').bounding_box()}),encoding='utf-8')
-        page.screenshot(path=str(tmp_path/f'app-observed-{width}-{height}-{empty}-{javascript}.png'),full_page=True)
         assert page.locator('[data-combi-view=provider]').count()==1
         if empty:
             assert page.get_by_text('No hay predicciones del proveedor disponibles para esta consulta.',exact=False).is_visible()
@@ -475,7 +495,8 @@ def test_authenticated_app_short_viewport_keeps_first_action_usable(browser,cust
             assert page.locator('[data-provider-match]').count()==3
             action=page.locator('[data-provider-match] [data-provider-valid-until]').first
         rect=action.bounding_box();assert rect
-        usable=page.locator('.v933-mobile-nav').evaluate('e=>e.getBoundingClientRect().top') if page.locator('.v933-mobile-nav').is_visible() else height
+        bottom=page.locator('.v933-mobile-bottom-nav')
+        usable=bottom.evaluate('e=>e.getBoundingClientRect().top') if bottom.is_visible() else height
         assert rect['y']+rect['height']<usable,(rect,usable)
         assert action.evaluate('e=>e.contains(document.elementFromPoint(e.getBoundingClientRect().x+e.getBoundingClientRect().width/2,e.getBoundingClientRect().y+e.getBoundingClientRect().height/2))')
         assert not page.evaluate('document.documentElement.scrollWidth>innerWidth')
