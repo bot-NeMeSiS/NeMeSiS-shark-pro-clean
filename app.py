@@ -5301,6 +5301,14 @@ def inject_security_context():
 
 @app.after_request
 def apply_security_headers_and_csrf(response):
+    # These deployment-owned marks are WebP on every supported host, including
+    # hosts whose optional OS MIME registry does not register that extension.
+    if (request.endpoint == "static" and response.status_code in {200, 206}
+            and (request.view_args or {}).get("filename") in {
+                "img/approved-identity/nemesis-approved-mark-128.webp",
+                "img/approved-identity/nemesis-approved-mark-256.webp",
+            }):
+        response.mimetype = "image/webp"
     # Versioned public CSS/JS is content-addressed by ?v=... and can be cached
     # aggressively by the browser. Private HTML/API responses remain no-store.
     if (
@@ -37880,6 +37888,13 @@ def v757_client_app_center_page():
     data["v925_live"] = _v931_provider_context(summary)
     data["v925_picks"] = get_safe_picks_context(data.get("picks") or [])
     data["v925_odds"] = get_safe_odds_context(data.get("picks") or [])
+    if prediction_membership_allows(get_user_membership(user), "PRO"):
+        from engines.client_combi_store import read_provider_service, CombiError
+        try:
+            data.update(read_provider_service(DB_PATH, user["id"], filters={
+                k: request.args.get(k, '')[:160] for k in ('q', 'day', 'date_mode', 'league')}))
+        except (CombiError, ValueError, TypeError, KeyError):
+            data["provider_read_state"] = "READ_UNAVAILABLE"
     return render_template("client_app_center.html", data=data)
 
 @app.route("/api/client/app-center")

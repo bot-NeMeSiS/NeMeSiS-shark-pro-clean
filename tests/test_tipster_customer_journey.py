@@ -1,6 +1,7 @@
 """One finite actual-App HTTP acceptance; only disposable SQLite and fake transport."""
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
+import datetime as datetime_module
 from hashlib import sha256
 from html.parser import HTMLParser
 import json
@@ -8,6 +9,8 @@ import pytest
 from pathlib import Path
 import secrets
 import sqlite3
+import sys
+from itertools import count
 from urllib.parse import urlsplit, parse_qs, urlencode
 
 from flask import template_rendered
@@ -22,8 +25,11 @@ from engines import api_exploitation_engine as deep
 from engines import client_combi_store as store
 from engines import combi_draft_review as draft_review
 from engines import madrid_time_engine
+from engines import match_record_archive
 from browser_http_server import owned_http_server
 from test_combi_routes_and_browser import browser
+
+_OWNED_COHORT_DAYS = count()
 
 
 class Forms(HTMLParser):
@@ -58,7 +64,7 @@ def fields(form):
 
 
 @pytest.fixture
-def customer_cohort(app_module, monkeypatch):
+def customer_cohort(app_module, monkeypatch, request):
     a=app_module; db=Path(a.DB_PATH).resolve()
     assert a.local_safe_mode_enabled() and db.is_relative_to(Path(a.LOCAL_SAFE_DATA_DIR).resolve())
     # Keep the original App/blueprint database binding. No DB, route, actor or auth rebinding.
@@ -67,7 +73,12 @@ def customer_cohort(app_module, monkeypatch):
     # meaningful. Near UTC midnight its original60/day allocation legitimately
     # releases too few slots for this three-fixture acceptance cohort. No
     # budget, due/lease, pacing function or physical-call guard is overridden.
-    final_at=datetime.now(timezone.utc).replace(hour=12,minute=0,second=0,microsecond=0)
+    # App is session-scoped. Give each finite scenario its own UTC day instead
+    # of accumulating its simulated reservations into another scenario's day.
+    # Every original budget, pacing check and stored reservation stays intact.
+    scenario=getattr(request,'param',{})
+    final_at=(datetime.now(timezone.utc).replace(hour=12,minute=0,second=0,microsecond=0)
+              +timedelta(days=next(_OWNED_COHORT_DAYS)))
     current=[final_at-timedelta(minutes=10)]
     native=datetime
     class ClockMeta(type):
@@ -75,7 +86,18 @@ def customer_cohort(app_module, monkeypatch):
     class OwnedClock(native,metaclass=ClockMeta):
         @classmethod
         def now(cls,tz=None):return current[0].astimezone(tz) if tz else current[0].replace(tzinfo=None)
+        @classmethod
+        def utcnow(cls):return current[0].replace(tzinfo=None)
+        @classmethod
+        def today(cls):return cls.now()
+    # The real candidate selector imports datetime inside its call. Freeze that
+    # same clock as its consumers; keep monotonic deadlines and all gates real.
+    monkeypatch.setattr(datetime_module,'datetime',OwnedClock)
     monkeypatch.setattr(deep,'datetime',OwnedClock)
+    monkeypatch.setattr(deep,'_today',lambda:current[0].date())
+    monkeypatch.setattr(live,'datetime',OwnedClock)
+    monkeypatch.setattr(match_record_archive,'datetime',OwnedClock)
+    monkeypatch.setattr(a,'datetime',OwnedClock)
     monkeypatch.setattr(prediction,'utc_now',lambda:current[0])
     monkeypatch.setattr(odds,'_now',lambda:current[0])
     monkeypatch.setattr(store,'datetime',OwnedClock)
@@ -102,10 +124,14 @@ def customer_cohort(app_module, monkeypatch):
                           'LOCAL_SAFE_QA',(final_at+timedelta(days=30)).isoformat(),final_at.isoformat()))
         for index,fid in enumerate(fids):
             row=fixture_payload(fid,status='NS')
-            row['fixture'].update(date=(final_at+timedelta(days=1,minutes=index)).isoformat(),status={'short':'NS','elapsed':None})
+            row['league']['season']=final_at.year
+            kickoff=final_at+timedelta(hours=2 if scenario.get('same_day') else 24,minutes=index)
+            row['fixture'].update(date=kickoff.isoformat(),status={'short':'NS','elapsed':None})
             row['goals']={'home':None,'away':None}
-            row['teams']['home'].update(id=8000+index*2,name='Owned HTTP Home '+str(index))
-            row['teams']['away'].update(id=8001+index*2,name='Owned HTTP Away '+str(index))
+            home=('Club Atlético de la Jornada del Norte ' if scenario.get('long_names') else 'Owned HTTP Home ')+str(index)
+            away=('Real Unión Deportiva de la Costa del Sur ' if scenario.get('long_names') else 'Owned HTTP Away ')+str(index)
+            row['teams']['home'].update(id=8000+index*2,name=home)
+            row['teams']['away'].update(id=8001+index*2,name=away)
             assert live._upsert_fixture(conn,row)==1
     prediction_attempts=[];odds_attempts=[];rounds=[];changed=[False]
     def simulated_deep(endpoint,params=None,timeout=18):
@@ -139,15 +165,26 @@ def customer_cohort(app_module, monkeypatch):
         roles=a._api_football_deep_enrichment_candidates(limit=1,with_prediction_roles=True)
         assert roles.get('forecast')
         enriched=deep.run_api_exploitation_if_due(str(db),fixture_ids=[v['fixture_id'] for v in roles.values()],selection_roles=roles,deep_limit=1)
-        assert enriched['metrics']['predictions_inserted']==1 and enriched['metrics']['external_calls']<=7
+        assert enriched.get('metrics',{}).get('predictions_inserted')==1,enriched
+        assert enriched['metrics']['external_calls']<=7
         quoted=odds.refresh_api_football_odds_if_due(str(db),env=ENV,transport=simulated_odds)
         assert quoted['external_calls']<=2
         rounds.append({'at':current[0].isoformat(),'roles':roles,'forecast':enriched['capabilities']['predictions'],
                        'odds_calls':quoted['external_calls'],'captures':quoted['snapshots_inserted']})
+    assert {attempt['fixture_id'] for attempt in odds_attempts}==set(map(str,fids)),rounds
+    a.invalidate_v934_realtime_cache('v934:sports:')
     clients={name:_login(a,{'client':user},password,'client') for name,user in identities.items()}
-    yield dict(a=a,db=db,current=current,final_at=final_at,fids=fids,clients=clients,
-               identities=identities,changed=changed,simulated_odds=simulated_odds,
-               odds_attempts=odds_attempts,prediction_attempts=prediction_attempts)
+    try:
+        yield dict(a=a,db=db,current=current,final_at=final_at,fids=fids,clients=clients,
+                   identities=identities,changed=changed,simulated_odds=simulated_odds,
+                   odds_attempts=odds_attempts,prediction_attempts=prediction_attempts)
+    finally:
+        monkeypatch.undo()
+        # A lazily imported module can bind the temporary datetime class while
+        # this case runs. Restore that alias too; no case inherits its clock.
+        for module in tuple(sys.modules.values()):
+            if module is not None and vars(module).get('datetime') is OwnedClock:
+                module.datetime=native
 
 
 def test_forecast_quotes_are_actionable_in_the_current_customer_journey(customer_cohort,tmp_path):
@@ -258,8 +295,9 @@ def test_forecast_quotes_are_actionable_in_the_current_customer_journey(customer
         template_rendered.disconnect(capture,a.app)
 
 
-def open_owned_page(browser,p,*,width=390,javascript=True,url='/picks'):
-    context=browser.new_context(viewport={'width':width,'height':900},
+def open_owned_page(browser,p,*,width=390,height=900,javascript=True,url='/picks',
+                    assets_from_app=False,brand_fault=None,delay_product_client=False):
+    context=browser.new_context(viewport={'width':width,'height':height},
         java_script_enabled=javascript,reduced_motion='reduce')
     page=context.new_page();requests=[];errors=[]
     if javascript:
@@ -280,7 +318,15 @@ def open_owned_page(browser,p,*,width=390,javascript=True,url='/picks'):
             p.setdefault('unexpected_browser_requests',[]).append((request.method,target.hostname,target.path))
             return route.abort()
         requests.append(target.path+('?'+target.query if target.query else ''))
-        if target.path.startswith('/static/'):
+        if delay_product_client and target.path=='/static/v937-product-client.js' and 'owned-reconcile' not in target.query:
+            return route.fulfill(status=200,body='',content_type='application/javascript')
+        if brand_fault and brand_fault['enabled'] and target.path in {
+            '/static/img/approved-identity/nemesis-approved-mark-128.webp',
+            '/static/img/approved-identity/nemesis-approved-mark-256.webp',
+        } | ({'/static/img/app-icons/app-icon-128.png'} if brand_fault.get('fallback') else set()):
+            p.setdefault('brand_fault_paths',[]).append(target.path)
+            return route.fulfill(status=404,body='OWNED failed image',content_type='text/plain')
+        if target.path.startswith('/static/') and not assets_from_app:
             path=(root/target.path.lstrip('/')).resolve()
             assert path.is_relative_to(root/'static')
             import mimetypes
@@ -295,6 +341,205 @@ def open_owned_page(browser,p,*,width=390,javascript=True,url='/picks'):
     assert page.goto('http://jornada-owned.test'+url,wait_until='networkidle').status==200
     assert not p.get('unexpected_browser_requests')
     return context,page,requests,errors
+
+
+@pytest.mark.parametrize('plan', ['elite','pro','free'])
+def test_authenticated_app_entry_reaches_current_provider_drafts(customer_cohort,plan,tmp_path):
+    p=customer_cohort;a=p['a'];c=p['clients'][plan];rendered=[]
+    def captured(sender,template,context,**kwargs):rendered.append((template.name,context))
+    template_rendered.connect(captured,a.app,weak=False)
+    try:
+        a.invalidate_v934_realtime_cache('v934:sports:')
+        calls=(len(p['odds_attempts']),len(p['prediction_attempts']))
+        response=c.get('/app');assert response.status_code==200
+        assert rendered[-1][0]=='client_app_center.html'
+        data=rendered[-1][1]['data'];body=response.get_data(as_text=True)
+        if plan=='free':
+            assert not data.get('provider_opportunities') and 'data-provider-match=' not in body
+            assert (len(p['odds_attempts']),len(p['prediction_attempts']))==calls
+            return
+        opportunities=data.get('provider_opportunities') or []
+        assert {o['forecast']['fixture_id'] for o in opportunities}==set(map(str,p['fids']))
+        assert body.count('data-provider-match=')==3
+        assert not data['v925_picks']['picks']  # Provider forecasts do not approve editorial SHARK.
+        for item in opportunities:
+            forecast=item['forecast'];leg=item['quotes'][0]
+            assert leg['match_id']==forecast['match_id'] and leg['market']==forecast['market']
+            assert leg['selection']==forecast['selection'] and leg['odds'] and leg['observed_at']
+        if plan=='elite':
+            proposals=data['provider_proposals'];assert len(proposals)>=2
+            drafts=[]
+            for proposal in proposals[:2]:
+                response=c.get(proposal['handoff_url']);assert response.status_code==200
+                ctx=rendered[-1][1]
+                assert set(ctx['form_state']['selected'])=={l['id'] for l in proposal['legs']}
+                manual=Forms(response.get_data(as_text=True)).manual()
+                response=c.post(manual['attrs']['action'],data={**fields(manual),'pick_ids':ctx['form_state']['selected']})
+                assert response.status_code==200
+                preview=rendered[-1][1]['preview'];assert preview and preview['probability'] is None
+                save=Forms(response.get_data(as_text=True)).save()
+                response=c.post(save['attrs']['action'],data=fields(save));assert response.status_code==303
+                saved=store.read_center(str(p['db']),p['identities']['elite']['id'],now=p['current'][0])['saved']
+                draft=next(d for d in saved if d['id'] not in {v['id'] for v in drafts})
+                assert draft['payload']==preview;drafts.append(draft)
+                response=c.get('/combinadas?borrador='+draft['id']);assert response.status_code==200
+                review=rendered[-1][1]['review']
+                assert review['can_prepare'] and review['changed_count']==review['blocked_count']==0
+                assert p['clients']['other'].get('/api/client/combinadas/'+draft['id']+'/review').status_code==404
+            assert len({d['id'] for d in drafts})==2
+            (tmp_path/'app-entry-current-drafts.json').write_text(json.dumps({
+                'scope':'OWNED actual authenticated App only','fixtures':list(map(str,p['fids'])),
+                'drafts':[d['id'] for d in drafts],'editorial_approvals':0,'production_acceptance':False}),encoding='utf-8')
+        assert (len(p['odds_attempts']),len(p['prediction_attempts']))==calls
+    finally:template_rendered.disconnect(captured,a.app)
+
+
+def test_authenticated_app_projection_failure_is_unknown_not_empty(customer_cohort,monkeypatch):
+    p=customer_cohort;reader=store.read_provider_service
+    def missing_own_projection(path,user_id='',**kwargs):
+        assert Path(path).resolve()==p['db']
+        assert user_id==p['identities']['elite']['id']
+        return reader(p['db'].parent/'owned-missing-provider-storage.sqlite',user_id,**kwargs)
+    monkeypatch.setattr(store,'read_provider_service',missing_own_projection)
+    calls=(len(p['odds_attempts']),len(p['prediction_attempts']))
+    response=p['clients']['elite'].get('/app')
+    assert response.status_code==200
+    body=response.get_data(as_text=True)
+    assert 'No hemos podido confirmar la lectura actual.' in body
+    assert 'No hay predicciones del proveedor disponibles para esta consulta.' not in body
+    assert 'data-provider-valid-until=' not in body and 'data-provider-proposal=' not in body
+    assert (len(p['odds_attempts']),len(p['prediction_attempts']))==calls
+
+
+@pytest.mark.parametrize('unregistered',[False,True])
+def test_canonical_brand_assets_deliver_through_cold_authenticated_app(customer_cohort,monkeypatch,unregistered):
+    from io import BytesIO
+    from PIL import Image
+    p=customer_cohort;a=p['a'];calls=[]
+    if unregistered:
+        import mimetypes
+        guess=mimetypes.guess_type
+        def absent_registration(url,*args,**kwargs):
+            return (None,None) if str(url).endswith('.webp') else guess(url,*args,**kwargs)
+        monkeypatch.setattr(mimetypes,'guess_type',absent_registration)
+    initialize=a.initialize_once
+    def observe_init(*args,**kwargs):
+        calls.append(True);return initialize(*args,**kwargs)
+    monkeypatch.setattr(a,'initialize_once',observe_init)
+    monkeypatch.setattr(a,'APP_INITIALIZED',False)
+    monkeypatch.setattr(a,'_SEEDED_DB_PATH','')
+    for path in ('/static/img/approved-identity/nemesis-approved-mark-128.webp?v=a100911afd54',
+                 '/static/img/approved-identity/nemesis-approved-mark-256.webp?v=0bc771212eb6',
+                 '/static/img/app-icons/app-icon-128.png'):
+        response=p['clients']['elite'].get(path)
+        assert response.status_code==200
+        with Image.open(BytesIO(response.data)) as image:
+            assert image.width>0 and image.height>0;image.verify()
+        assert response.mimetype in {'image/webp','image/png'}
+        head=p['clients']['elite'].head(path)
+        assert head.status_code==200 and head.mimetype==response.mimetype and not head.data
+    assert calls==[]  # Cold fixed assets cannot own initialization/catalogue work.
+
+
+def _assert_canonical_brand_recovery(browser,customer_cohort,tmp_path,timing):
+    from playwright.sync_api import expect
+    p=customer_cohort;fault={'enabled':timing!='late','fallback':timing=='all_failed'}
+    # Delivery is exercised through the real App, not a direct-disk image proxy.
+    for path in ('/static/img/approved-identity/nemesis-approved-mark-128.webp?v=a100911afd54',
+                 '/static/img/approved-identity/nemesis-approved-mark-256.webp?v=0bc771212eb6'):
+        response=p['clients']['elite'].get(path)
+        assert response.status_code==200 and response.mimetype=='image/webp'
+        assert response.data[:4]==b'RIFF' and response.data[8:12]==b'WEBP'
+    context,page,requests,errors=open_owned_page(browser,p,width=1345,height=537,url='/app',
+        assets_from_app=True,brand_fault=fault,delay_product_client=timing!='late')
+    try:
+        images=page.locator('.ns-brand-mark img,[data-ns-assistant-open] img')
+        # Header and rail share the approved macro; the launcher is the third
+        # instance. Keep the hidden responsive instance in the error exercise.
+        assert images.count()==3
+        if timing!='late':
+            page.wait_for_function("[...document.querySelectorAll('.ns-brand-mark img,[data-ns-assistant-open] img')].every(i=>i.complete&&i.naturalWidth===0)")
+            page.add_script_tag(url='http://jornada-owned.test/static/v937-product-client.js?owned-reconcile=1')
+        else:
+            assert images.evaluate_all('(images)=>images.every(i=>i.complete&&i.naturalWidth>0)')
+            fault['enabled']=True
+            images.evaluate_all("images=>images.forEach(i=>{i.removeAttribute('srcset');i.src+='&owned-fault=late'})")
+        for index in range(images.count()):
+            try:
+                if timing=='all_failed':expect(images.nth(index)).to_have_attribute('data-brand-state','unavailable',timeout=3000)
+                else:expect(images.nth(index)).not_to_have_js_property('naturalWidth',0,timeout=3000)
+            except AssertionError:pass  # Preserve the failed state's actual receipt below.
+        state=images.evaluate_all("images=>images.map(i=>({complete:i.complete,width:i.naturalWidth,hidden:i.hidden,src:i.currentSrc}))")
+        (tmp_path/('brand-'+timing+'.json')).write_text(json.dumps(state),encoding='utf-8')
+        page.screenshot(path=str(tmp_path/('app-brand-'+timing+'.png')))
+        if timing=='all_failed':
+            assert all(i['complete'] and i['width']==0 and i['hidden'] for i in state),state
+            for index in range(images.count()):expect(images.nth(index)).not_to_be_visible()
+            assert page.locator('[data-brand-fallback-label]:visible').count()==2
+        else:
+            assert all(i['complete'] and i['width']>0 and not i['hidden'] for i in state),state
+            assert all('/static/img/app-icons/' in i['src'] for i in state),state
+            expect(page.locator('[data-brand-fallback-label]:visible')).to_have_count(0)
+        wordmark=page.locator('.ns-brand-name:visible').first
+        assert wordmark.is_visible() and wordmark.inner_text()=='NeMeSiS'
+        launcher=page.locator('[data-ns-assistant-open]')
+        assert launcher.get_attribute('href')=='/shark' and launcher.get_attribute('aria-label')
+        if timing=='all_failed':
+            label=launcher.locator('[data-brand-fallback-label]')
+            assert label.inner_text()=='SHARK'
+            assert label.evaluate('e=>{const r=e.getBoundingClientRect(),p=e.parentElement.getBoundingClientRect();return r.x>=p.x&&r.right<=p.right&&r.y>=p.y&&r.bottom<=p.bottom&&r.height<24;}')
+        launcher.focus();assert launcher.evaluate('e=>e===document.activeElement')
+        assert not errors and not p.get('unexpected_browser_requests')
+    finally:context.close()
+
+
+@pytest.mark.parametrize('timing',['early','late'])
+def test_canonical_brand_recovers_failed_images_in_real_app(browser,customer_cohort,tmp_path,timing):
+    _assert_canonical_brand_recovery(browser,customer_cohort,tmp_path,timing)
+
+
+@pytest.mark.parametrize('width,height',[(390,700),(1345,537)])
+@pytest.mark.parametrize('empty',[False,True])
+@pytest.mark.parametrize('javascript',[False,True])
+@pytest.mark.parametrize('customer_cohort',[{'same_day':True,'long_names':True}],indirect=True)
+def test_authenticated_app_short_viewport_keeps_first_action_usable(browser,customer_cohort,tmp_path,width,height,empty,javascript):
+    p=customer_cohort
+    url='/app'+('?q=No-owned-fixture-has-this-name' if empty else '')
+    context,page,requests,errors=open_owned_page(browser,p,width=width,height=height,javascript=javascript,url=url,assets_from_app=True)
+    try:
+        assert page.evaluate('scrollY')==0
+        page.screenshot(path=str(tmp_path/f'app-observed-{width}-{height}-{empty}-{javascript}.png'),full_page=True)
+        geometry=page.locator('[data-home-featured] .v933-match-card-actions a').first.bounding_box()
+        (tmp_path/'app-first-action-before.json').write_text(json.dumps({'width':width,'height':height,
+            'empty':empty,'javascript':javascript,'featuredAction':geometry,
+            'featuredBox':page.locator('[data-home-featured]').bounding_box(),
+            'editorialBox':page.locator('.ns16-featured-pick').bounding_box()}),encoding='utf-8')
+        assert page.locator('[data-combi-view=provider]').count()==1
+        if empty:
+            assert page.get_by_text('No hay predicciones del proveedor disponibles para esta consulta.',exact=False).is_visible()
+            assert page.locator('[data-provider-valid-until]').count()==0
+            action=page.locator('[data-home-featured] .v933-match-card-actions a').first
+        else:
+            assert page.locator('[data-provider-match]').count()==3
+            action=page.locator('[data-provider-match] [data-provider-valid-until]').first
+        rect=action.bounding_box();assert rect
+        bottom=page.locator('.v933-mobile-bottom-nav')
+        usable=bottom.evaluate('e=>e.getBoundingClientRect().top') if bottom.is_visible() else height
+        assert rect['y']+rect['height']<usable,(rect,usable)
+        assert action.evaluate('e=>e.contains(document.elementFromPoint(e.getBoundingClientRect().x+e.getBoundingClientRect().width/2,e.getBoundingClientRect().y+e.getBoundingClientRect().height/2))')
+        assert action.evaluate('''e=>{const r=e.getBoundingClientRect();return [
+            [r.x+4,r.y+r.height/2],[r.right-4,r.y+r.height/2],
+            [r.x+r.width/2,r.y+4],[r.x+r.width/2,r.bottom-4]
+        ].every(([x,y])=>e.contains(document.elementFromPoint(x,y)));}''')
+        assert not page.evaluate('document.documentElement.scrollWidth>innerWidth')
+        page.screenshot(path=str(tmp_path/f'app-{width}-{height}-{empty}-{javascript}.png'),full_page=True)
+        expected=urlsplit(action.get_attribute('href')).path
+        assert expected in {'/combinadas',*{'/match/af-'+str(fid) for fid in p['fids']}}
+        action.focus();assert action.evaluate('e=>e===document.activeElement')
+        with page.expect_navigation(wait_until='networkidle'):page.keyboard.press('Enter')
+        assert urlsplit(page.url).path==expected
+        assert not p.get('unexpected_browser_requests') and not errors
+    finally:context.close()
 
 
 def test_composed_quote_view_retains_vetoes_and_bounds_transfer(customer_cohort):
@@ -405,4 +650,25 @@ def test_existing_controller_refreshes_provider_view_and_expiry_without_replacin
         assert not p.get('unexpected_browser_requests')
         assert not errors
     finally:context.close()
+
+
+# Keep the established viewport scenarios on their original own dates. Extra
+# lifecycle controls run afterwards, without moving the simulated clock back.
+@pytest.mark.parametrize('customer_cohort',[{'same_day':True,'long_names':True}],indirect=True)
+def test_authenticated_app_owns_current_agenda_before_viewport_measurement(customer_cohort):
+    p=customer_cohort;rendered=[];a=p['a']
+    def capture(sender,template,context,**kwargs):rendered.append(context)
+    template_rendered.connect(capture,a.app,weak=False)
+    try:
+        response=p['clients']['elite'].get('/app')
+        assert response.status_code==200
+        data=rendered[-1]['data']
+        assert data['home_matchday']['today']['total']==3
+        assert 'data-home-featured' in response.get_data(as_text=True)
+        assert len(data['provider_proposals'])==2
+    finally:template_rendered.disconnect(capture,a.app)
+
+
+def test_canonical_brand_all_formats_failure_keeps_named_links(browser,customer_cohort,tmp_path):
+    _assert_canonical_brand_recovery(browser,customer_cohort,tmp_path,'all_failed')
 

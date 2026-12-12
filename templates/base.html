@@ -34,7 +34,7 @@
   {% endfor %}
   <link rel="manifest" href="{{ url_for('founder_manifest_json') if _founder_pwa else url_for('manifest_json') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='pwa-install.css') }}?v={{ app_version }}-{{ app_icon_version }}">
-  <link rel="stylesheet" href="{{ url_for('static', filename='product-system.css') }}?v={{ app_version }}-premium-2-canonical-core-4-home-leagues-live-statistics-lineup-grid-1-home-empty-state-1-admin-navigation-1-surfaces-1-jornada-current-offers-1" data-product-system="premium-1">
+  <link rel="stylesheet" href="{{ url_for('static', filename='product-system.css') }}?v={{ app_version }}-premium-2-canonical-core-4-home-leagues-live-statistics-lineup-grid-1-home-empty-state-1-admin-navigation-1-surfaces-1-jornada-current-offers-1-home-entry-1" data-product-system="premium-1">
   {% if request.endpoint in ['client_login_page', 'admin_login_page'] %}
   <link rel="stylesheet" href="{{ url_for('static', filename='auth-session-choice.css') }}?v={{ app_version }}">
   {% endif %}
@@ -493,7 +493,7 @@ data-v775-shell data-v776-shell data-v777-shell data-v778-shell data-v790-shell 
   })();
   </script>
   <script src="{{ url_for('static', filename='pwa-install.js') }}?v={{ app_version }}-{{ app_icon_version }}" defer></script>
-  <script src="{{ url_for('static', filename='v937-product-client.js') }}?v={{ app_version }}-crest-fallback-2-home-disclosure-1" defer></script>
+  <script src="{{ url_for('static', filename='v937-product-client.js') }}?v={{ app_version }}-crest-fallback-2-home-disclosure-1-brand-recovery-1" defer></script>
   <script src="{{ url_for('static', filename='v937-sports-lifecycle.js') }}?v={{ app_version }}" defer></script>
   <script src="{{ url_for('static', filename='shark-workspace.js') }}?v={{ app_version }}-link-intent-1" defer></script>
   <script src="{{ url_for('static', filename='platform-motion.js') }}?v={{ app_version }}-home-featured-2-marine-shark-2-match-return-1" defer></script>

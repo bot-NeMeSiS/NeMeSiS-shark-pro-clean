@@ -39,5 +39,13 @@ body.ns-app .home-match-featured .v933-match-center [data-match-kickoff-zone]{wh
 .home-match-featured-slides.is-measuring>.home-match-featured-slide{display:block!important;min-block-size:0!important;position:absolute;inset:0 auto auto 0;width:100%;visibility:hidden!important;pointer-events:none!important}
 .home-match-featured[data-home-featured-motion="true"] .home-match-featured-slide[data-home-featured-enter="true"]{animation:home-featured-enter 200ms ease-out both}
 @keyframes home-featured-enter{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:translateY(0)}}
+/* Short screens keep the full fixture and leave the launcher a clear area. */
+@media(max-height:740px){
+  body.ns-app .home-match-featured-context{min-height:20px;margin-block:0 6px}
+  body.ns-app .home-match-featured .v933-match-teams{margin-block:8px!important}
+  body.ns-app .home-match-featured .v933-match-teams>div:first-child,body.ns-app .home-match-featured .v933-match-teams>div:last-child,body.ns-app .home-match-featured .v933-match-teams .is-team{gap:4px!important}
+  body.ns-app .home-match-featured .v933-match-card-footer{gap:8px!important}
+  body.ns-app .home-match-featured .v933-match-card-actions{box-sizing:border-box;padding-inline-end:72px!important}
+}
 @media(max-width:600px){.home-match-featured-slide>.v933-match-card{padding:14px}.home-match-featured .v933-match-teams{gap:8px;margin-block:16px}.home-match-featured .v933-match-teams strong{font-size:.95rem}.home-match-featured-controls{gap:4px}}
 @media(prefers-reduced-motion:reduce){.home-match-featured *{animation:none!important;transition:none!important}}

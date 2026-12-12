@@ -266,7 +266,9 @@ def test_client_home_account_and_plan_copy_avoid_legacy_pick_jargon_and_overclai
     app_source=read("app.py")
     for token in ("Picks activos","Pick destacado","Todavía no hay picks publicados"):
         assert token not in home
-    assert "Pronósticos activos" in home and "Pronóstico destacado" in home
+    assert "SHARK en esta vista" in home and "Publicaciones editoriales" in home
+    assert "Pronóstico editorial SHARK" in home and "disponible aquí" in home
+    assert "components/provider_jornada.html" in home
     assert "Alertas, picks y resúmenes" not in account
     assert "Partidos, equipos o picks guardados" not in account
     for token in (

@@ -4,7 +4,8 @@
 {% set assistant_page_url = '/shark' ~ ('?match_id=' ~ (assistant_match_id|urlencode) if assistant_match_id else '') %}
 <section class="ns-assistant" data-ns-assistant data-authenticated="{{ 'true' if current_user else 'false' }}" data-state="closed">
   <a class="ns-assistant-launcher" href="{{ assistant_page_url }}" data-ns-assistant-open aria-label="{{ ui('Abrir SHARK') }}" aria-controls="ns-assistant-dialog" aria-expanded="false">
-    <img src="{{ url_for('static', filename='img/approved-identity/nemesis-approved-mark-128.webp', v='a100911afd54') }}" srcset="{{ url_for('static', filename='img/approved-identity/nemesis-approved-mark-256.webp', v='0bc771212eb6') }} 2x" alt="" width="54" height="40">
+    <img src="{{ url_for('static', filename='img/approved-identity/nemesis-approved-mark-128.webp', v='a100911afd54') }}" srcset="{{ url_for('static', filename='img/approved-identity/nemesis-approved-mark-256.webp', v='0bc771212eb6') }} 2x" alt="SHARK" width="54" height="40" data-brand-source="owner-approved-family-20261023" data-brand-fallback-src="{{ url_for('static', filename='img/app-icons/app-icon-128.png') }}">
+    <span data-brand-fallback-label hidden aria-hidden="true">SHARK</span>
   </a>
   <dialog class="ns-assistant-dialog" id="ns-assistant-dialog" aria-labelledby="ns-assistant-title" aria-describedby="ns-assistant-note">
     <header class="ns-assistant-header">
