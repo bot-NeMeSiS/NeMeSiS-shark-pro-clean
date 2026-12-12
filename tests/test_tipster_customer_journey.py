@@ -474,6 +474,7 @@ def _assert_canonical_brand_recovery(browser,customer_cohort,tmp_path,timing):
         page.screenshot(path=str(tmp_path/('app-brand-'+timing+'.png')))
         if timing=='all_failed':
             assert all(i['complete'] and i['width']==0 and i['hidden'] for i in state),state
+            for index in range(images.count()):expect(images.nth(index)).not_to_be_visible()
             assert page.locator('[data-brand-fallback-label]:visible').count()==2
         else:
             assert all(i['complete'] and i['width']>0 and not i['hidden'] for i in state),state
@@ -483,6 +484,10 @@ def _assert_canonical_brand_recovery(browser,customer_cohort,tmp_path,timing):
         assert wordmark.is_visible() and wordmark.inner_text()=='NeMeSiS'
         launcher=page.locator('[data-ns-assistant-open]')
         assert launcher.get_attribute('href')=='/shark' and launcher.get_attribute('aria-label')
+        if timing=='all_failed':
+            label=launcher.locator('[data-brand-fallback-label]')
+            assert label.inner_text()=='SHARK'
+            assert label.evaluate('e=>{const r=e.getBoundingClientRect(),p=e.parentElement.getBoundingClientRect();return r.x>=p.x&&r.right<=p.right&&r.y>=p.y&&r.bottom<=p.bottom&&r.height<24;}')
         launcher.focus();assert launcher.evaluate('e=>e===document.activeElement')
         assert not errors and not p.get('unexpected_browser_requests')
     finally:context.close()

@@ -75,7 +75,7 @@
       if (!image.complete) return;
       if (image.naturalWidth > 0) {
         image.hidden = false;
-        image.style.display = '';
+        image.style.removeProperty('display');
         image.dataset.brandState = 'loaded';
         if (label) label.hidden = true;
         return;
@@ -85,14 +85,19 @@
         attempted = true;
         image.dataset.brandState = 'recovering';
         image.hidden = false;
-        image.style.display = '';
+        image.style.removeProperty('display');
         image.removeAttribute('srcset');
         image.src = fallback.href;
       } else {
         image.dataset.brandState = 'unavailable';
         image.hidden = true;
-        image.style.display = 'none';
-        if (label) label.hidden = false;
+        image.style.setProperty('display', 'none', 'important');
+        if (label) {
+          label.hidden = false;
+          label.style.whiteSpace = 'nowrap';
+          label.style.fontSize = '.75rem';
+          label.style.lineHeight = '1';
+        }
       }
     }
     // Install both listeners before reconciling a failure cached before defer.
