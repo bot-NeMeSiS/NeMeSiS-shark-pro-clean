@@ -78,7 +78,7 @@ def customer_cohort(app_module, monkeypatch, request):
     # Every original budget, pacing check and stored reservation stays intact.
     scenario=getattr(request,'param',{})
     final_at=(datetime.now(timezone.utc).replace(hour=12,minute=0,second=0,microsecond=0)
-              +timedelta(days=next(_OWNED_COHORT_DAYS)+scenario.get('day_offset',0)))
+              +timedelta(days=next(_OWNED_COHORT_DAYS)))
     current=[final_at-timedelta(minutes=10)]
     native=datetime
     class ClockMeta(type):
@@ -441,23 +441,7 @@ def test_canonical_brand_assets_deliver_through_cold_authenticated_app(customer_
     assert calls==[]  # Cold fixed assets cannot own initialization/catalogue work.
 
 
-@pytest.mark.parametrize('customer_cohort',[{'same_day':True,'long_names':True,'day_offset':25}],indirect=True)
-def test_authenticated_app_owns_current_agenda_before_viewport_measurement(customer_cohort):
-    p=customer_cohort;rendered=[];a=p['a']
-    def capture(sender,template,context,**kwargs):rendered.append(context)
-    template_rendered.connect(capture,a.app,weak=False)
-    try:
-        response=p['clients']['elite'].get('/app')
-        assert response.status_code==200
-        data=rendered[-1]['data']
-        assert data['home_matchday']['today']['total']==3
-        assert 'data-home-featured' in response.get_data(as_text=True)
-        assert len(data['provider_proposals'])==2
-    finally:template_rendered.disconnect(capture,a.app)
-
-
-@pytest.mark.parametrize('timing',['early','late','all_failed'])
-def test_canonical_brand_recovers_failed_images_in_real_app(browser,customer_cohort,tmp_path,timing):
+def _assert_canonical_brand_recovery(browser,customer_cohort,tmp_path,timing):
     from playwright.sync_api import expect
     p=customer_cohort;fault={'enabled':timing!='late','fallback':timing=='all_failed'}
     # Delivery is exercised through the real App, not a direct-disk image proxy.
@@ -494,6 +478,7 @@ def test_canonical_brand_recovers_failed_images_in_real_app(browser,customer_coh
         else:
             assert all(i['complete'] and i['width']>0 and not i['hidden'] for i in state),state
             assert all('/static/img/app-icons/' in i['src'] for i in state),state
+            expect(page.locator('[data-brand-fallback-label]:visible')).to_have_count(0)
         wordmark=page.locator('.ns-brand-name:visible').first
         assert wordmark.is_visible() and wordmark.inner_text()=='NeMeSiS'
         launcher=page.locator('[data-ns-assistant-open]')
@@ -501,6 +486,11 @@ def test_canonical_brand_recovers_failed_images_in_real_app(browser,customer_coh
         launcher.focus();assert launcher.evaluate('e=>e===document.activeElement')
         assert not errors and not p.get('unexpected_browser_requests')
     finally:context.close()
+
+
+@pytest.mark.parametrize('timing',['early','late'])
+def test_canonical_brand_recovers_failed_images_in_real_app(browser,customer_cohort,tmp_path,timing):
+    _assert_canonical_brand_recovery(browser,customer_cohort,tmp_path,timing)
 
 
 @pytest.mark.parametrize('width,height',[(390,700),(1345,537)])
@@ -651,4 +641,25 @@ def test_existing_controller_refreshes_provider_view_and_expiry_without_replacin
         assert not p.get('unexpected_browser_requests')
         assert not errors
     finally:context.close()
+
+
+# Keep the established viewport scenarios on their original own dates. Extra
+# lifecycle controls run afterwards, without moving the simulated clock back.
+@pytest.mark.parametrize('customer_cohort',[{'same_day':True,'long_names':True}],indirect=True)
+def test_authenticated_app_owns_current_agenda_before_viewport_measurement(customer_cohort):
+    p=customer_cohort;rendered=[];a=p['a']
+    def capture(sender,template,context,**kwargs):rendered.append(context)
+    template_rendered.connect(capture,a.app,weak=False)
+    try:
+        response=p['clients']['elite'].get('/app')
+        assert response.status_code==200
+        data=rendered[-1]['data']
+        assert data['home_matchday']['today']['total']==3
+        assert 'data-home-featured' in response.get_data(as_text=True)
+        assert len(data['provider_proposals'])==2
+    finally:template_rendered.disconnect(capture,a.app)
+
+
+def test_canonical_brand_all_formats_failure_keeps_named_links(browser,customer_cohort,tmp_path):
+    _assert_canonical_brand_recovery(browser,customer_cohort,tmp_path,'all_failed')
 
