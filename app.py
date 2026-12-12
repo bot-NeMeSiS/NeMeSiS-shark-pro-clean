@@ -31155,7 +31155,19 @@ def _v991_legacy_get_v934_realtime_context(summary=None, force=False) -> dict:
     cache_key = "v934:sports:" + hashlib.sha256(str(DB_PATH).encode("utf-8")).hexdigest()[:12]
 
     def _builder():
-        source = summary if isinstance(summary, dict) else get_public_home_sports_summary()
+        # Only the canonical plain GET/all omits its discarded prepared metric
+        # payload. Other consumers and non-HTTP callers retain the full default.
+        plain_all = (has_request_context() and request.method == "GET"
+            and request.path == "/api/realtime/sports"
+            and request.endpoint == "api_v934_realtime_sports"
+            and "consumer" not in request.args
+            and request.args.get("scope", "all") == "all")
+        if isinstance(summary, dict):
+            source = summary
+        elif plain_all:
+            source = get_public_home_sports_summary(_home_only=True)
+        else:
+            source = get_public_home_sports_summary()
         operation = _v991_operation_for(source)
         snapshot = build_v934_realtime_snapshot(source, fixture_snapshot=operation.snapshot if operation else None)
         sports_metrics = _v991_legacy_sports_metrics_contract(
