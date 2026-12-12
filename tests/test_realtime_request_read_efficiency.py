@@ -132,6 +132,24 @@ def test_plain_http_omits_only_discarded_prepared_metric_derivation(owned_direct
     assert phases['discarded_prepared_metrics']['calls'] == 0, dict(phases)
 
 
+@pytest.mark.parametrize('query,method', [
+    ({}, 'HEAD'), ({'consumer': 'unknown'}, 'GET'), ({'consumer': ''}, 'GET'),
+    ({'consumer': 'directo-v2', 'scope': 'all'}, 'GET'),
+    ({'scope': 'live'}, 'GET'), ({'scope': ' ALL '}, 'GET'),
+])
+def test_other_request_shapes_keep_full_derivation(owned_directo, monkeypatch, query, method):
+    a, _path, now = _cohort(owned_directo, count=3)
+    _freeze(a, monkeypatch, now)
+    from engines.v934_realtime_sports_engine import invalidate_realtime_cache
+    invalidate_realtime_cache()
+    with _phases(a, monkeypatch) as (phases, _subjects):
+        response = a.app.test_client().open('/api/realtime/sports', method=method,
+            query_string=query, base_url='http://127.0.0.1')
+    assert response.status_code == 200
+    assert phases['discarded_prepared_metrics']['calls'] == 1
+    assert phases['cache_acceptance_metrics']['calls'] == 1
+
+
 @pytest.mark.parametrize('role', ['anonymous', 'FREE', 'PRO', 'ELITE', 'ADMIN'])
 def test_plain_response_and_etag_equal_full_derivation_on_cold_and_warm_reads(
     owned_directo, monkeypatch, tmp_path, role,
