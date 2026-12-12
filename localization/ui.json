@@ -1678,6 +1678,14 @@
       "en": "Active predictions",
       "fr": "Pronostics actifs"
     },
+    "SHARK en esta vista": {
+      "en": "SHARK in this view",
+      "fr": "SHARK dans cette vue"
+    },
+    "Publicaciones editoriales": {
+      "en": "Editorial publications",
+      "fr": "Publications éditoriales"
+    },
     "Tu radar": {
       "en": "Your watchlist",
       "fr": "Votre sélection"
@@ -1714,6 +1722,10 @@
       "en": "Featured prediction",
       "fr": "Pronostic à la une"
     },
+    "Pronóstico editorial SHARK": {
+      "en": "Editorial SHARK prediction",
+      "fr": "Pronostic éditorial SHARK"
+    },
     "Todavía no hay picks publicados": {
       "en": "No picks published yet",
       "fr": "Aucun pick publié pour le moment"
@@ -1721,6 +1733,10 @@
     "Todavía no hay pronósticos publicados": {
       "en": "No predictions published yet",
       "fr": "Aucun pronostic publié pour le moment"
+    },
+    "Aún no hay un pronóstico editorial SHARK disponible aquí": {
+      "en": "No editorial SHARK prediction is available here yet.",
+      "fr": "Aucun pronostic éditorial SHARK n’est disponible ici pour le moment."
     },
     "SHARK espera evidencia completa.": {
       "en": "SHARK is waiting for complete evidence.",

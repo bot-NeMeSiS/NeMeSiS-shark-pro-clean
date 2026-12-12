@@ -158,7 +158,7 @@ def test_flask_templates_keep_home_consistent(app_module,template,state):
         assert ('Grandes partidos de hoy' if state in ('LIVE', 'UPCOMING') else 'Partidos destacados') in html
         assert bool(re.search(r'<h1[^>]*>En directo ahora', html)) is (state=='LIVE')
     if template=='client_app_center.html' and state=='EMPTY':
-        assert 'Todavía no hay pronósticos publicados' in html
+        assert 'Aún no hay un pronóstico editorial SHARK disponible aquí' in html
         assert 'href="/picks"' in html
 
 

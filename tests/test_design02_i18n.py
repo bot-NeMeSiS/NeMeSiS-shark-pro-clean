@@ -176,6 +176,10 @@ def test_current_home_vocabulary_has_complete_en_fr_translations():
         "Pronósticos activos",
         "Pronóstico destacado",
         "Todavía no hay pronósticos publicados",
+        "SHARK en esta vista",
+        "Publicaciones editoriales",
+        "Pronóstico editorial SHARK",
+        "Aún no hay un pronóstico editorial SHARK disponible aquí",
         "Combinadas",
     ):
         for language in ("en", "fr"):
