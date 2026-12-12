@@ -406,6 +406,7 @@ def test_canonical_brand_assets_deliver_through_cold_authenticated_app(customer_
 
 @pytest.mark.parametrize('timing',['early','late'])
 def test_canonical_brand_recovers_failed_images_in_real_app(browser,customer_cohort,tmp_path,timing):
+    from playwright.sync_api import expect
     p=customer_cohort;fault={'enabled':timing=='early'}
     # Delivery is exercised through the real App, not a direct-disk image proxy.
     for path in ('/static/img/approved-identity/nemesis-approved-mark-128.webp?v=a100911afd54',
@@ -425,9 +426,12 @@ def test_canonical_brand_recovers_failed_images_in_real_app(browser,customer_coh
             assert images.evaluate_all('(images)=>images.every(i=>i.complete&&i.naturalWidth>0)')
             fault['enabled']=True
             images.evaluate_all("images=>images.forEach(i=>{i.removeAttribute('srcset');i.src+='&owned-fault=late'})")
-        page.wait_for_timeout(300)
+        for index in range(images.count()):
+            try:expect(images.nth(index)).not_to_have_js_property('naturalWidth',0,timeout=3000)
+            except AssertionError:pass  # Preserve the failed state's actual receipt below.
         state=images.evaluate_all("images=>images.map(i=>({complete:i.complete,width:i.naturalWidth,hidden:i.hidden,src:i.currentSrc}))")
         (tmp_path/('brand-'+timing+'.json')).write_text(json.dumps(state),encoding='utf-8')
+        page.screenshot(path=str(tmp_path/('app-brand-'+timing+'.png')))
         assert all(i['complete'] and i['width']>0 and not i['hidden'] for i in state),state
         assert all('/static/img/app-icons/' in i['src'] for i in state),state
         assert page.locator('.ns-brand-name').is_visible() and page.locator('.ns-brand-name').inner_text()=='NeMeSiS'
@@ -435,7 +439,6 @@ def test_canonical_brand_recovers_failed_images_in_real_app(browser,customer_coh
         assert launcher.get_attribute('href')=='/shark' and launcher.get_attribute('aria-label')
         launcher.focus();assert launcher.evaluate('e=>e===document.activeElement')
         assert not errors and not p.get('unexpected_browser_requests')
-        page.screenshot(path=str(tmp_path/('app-brand-'+timing+'.png')))
     finally:context.close()
 
 
