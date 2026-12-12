@@ -64,8 +64,47 @@
   body.classList.add("v937-client-route");
   body.dataset.v937Route = route;
 
+  function recoverApprovedBrand(image) {
+    if (image.dataset.brandSource !== 'owner-approved-family-20261023') return false;
+    let fallback;
+    try { fallback = new URL(image.dataset.brandFallbackSrc, location.href); } catch (_) { return false; }
+    if (fallback.origin !== location.origin || fallback.pathname !== '/static/img/app-icons/app-icon-128.png' || fallback.search || fallback.hash) return false;
+    const label = image.parentElement?.querySelector('[data-brand-fallback-label]');
+    let attempted = false;
+    function reconcile() {
+      if (!image.complete) return;
+      if (image.naturalWidth > 0) {
+        image.hidden = false;
+        image.style.display = '';
+        image.dataset.brandState = 'loaded';
+        if (label) label.hidden = true;
+        return;
+      }
+      if (!image.getAttribute('src') && !image.getAttribute('srcset')) return;
+      if (!attempted) {
+        attempted = true;
+        image.dataset.brandState = 'recovering';
+        image.hidden = false;
+        image.style.display = '';
+        image.removeAttribute('srcset');
+        image.src = fallback.href;
+      } else {
+        image.dataset.brandState = 'unavailable';
+        image.hidden = true;
+        image.style.display = 'none';
+        if (label) label.hidden = false;
+      }
+    }
+    // Install both listeners before reconciling a failure cached before defer.
+    image.addEventListener('load', reconcile);
+    image.addEventListener('error', reconcile);
+    reconcile();
+    return true;
+  }
+
   document.querySelectorAll("img").forEach((image) => {
     if (image.closest(crestSelector)) return;
+    if (recoverApprovedBrand(image)) return;
     image.addEventListener(
       "error",
       () => {

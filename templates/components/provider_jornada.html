@@ -2,9 +2,9 @@
 {% set service = data %}
 <script src="{{ url_for('static', filename='combinadas.js') }}?v=jornada-current-offers-1" defer></script>
 <section class="ns-jornada v933-panel" data-combi-as-of="{{ service.as_of }}" data-combi-view="provider" aria-labelledby="jornada-provider-title">
-  <header class="ns-jornada-heading"><div><span class="v933-eyebrow">Tu jornada · Hora Madrid</span><h2 id="jornada-provider-title">Partidos para revisar</h2></div></header>
-  <p>Pronóstico y cuota del mismo partido y mercado, cuando están disponibles.</p>
-  <details class="ns-jornada-filter-panel"><summary>Filtrar jornada{% if service.get('provider_query') %} · {{ service.provider_query }}{% endif %}</summary>
+  <header class="ns-jornada-heading"><div><h2 id="jornada-provider-title">Partidos para revisar</h2></div></header>
+  <details class="ns-jornada-filter-panel"><summary>Filtrar jornada{% if service.get('provider_query') or service.get('provider_league') or service.get('provider_date_mode') in ('today','explicit') %} · filtros activos{% endif %}</summary>
+  <p><span class="v933-eyebrow">Tu jornada · Hora Madrid</span><br>Pronóstico y cuota del mismo partido y mercado, cuando están disponibles.</p>
   <form method="get" action="{{ request.path }}" data-provider-service-form class="ns-jornada-filters">
     <input type="hidden" name="league" value="{{ service.get('provider_league','') }}">
     <label>Partido o competición<input type="search" name="q" value="{{ service.get('provider_query','') }}" maxlength="100"></label>
@@ -12,11 +12,11 @@
     <label>Fecha concreta<input type="date" name="day" value="{{ service.provider_day if service.get('provider_date_mode') == 'explicit' else '' }}"></label>
     <button type="submit" class="v933-action is-blue">Aplicar</button>
   </form>
+  <small>Hasta seis predicciones en esta vista. Consulta toda la agenda en el <a href="/calendario">calendario</a>.</small>
   </details>
   <p data-combi-refresh-status role="status" hidden>Lectura con actualización automática.</p>
   <div data-combi-session-selection hidden></div>
   <div data-combi-options>{% include 'components/provider_opportunities.html' %}</div>
-  <small>Hasta seis predicciones en esta vista. Consulta toda la agenda en el <a href="/calendario">calendario</a>.</small>
 </section>
 {% elif data.get('provider_read_state') == 'READ_UNAVAILABLE' %}
 <section class="v933-panel"><h2>Partidos para revisar</h2><p>No hemos podido confirmar la lectura actual. Vuelve a abrir la página en unos instantes.</p></section>

@@ -9,6 +9,7 @@ import pytest
 from pathlib import Path
 import secrets
 import sqlite3
+import sys
 from itertools import count
 from urllib.parse import urlsplit, parse_qs, urlencode
 
@@ -24,6 +25,7 @@ from engines import api_exploitation_engine as deep
 from engines import client_combi_store as store
 from engines import combi_draft_review as draft_review
 from engines import madrid_time_engine
+from engines import match_record_archive
 from browser_http_server import owned_http_server
 from test_combi_routes_and_browser import browser
 
@@ -74,9 +76,9 @@ def customer_cohort(app_module, monkeypatch, request):
     # App is session-scoped. Give each finite scenario its own UTC day instead
     # of accumulating its simulated reservations into another scenario's day.
     # Every original budget, pacing check and stored reservation stays intact.
-    final_at=(datetime.now(timezone.utc).replace(hour=12,minute=0,second=0,microsecond=0)
-              +timedelta(days=next(_OWNED_COHORT_DAYS)))
     scenario=getattr(request,'param',{})
+    final_at=(datetime.now(timezone.utc).replace(hour=12,minute=0,second=0,microsecond=0)
+              +timedelta(days=next(_OWNED_COHORT_DAYS)+scenario.get('day_offset',0)))
     current=[final_at-timedelta(minutes=10)]
     native=datetime
     class ClockMeta(type):
@@ -93,6 +95,8 @@ def customer_cohort(app_module, monkeypatch, request):
     monkeypatch.setattr(datetime_module,'datetime',OwnedClock)
     monkeypatch.setattr(deep,'datetime',OwnedClock)
     monkeypatch.setattr(deep,'_today',lambda:current[0].date())
+    monkeypatch.setattr(live,'datetime',OwnedClock)
+    monkeypatch.setattr(match_record_archive,'datetime',OwnedClock)
     monkeypatch.setattr(a,'datetime',OwnedClock)
     monkeypatch.setattr(prediction,'utc_now',lambda:current[0])
     monkeypatch.setattr(odds,'_now',lambda:current[0])
@@ -170,9 +174,17 @@ def customer_cohort(app_module, monkeypatch, request):
     assert {attempt['fixture_id'] for attempt in odds_attempts}==set(map(str,fids)),rounds
     a.invalidate_v934_realtime_cache('v934:sports:')
     clients={name:_login(a,{'client':user},password,'client') for name,user in identities.items()}
-    yield dict(a=a,db=db,current=current,final_at=final_at,fids=fids,clients=clients,
-               identities=identities,changed=changed,simulated_odds=simulated_odds,
-               odds_attempts=odds_attempts,prediction_attempts=prediction_attempts)
+    try:
+        yield dict(a=a,db=db,current=current,final_at=final_at,fids=fids,clients=clients,
+                   identities=identities,changed=changed,simulated_odds=simulated_odds,
+                   odds_attempts=odds_attempts,prediction_attempts=prediction_attempts)
+    finally:
+        monkeypatch.undo()
+        # A lazily imported module can bind the temporary datetime class while
+        # this case runs. Restore that alias too; no case inherits its clock.
+        for module in tuple(sys.modules.values()):
+            if module is not None and vars(module).get('datetime') is OwnedClock:
+                module.datetime=native
 
 
 def test_forecast_quotes_are_actionable_in_the_current_customer_journey(customer_cohort,tmp_path):
@@ -311,7 +323,7 @@ def open_owned_page(browser,p,*,width=390,height=900,javascript=True,url='/picks
         if brand_fault and brand_fault['enabled'] and target.path in {
             '/static/img/approved-identity/nemesis-approved-mark-128.webp',
             '/static/img/approved-identity/nemesis-approved-mark-256.webp',
-        }:
+        } | ({'/static/img/app-icons/app-icon-128.png'} if brand_fault.get('fallback') else set()):
             p.setdefault('brand_fault_paths',[]).append(target.path)
             return route.fulfill(status=404,body='OWNED failed image',content_type='text/plain')
         if target.path.startswith('/static/') and not assets_from_app:
@@ -429,10 +441,25 @@ def test_canonical_brand_assets_deliver_through_cold_authenticated_app(customer_
     assert calls==[]  # Cold fixed assets cannot own initialization/catalogue work.
 
 
-@pytest.mark.parametrize('timing',['early','late'])
+@pytest.mark.parametrize('customer_cohort',[{'same_day':True,'long_names':True,'day_offset':25}],indirect=True)
+def test_authenticated_app_owns_current_agenda_before_viewport_measurement(customer_cohort):
+    p=customer_cohort;rendered=[];a=p['a']
+    def capture(sender,template,context,**kwargs):rendered.append(context)
+    template_rendered.connect(capture,a.app,weak=False)
+    try:
+        response=p['clients']['elite'].get('/app')
+        assert response.status_code==200
+        data=rendered[-1]['data']
+        assert data['home_matchday']['today']['total']==3
+        assert 'data-home-featured' in response.get_data(as_text=True)
+        assert len(data['provider_proposals'])==2
+    finally:template_rendered.disconnect(capture,a.app)
+
+
+@pytest.mark.parametrize('timing',['early','late','all_failed'])
 def test_canonical_brand_recovers_failed_images_in_real_app(browser,customer_cohort,tmp_path,timing):
     from playwright.sync_api import expect
-    p=customer_cohort;fault={'enabled':timing=='early'}
+    p=customer_cohort;fault={'enabled':timing!='late','fallback':timing=='all_failed'}
     # Delivery is exercised through the real App, not a direct-disk image proxy.
     for path in ('/static/img/approved-identity/nemesis-approved-mark-128.webp?v=a100911afd54',
                  '/static/img/approved-identity/nemesis-approved-mark-256.webp?v=0bc771212eb6'):
@@ -440,13 +467,13 @@ def test_canonical_brand_recovers_failed_images_in_real_app(browser,customer_coh
         assert response.status_code==200 and response.mimetype=='image/webp'
         assert response.data[:4]==b'RIFF' and response.data[8:12]==b'WEBP'
     context,page,requests,errors=open_owned_page(browser,p,width=1345,height=537,url='/app',
-        assets_from_app=True,brand_fault=fault,delay_product_client=timing=='early')
+        assets_from_app=True,brand_fault=fault,delay_product_client=timing!='late')
     try:
         images=page.locator('.ns-brand-mark img,[data-ns-assistant-open] img')
         # Header and rail share the approved macro; the launcher is the third
         # instance. Keep the hidden responsive instance in the error exercise.
         assert images.count()==3
-        if timing=='early':
+        if timing!='late':
             page.wait_for_function("[...document.querySelectorAll('.ns-brand-mark img,[data-ns-assistant-open] img')].every(i=>i.complete&&i.naturalWidth===0)")
             page.add_script_tag(url='http://jornada-owned.test/static/v937-product-client.js?owned-reconcile=1')
         else:
@@ -454,13 +481,19 @@ def test_canonical_brand_recovers_failed_images_in_real_app(browser,customer_coh
             fault['enabled']=True
             images.evaluate_all("images=>images.forEach(i=>{i.removeAttribute('srcset');i.src+='&owned-fault=late'})")
         for index in range(images.count()):
-            try:expect(images.nth(index)).not_to_have_js_property('naturalWidth',0,timeout=3000)
+            try:
+                if timing=='all_failed':expect(images.nth(index)).to_have_attribute('data-brand-state','unavailable',timeout=3000)
+                else:expect(images.nth(index)).not_to_have_js_property('naturalWidth',0,timeout=3000)
             except AssertionError:pass  # Preserve the failed state's actual receipt below.
         state=images.evaluate_all("images=>images.map(i=>({complete:i.complete,width:i.naturalWidth,hidden:i.hidden,src:i.currentSrc}))")
         (tmp_path/('brand-'+timing+'.json')).write_text(json.dumps(state),encoding='utf-8')
         page.screenshot(path=str(tmp_path/('app-brand-'+timing+'.png')))
-        assert all(i['complete'] and i['width']>0 and not i['hidden'] for i in state),state
-        assert all('/static/img/app-icons/' in i['src'] for i in state),state
+        if timing=='all_failed':
+            assert all(i['complete'] and i['width']==0 and i['hidden'] for i in state),state
+            assert page.locator('[data-brand-fallback-label]:visible').count()==2
+        else:
+            assert all(i['complete'] and i['width']>0 and not i['hidden'] for i in state),state
+            assert all('/static/img/app-icons/' in i['src'] for i in state),state
         wordmark=page.locator('.ns-brand-name:visible').first
         assert wordmark.is_visible() and wordmark.inner_text()=='NeMeSiS'
         launcher=page.locator('[data-ns-assistant-open]')

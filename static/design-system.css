@@ -24421,19 +24421,23 @@ body.ns-app .v933-legal-footer { position: relative; z-index: 1; }
 }
 /* Jornada uses the canonical sport surfaces; provider evidence stays separate
    from editorial approval and from a customer's original draft conditions. */
+[data-brand-fallback-label][hidden] { display:none !important; }
 .ns-jornada { min-width:0; overflow-wrap:anywhere; }
+.ns-jornada [hidden] { display:none !important; }
+.ns-jornada:not(:has([data-provider-match])) { padding:8px 12px; }
+.ns-jornada:not(:has([data-provider-match])) .ns-jornada-heading { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
 .ns-jornada-heading { display:flex; align-items:start; justify-content:space-between; gap:16px; }
-.ns-jornada-heading h2 { margin:4px 0 8px; }
+.ns-jornada-heading h2 { margin:0 0 4px; }
 .ns-jornada-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:14px; }
-.ns-jornada-card { min-width:0; margin:0; padding:16px; }
-.ns-jornada-card h3 { font-size:1.05rem; line-height:1.45; margin:8px 0; }
+.ns-jornada-card { min-width:0; margin:0; padding:14px; }
+.ns-jornada-card h3 { font-size:1.05rem; line-height:1.3; margin:6px 0; }
 .ns-jornada-card h3 a { display:block; }
 .ns-jornada-card h3 span { color:var(--v933-text-soft); font-weight:400; }
-.ns-jornada-card p { margin:8px 0; }
+.ns-jornada-card p { margin:6px 0; }
 .ns-jornada :is(a,summary,button) { min-height:44px; }
 .ns-jornada a { display:inline-flex; align-items:center; }
 .ns-jornada details summary { cursor:pointer; padding:10px 0; }
-.ns-jornada-quote { border-top:1px solid var(--v933-border); padding-top:12px; display:grid; gap:10px; }
+.ns-jornada-quote { border-top:1px solid var(--v933-border); padding-top:8px; display:grid; gap:8px; }
 .ns-jornada-quote > strong { color:var(--v933-green,var(--v933-cyan)); font-size:1.2rem; }
 .ns-jornada small { display:block; line-height:1.5; color:var(--v933-text-soft); }
 .ns-jornada-selection { color:var(--v933-text); }
