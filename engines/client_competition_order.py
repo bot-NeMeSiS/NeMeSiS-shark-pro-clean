@@ -5,6 +5,7 @@ provider weights, qualification, match truth, scores, picks or authorization.
 Numeric IDs require their provider; ambiguous names require their country.
 """
 from collections.abc import Mapping
+from functools import lru_cache
 import math
 import os
 import re
@@ -100,8 +101,12 @@ def competition_display_rank_sql(conn, columns, *, name):
         'competition_key','league_key','calendar_competition_key','competition_id','league_id',
         'provider','source','sport','sport_name',
     ) if field in columns)
-    conn.create_function(name, len(fields),
-        lambda *values: competition_display_rank(dict(zip(fields, values))), deterministic=True)
+    # Exact metadata only, for this registration/connection. Never cache row
+    # identity, quote eligibility or a reservation; startup policy is immutable.
+    @lru_cache(maxsize=64, typed=True)
+    def rank_metadata(*values):
+        return competition_display_rank(dict(zip(fields, values)))
+    conn.create_function(name, len(fields), rank_metadata, deterministic=True)
     arguments = ["CASE WHEN typeof(\"" + field + "\") IN ('text','integer','real') "
         "AND length(CAST(\"" + field + "\" AS BLOB))<=800 THEN \"" + field + '\" END'
         for field in fields]

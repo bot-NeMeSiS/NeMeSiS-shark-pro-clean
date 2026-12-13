@@ -1815,7 +1815,7 @@ def _api_football_deep_enrichment_candidates(limit=1, with_prediction_roles=Fals
         due_objects = {id(value) for value in due_prediction_rows(DB_PATH, [entry[3] for entry in ranked], now=now)}
         for _tier,_lifecycle,_rank,item in order_due_forecasts([value for value in ranked if id(value[3]) in due_objects],now):
             subject=native_match(item,now)
-            if subject:
+            if subject and ("forecast" not in roles or competition_display_rank(item) < selected_rank):
                 roles["forecast"]={"match_id":subject["match_id"],"fixture_id":subject["fixture_id"]}
                 break
     return roles
