@@ -213,9 +213,16 @@ def _forecast_quote_targets(conn, now):
         columns = {row[1] for row in conn.execute('PRAGMA table_info(matches)')}
         native_fields = ('id','external_id','source','kickoff_iso','home_team_id','away_team_id',
                          'competition_id','league_id','season','home_team','away_team','status','raw_json')
-        has_state = _table_exists(conn, STATE_TABLE)
+        state_columns = {row[1] for row in conn.execute('PRAGMA table_info('+STATE_TABLE+')')}
+        has_state = bool(state_columns)
         state_join = (' LEFT JOIN '+STATE_TABLE+' AS refresh ON refresh.fixture_id=substr(m.id,4)') if has_state else ''
         state_projection = ',refresh.next_due_at AS hint_due,refresh.lease_until AS hint_lease' if has_state else ''
+        if has_state:
+            state_projection += (",CASE WHEN typeof(refresh.last_attempt_at)='text' "
+                                 "AND length(CAST(refresh.last_attempt_at AS BLOB))<=128 "
+                                 "THEN refresh.last_attempt_at END AS hint_attempt" if 'last_attempt_at' in state_columns
+                                 else ',NULL AS hint_attempt')
+        renewal = {}
         projection = []
         for field in native_fields:
             if field not in columns:
@@ -240,13 +247,33 @@ def _forecast_quote_targets(conn, now):
             # six hints. A future due/lease must not consume a returned slot.
             if has_state and any((_parse_stamp(row[field]) or at) > at for field in ('hint_due','hint_lease')):
                 return None
-            return native_match(row,at)
-        records = _read_predictions_from_connection(conn,now=now,limit=6,native_reader=native_hint)
+            subject = native_match(row,at)
+            if subject is not None:
+                previous = _parse_stamp(row.get('hint_attempt'))
+                renewal[subject['fixture_id']] = previous is not None and previous <= at
+            return subject
+        # Use the same already-validated twelve-receipt window before choosing
+        # six scheduling hints. Represent renewal and discovery independently;
+        # recent unquoted discoveries must not erase the renewal forecast lane.
+        # This is no price/admission authority: _claim still rereads every state
+        # under BEGIN IMMEDIATE and retains its four existing reservation turns.
+        records = _read_predictions_from_connection(conn,now=now,limit=12,
+            native_reader=native_hint,_composition_window=True)
         if exhausted():
             return {}
-        targets = {row['fixture_id']:row for row in records if (
+        records = [row for row in records if (
             row.get('market') == '1X2' and row.get('selection') in {'1','X','2'}
-            or row.get('market') == 'DOUBLE_CHANCE' and row.get('selection') in {'1X','X2','12'})}
+            or row.get('market') == 'DOUBLE_CHANCE' and row.get('selection') in {'1X','X2','12'})]
+        groups = {kind: [row for row in records if renewal.get(row['fixture_id'],False) is kind]
+                  for kind in (True,False)}
+        targets = {}
+        for index in range(max(map(len,groups.values()))):
+            for kind in (True,False):
+                if index < len(groups[kind]):
+                    row = groups[kind][index]
+                    targets.setdefault(row['fixture_id'],row)
+                    if len(targets) == 6:
+                        return targets
         return targets
     except (sqlite3.Error,OSError,ValueError,TypeError,KeyError,AttributeError,RecursionError,CronTimeBudget):
         if owned_transaction and not conn.in_transaction:

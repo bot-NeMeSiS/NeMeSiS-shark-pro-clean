@@ -349,6 +349,60 @@ def test_offer_window_duplicate_cached_subject_does_not_expand_public_cards(cust
         assert set(mids)=={item['forecast']['match_id'] for item in service['provider_opportunities']}
 
 
+def test_exposed_forecast_renewal_keeps_an_existing_fair_turn(customer_cohort,tmp_path):
+    p=customer_cohort;newer=_newer_unquoted_receipts(p,count=6)
+    # Six newer receipts fit the existing one-forecast/five-minute cadence.
+    p['current'][0]=p['final_at']+timedelta(minutes=31)
+    with closing(sqlite3.connect(p['db'])) as conn, conn:
+        for index,mid in enumerate(newer):
+            conn.execute('UPDATE '+prediction.TABLE+' SET received_at=? WHERE match_id=?',
+                         ((p['final_at']+timedelta(minutes=30-index*5)).isoformat(),mid))
+        conn.row_factory=sqlite3.Row
+        service=store._provider_service(conn,store.actor(conn,p['identities']['elite']['id'],p['current'][0]),p['current'][0])
+        exposed={item['forecast']['fixture_id'] for item in service['provider_opportunities'] if item['quotes']}
+    assert exposed==set(map(str,p['fids']))
+    # Natural quote expiry makes these previously exposed subjects due. No
+    # cooldown, lease, pacing counter or receipt is reset to obtain this turn.
+    p['current'][0]=p['final_at']+timedelta(hours=3,seconds=1)
+    at=p['current'][0]
+    control=p['fids'][0]+500
+    with closing(sqlite3.connect(p['db'])) as conn, conn:
+        conn.row_factory=sqlite3.Row
+        native=fixture_payload(control,status='NS')
+        native['fixture'].update(date=(at+timedelta(hours=1)).isoformat(),status={'short':'NS','elapsed':None})
+        native['league']['season']=at.year
+        native['teams']['home'].update(id=30000,name='Owned Ordinary Renewal Home')
+        native['teams']['away'].update(id=30001,name='Owned Ordinary Renewal Away')
+        native['goals']={'home':None,'away':None}
+        assert live._upsert_fixture(conn,native)==1
+        previous=p['final_at']-timedelta(hours=4)
+        conn.execute('INSERT INTO '+odds.STATE_TABLE+'(fixture_id,status,last_attempt_at,lease_token,lease_until) VALUES(?,?,?,?,?)',
+                     (str(control),'FETCHING',odds._stamp(previous),'owned-history',''))
+        odds._finish(conn,{'fixture_id':str(control),'lease_token':'owned-history'},'NO_DATA',odds._settings(ENV,None),previous,observed=True)
+        due={fid:conn.execute('SELECT next_due_at FROM '+odds.STATE_TABLE+' WHERE fixture_id=?',(fid,)).fetchone()[0] for fid in exposed}
+        assert all(odds._parse_stamp(stamp)<=at for stamp in due.values())
+        before_targets=sorted(odds._forecast_quote_targets(conn,at))
+    before=len(p['odds_attempts'])
+    result=odds.refresh_api_football_odds_if_due(str(p['db']),env=ENV,transport=p['simulated_odds'])
+    attempted={item['fixture_id'] for item in p['odds_attempts'][before:]}
+    (tmp_path/'exposed-renewal-turn.json').write_text(json.dumps({
+        'owned_only':True,'previously_exposed':sorted(exposed),'due_at':due,
+        'forecast_priority_hints':before_targets,'attempted':sorted(attempted),
+        'external_calls':result['external_calls'],'same_two_call_limit':result['external_calls']<=2,
+        'production_cause_established':False,
+    },indent=2),encoding='utf-8')
+    assert result['external_calls']==len(attempted)==2
+    assert attempted & exposed, {'attempted':attempted,'exposed_due':exposed,'priority_hints':before_targets}
+    assert attempted-exposed, 'Keep the other existing discovery/ordinary turn too'
+    refreshed=store.read_provider_service(str(p['db']),p['identities']['elite']['id'],now=at)
+    renewed=[item for item in refreshed['provider_opportunities']
+             if item['forecast']['fixture_id'] in attempted & exposed and item['quotes']]
+    assert renewed
+    for item in renewed:
+        assert all(leg['market']==item['forecast']['market'] and leg['selection']==item['forecast']['selection']
+                   and prediction.clock(leg['observed_at'])==at for leg in item['quotes'])
+
+
 def test_forecast_quotes_are_actionable_in_the_current_customer_journey(customer_cohort,tmp_path):
     p=customer_cohort;a=p['a'];db=p['db'];clients=p['clients'];fids=p['fids']
     rendered=[]
