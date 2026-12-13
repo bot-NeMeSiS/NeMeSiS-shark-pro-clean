@@ -288,6 +288,7 @@ def _forecast_quote_targets(conn, now):
                                  else ',NULL AS hint_attempt')
         renewal = {}
         subject_ranks = {}
+        subject_order = {}
         projection = []
         for field in native_fields:
             if field not in columns:
@@ -324,6 +325,10 @@ def _forecast_quote_targets(conn, now):
                 previous = _parse_stamp(row.get('hint_attempt'))
                 renewal[subject['fixture_id']] = previous is not None and previous <= at
                 subject_ranks[subject['fixture_id']] = _forecast_subject_rank(row,subject)
+                kickoff = _parse_stamp(subject['kickoff'])
+                subject_order[subject['fixture_id']] = (
+                    kickoff > at+timedelta(hours=24), row.get('hint_attempt') or '',
+                    subject_ranks[subject['fixture_id']], kickoff, subject['fixture_id'])
             return subject
         # Use the same already-validated twelve-receipt window before choosing
         # six scheduling hints. Represent renewal and discovery independently;
@@ -339,6 +344,12 @@ def _forecast_quote_targets(conn, now):
             or row.get('market') == 'DOUBLE_CHANCE' and row.get('selection') in {'1X','X2','12'})]
         groups = {kind: [row for row in records if renewal.get(row['fixture_id'],False) is kind]
                   for kind in (True,False)}
+        # The six hints must use the same bounded order as their claim group.
+        # Keep renewal urgency/age before rank; discovery uses rank then kickoff.
+        # This never changes the top12 cohort or any ordinary/four-turn claim lane.
+        for kind, group in groups.items():
+            group.sort(key=(lambda row:subject_order[row['fixture_id']]) if kind
+                       else (lambda row:subject_order[row['fixture_id']][2:]))
         targets = {}
         for index in range(max(map(len,groups.values()))):
             for kind in (True,False):
