@@ -116,6 +116,14 @@ def test_actual_elite_calendar_first_complete_fixture_above_fixed_navigation(
         page.screenshot(path=str(tmp_path/f'calendar-principal-{width}-{height}-{javascript}.png'))
         assert box and 0 <= box['y'] and box['y'] + box['height'] <= bottom, observed
         assert 'LaLiga EA Sports' in first_group.locator(':scope > summary').inner_text()
+        actions = first.locator('.v933-match-card-actions a,.v933-match-card-actions button')
+        assert actions.count() > 0
+        for action in actions.all():
+            assert action.evaluate('''node => {
+              const rect = node.getBoundingClientRect();
+              const hit = document.elementFromPoint(rect.x + rect.width/2, rect.y + rect.height/2);
+              return Boolean(hit && node.contains(hit));
+            }'''), 'A fixed overlay must not cover the first fixture action'
         assert page.evaluate('document.documentElement.scrollWidth <= document.documentElement.clientWidth')
         assert page.evaluate('scrollY') == 0
         assert page.locator('[data-v940-calendar-search]').is_visible()
