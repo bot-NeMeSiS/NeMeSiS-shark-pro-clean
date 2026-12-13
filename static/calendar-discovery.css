@@ -11,7 +11,19 @@ html:has([data-v940-calendar-experience]) { scroll-behavior: auto; }
   }
 }
 body.ns-app[data-v928-shell="true"] .v933-page[data-calendar-discovery="v1"] .v940-calendar-command {
-  grid-template-columns: minmax(0,1fr); gap: 8px 16px;
+  grid-template-columns: minmax(0,1fr); gap: 8px 16px; padding-block: 8px;
+}
+body.ns-app .v933-page[data-calendar-discovery="v1"] > .v933-page-header {
+  min-height: 0 !important; padding-block: 0 !important;
+}
+body.ns-app .v933-page[data-calendar-discovery="v1"] > .v940-results-calendar-tabs {
+  min-width: 0; max-width: 100%; padding-block: 0 !important;
+}
+[data-calendar-discovery="v1"] .v940-results-calendar-tabs .v933-filter-tabs {
+  display: flex; flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-inline: contain;
+}
+[data-calendar-discovery="v1"] .v940-results-calendar-tabs .v933-filter-tabs > a {
+  flex: 0 0 auto; width: auto; min-height: 44px; white-space: nowrap; overflow-wrap: normal;
 }
 [data-calendar-discovery="v1"] .v940-calendar-command-section:has(.v933-calendar-date-navigation) { grid-column: 1; grid-row: 2; }
 [data-calendar-discovery="v1"] .v940-calendar-command-section:has(> .v933-filter-tabs) { grid-column: 1; grid-row: 3; }
@@ -22,7 +34,7 @@ body.ns-app[data-v928-shell="true"] .v933-page[data-calendar-discovery="v1"] .v9
 }
 [data-calendar-discovery="v1"] .v940-calendar-filter-form :is(input,select,.v933-action) { min-height: 44px !important; min-width: 0; }
 [data-calendar-discovery="v1"] .v940-calendar-search-field { grid-column: 1; grid-row: 1; min-width: 0; }
-[data-calendar-discovery="v1"] .v940-calendar-search-label { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 30px; }
+[data-calendar-discovery="v1"] .v940-calendar-search-label { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 0; }
 [data-calendar-discovery="v1"] .v940-calendar-search-label label { color: var(--ns-text); font-size: 14px; font-weight: 700; }
 [data-calendar-discovery="v1"] .v940-calendar-search-label a { display: inline-flex; align-items: center; min-height: 44px; color: var(--v933-cyan); font-size: 13px; }
 [data-calendar-discovery="v1"] .v940-calendar-search-field .v933-search { width: 100%; display: flex; align-items: center; gap: 8px; }
@@ -68,13 +80,19 @@ body.ns-app[data-v928-shell="true"] .v933-page[data-calendar-discovery="v1"] .v9
 [data-calendar-discovery="v1"] .v940-calendar-filter-form :is(input,select,summary,a,button):focus-visible { outline: 2px solid var(--v933-cyan); outline-offset: 3px; }
 [data-calendar-discovery="v1"] :is(#v933-calendar-filters,#v940-calendar-search) { scroll-margin-top: calc(var(--v933-topbar,58px) + 14px); }
 /* Restore context explicitly over the retired display:none !important rule. */
-[data-calendar-discovery="v1"] .v940-calendar-context { display: flex !important; top: calc(var(--v933-topbar,56px) + 8px); }
+body.ns-app .v933-page[data-calendar-discovery="v1"] .v940-calendar-context {
+  display: flex !important; min-height: 44px; padding-block: 4px;
+  top: calc(var(--v933-topbar,56px) + 8px);
+}
+[data-calendar-discovery="v1"] .v940-calendar-context-copy {
+  display: flex; flex: 1 1 auto; align-items: center; gap: 16px; min-width: 0;
+}
+[data-calendar-discovery="v1"] .v940-calendar-context-copy > span:first-child { flex: 1 1 auto; min-width: 0; }
 @media (max-width: 760px) {
   [data-calendar-discovery="v1"] .v940-calendar-context { top: calc(var(--v933-topbar,58px) + 6px); }
   [data-calendar-discovery="v1"] .v940-calendar-context > div:last-child { flex-direction: row; align-items: center; gap: 6px; }
   [data-calendar-discovery="v1"] .v940-calendar-context { padding: 6px 8px; }
   [data-calendar-discovery="v1"] .v940-calendar-context small { display: none; }
-  [data-calendar-discovery="v1"] .v940-calendar-context > div:last-child > span { display: block; font-size: 12px; }
   [data-calendar-discovery="v1"] .v940-calendar-context a { min-height: 44px; padding-inline: 9px; font-size: 12px; }
 }
 @media (max-width: 600px) {
@@ -95,7 +113,7 @@ body.ns-app[data-v928-shell="true"] .v933-page[data-calendar-discovery="v1"] .v9
 [data-calendar-discovery="v1"] .v940-calendar-sort small { font-size: 11px; font-weight: 400; color: var(--ns-text-muted); }
 [data-calendar-discovery="v1"] .v940-calendar-filter-form > .v933-action { grid-column: 3; grid-row: 1; align-self: center; }
 [data-calendar-discovery="v1"] .v940-calendar-filter-form:has(.v940-calendar-advanced[open]) > .v933-action { grid-column: 3; grid-row: 1; width: auto; }
-[data-calendar-discovery="v1"] .v940-calendar-context .v940-calendar-totals { display: grid; gap: 2px; }
+[data-calendar-discovery="v1"] .v940-calendar-context .v940-calendar-totals { display: grid; gap: 2px; font-size: 12px; }
 [data-calendar-discovery="v1"] .v940-calendar-totals > span:last-child { font-size: 11px; }
 [data-calendar-discovery="v1"] .v940-calendar-active-filters { gap: 6px; }
 [data-calendar-discovery="v1"] .v940-calendar-layer { gap: 5px; font-size: 12px; min-height: 44px; }
@@ -121,27 +139,30 @@ body.ns-app[data-v928-shell="true"] .v933-page[data-calendar-discovery="v1"] .v9
 }
 @media (max-width: 760px) {
   [data-calendar-discovery="v1"] .v940-calendar-filter-form { grid-template-columns: minmax(0,1fr) auto !important; }
-  [data-calendar-discovery="v1"] .v940-calendar-search-field { grid-column: 1 / -1; }
+  [data-calendar-discovery="v1"] .v940-calendar-search-field { grid-column: 1; grid-row: 1; }
   [data-calendar-discovery="v1"] .v940-calendar-sort { grid-column: 1; grid-row: 2; }
   [data-calendar-discovery="v1"] .v940-calendar-filter-form > .v933-action,
-  [data-calendar-discovery="v1"] .v940-calendar-filter-form:has(.v940-calendar-advanced[open]) > .v933-action { grid-column: 2; grid-row: 2; align-self: center; }
-  [data-calendar-discovery="v1"] .v940-calendar-advanced { grid-row: 3; }
-  [data-calendar-discovery="v1"] .v940-calendar-context { flex-wrap: wrap; gap: 4px 10px; }
+  [data-calendar-discovery="v1"] .v940-calendar-filter-form:has(.v940-calendar-advanced[open]) > .v933-action { grid-column: 2; grid-row: 1; align-self: center; }
+  [data-calendar-discovery="v1"] .v940-calendar-advanced:not([open]) { grid-column: 2; grid-row: 2; align-self: end; }
+  [data-calendar-discovery="v1"] .v940-calendar-advanced[open] { grid-column: 1 / -1; grid-row: 3; }
+  [data-calendar-discovery="v1"] .v940-calendar-context { flex-wrap: nowrap; gap: 4px 10px; }
+  [data-calendar-discovery="v1"] .v940-calendar-context > div:last-child { flex: 0 0 auto; }
+  [data-calendar-discovery="v1"] .v940-calendar-context-copy { display: grid; gap: 2px; }
   [data-calendar-discovery="v1"] .v940-calendar-context strong { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
-  [data-calendar-discovery="v1"] .v940-calendar-context .v940-calendar-totals { display: flex !important; flex-direction: column !important; align-items: flex-start; gap: 4px; }
+  [data-calendar-discovery="v1"] .v940-calendar-context .v940-calendar-totals { display: grid !important; grid-template-columns: minmax(0,1fr); gap: 0; }
   [data-calendar-discovery="v1"] .v940-calendar-active-filters { display: flex; flex-wrap: wrap; overflow: visible; }
   [data-calendar-discovery="v1"] .v940-calendar-layer { max-width: 100%; white-space: normal; }
   [data-calendar-discovery="v1"] .v940-calendar-layer strong { overflow-wrap: anywhere; }
   [data-calendar-discovery="v1"] .v940-calendar-position { max-width: 190px; overflow-wrap: anywhere; }
 }
 @media (max-width: 480px) {
-  [data-calendar-discovery="v1"] .v940-calendar-sort { grid-column: 1 / -1; }
+  [data-calendar-discovery="v1"] .v940-calendar-sort { grid-column: 1; }
   [data-calendar-discovery="v1"] .v940-calendar-filter-form > .v933-action,
   [data-calendar-discovery="v1"] .v940-calendar-filter-form:has(.v940-calendar-advanced[open]) > .v933-action {
-    grid-column: 1 / -1; grid-row: 3; justify-self: stretch; width: 100%;
+    grid-column: 2; grid-row: 1; justify-self: stretch; width: auto;
   }
-  [data-calendar-discovery="v1"] .v940-calendar-advanced { grid-row: 4; }
-  [data-calendar-discovery="v1"] .v940-calendar-advanced[open] { grid-row: 4; }
+  [data-calendar-discovery="v1"] .v940-calendar-advanced:not([open]) { grid-column: 2; grid-row: 2; }
+  [data-calendar-discovery="v1"] .v940-calendar-advanced[open] { grid-row: 3; }
 
   /* The helper repeats the visible sort label; keep the control, lose the duplicate row. */
   [data-calendar-discovery="v1"] .v940-calendar-sort small { display: none; }
@@ -166,39 +187,10 @@ body.ns-app[data-v928-shell="true"] .v933-page[data-calendar-discovery="v1"] .v9
   }
 }
 
-/* Mid-size phones have enough room for sort and submit side by side. Keeping
-   them on one row raises the date controls and first match without hiding any
-   filter or changing the native GET form. Very narrow 320px layouts keep the
-   existing stacked controls for readability. */
-@media (min-width: 361px) and (max-width: 480px) {
-  [data-calendar-discovery="v1"] .v940-calendar-filter-form {
-    grid-template-columns: minmax(0,1fr) auto !important;
-  }
-  [data-calendar-discovery="v1"] .v940-calendar-sort {
-    grid-column: 1;
-    grid-row: 2;
-    min-width: 0;
-  }
-  [data-calendar-discovery="v1"] .v940-calendar-filter-form > .v933-action,
-  [data-calendar-discovery="v1"] .v940-calendar-filter-form:has(.v940-calendar-advanced[open]) > .v933-action {
-    grid-column: 2;
-    grid-row: 2;
-    align-self: end;
-    justify-self: stretch;
-    width: auto;
-    white-space: nowrap;
-  }
-  [data-calendar-discovery="v1"] .v940-calendar-advanced,
-  [data-calendar-discovery="v1"] .v940-calendar-advanced[open] {
-    grid-column: 1 / -1;
-    grid-row: 3;
-  }
-}
-
-/* Keep the first fixtures in reach on compact mid-size phones. These two
+/* Keep the first fixtures in reach on compact phones. These two
    small reductions reclaim the equivalent of one short control row while
    preserving every 44px touch target and the existing calendar hierarchy. */
-@media (min-width: 361px) and (max-width: 480px) {
+@media (max-width: 480px) {
   body.ns-app .v933-page.v940-calendar-experience[data-calendar-discovery="v1"] {
     gap: 5px;
   }
@@ -212,7 +204,7 @@ body.ns-app[data-v928-shell="true"] .v933-page[data-calendar-discovery="v1"] .v9
 @media (min-width: 1200px) {
   body.ns-app .v933-page[data-calendar-discovery="v1"] {
     grid-template-columns: minmax(0,1fr) max-content;
-    column-gap: 16px;
+    column-gap: 16px; row-gap: 5px;
   }
   [data-calendar-discovery="v1"] > .v933-page-header {
     grid-column: 1; grid-row: 1;
@@ -231,6 +223,8 @@ body.ns-app[data-v928-shell="true"] .v933-page[data-calendar-discovery="v1"] .v9
 @media (min-width: 1000px) {
   body.ns-app .v933-page[data-calendar-discovery="v1"] .v940-calendar-competition-section {
     display: block;
+    margin-block: 0 12px;
+    padding-block: 4px !important;
     column-count: 2;
     column-width: 460px;
     column-gap: 12px;

@@ -1,0 +1,145 @@
+"""Actual own App/calendar, normal client roles, native fixtures and served assets."""
+from contextlib import closing
+from copy import deepcopy
+from datetime import timedelta
+import json
+import sqlite3
+
+import pytest
+from flask import template_rendered
+from test_tipster_customer_journey import customer_cohort, open_owned_page, browser
+from test_statistics_refresh_integration import fixture_payload
+from engines import api_football_live_tracker_engine as live
+from engines.competition_presentation_engine import competition_presentation_sections
+
+
+def seed_calendar(p, *, large=False):
+    competitions = [(140, 'LaLiga EA Sports', 'Spain'), (141, 'Segunda División', 'Spain'),
+                    (190, 'Liga F', 'Spain'), (435, 'Primera Federación - Group 1', 'Spain'),
+                    (999001, 'Tercera División - Grupo propio', 'Spain')]
+    if large:
+        competitions += [(999002+i, 'Competición propia ' + str(i),
+                          'Spain' if i < 22 else 'England' if i < 70 else 'Germany')
+                         for i in range(160)]
+    ids = []
+    with closing(sqlite3.connect(p['db'])) as conn, conn:
+        conn.execute('DELETE FROM matches')
+        for index in range(467 if large else len(competitions)):
+            league_id, name, country = competitions[index % len(competitions)]
+            fid = p['fids'][0] + 100 + index
+            row = fixture_payload(fid, status='NS')
+            row['league'].update(id=league_id, name=name, country=country, season=p['current'][0].year)
+            row['fixture'].update(date=(p['current'][0] + timedelta(hours=2, minutes=index % 60)).isoformat(),
+                                  status={'short': 'NS', 'elapsed': None})
+            row['goals'] = {'home': None, 'away': None}
+            row['teams']['home'].update(id=71000+index*2, name='Club propio local ' + str(index))
+            row['teams']['away'].update(id=71001+index*2, name='Club propio visitante ' + str(index))
+            assert live._upsert_fixture(conn, row) == 1
+            ids.append('af-' + str(fid))
+    p['a'].invalidate_v934_realtime_cache('v934:sports:')
+    return ids
+
+
+@pytest.mark.parametrize('role', ['elite', 'pro', 'free'])
+def test_actual_calendar_keeps_laliga_then_segunda_before_minor_leagues(customer_cohort, role):
+    p = customer_cohort
+    ids = seed_calendar(p)
+    contexts = []
+    def capture(sender, template, context, **extra):
+        if template.name == 'calendar.html':
+            contexts.append(context)
+    before_calls = len(p['odds_attempts']), len(p['prediction_attempts'])
+    template_rendered.connect(capture, p['a'].app)
+    try:
+        response = p['clients'][role].get('/calendario?lane=today')
+    finally:
+        template_rendered.disconnect(capture, p['a'].app)
+    assert response.status_code == 200 and len(contexts) == 1
+    calendar = contexts[0]['data']['calendar']
+    rows = [league for day in calendar['day_groups'] for section in day['league_sections']
+            for league in section['leagues']]
+    observed = [(row['name'], row['rank']) for row in rows]
+    assert len(rows) == 5, observed
+    assert [row['name'] for row in rows[:2]] == ['LaLiga EA Sports', 'Segunda División'], observed
+    assert {match['id'] for row in rows for match in row['matches']} == set(ids)
+    assert (len(p['odds_attempts']), len(p['prediction_attempts'])) == before_calls
+
+
+def test_explicit_input_order_preserves_each_country_without_changing_other_callers():
+    rows = [{'key': 'major', 'name': 'LaLiga', 'country': 'Spain', 'rank': 1},
+            {'key': 'second', 'name': 'Segunda', 'country': 'Spain', 'rank': 2},
+            {'key': 'minor', 'name': 'Regional', 'country': 'Spain', 'rank': 95},
+            {'key': 'international', 'name': 'UEFA Champions League', 'country': 'Europe', 'tier': 90},
+            {'key': 'unknown', 'name': 'Premier League', 'country': '', 'rank': 1}]
+    original = deepcopy(rows)
+    actual = competition_presentation_sections(rows, preserve_input_order=True)
+    assert [s['kind'] for s in actual] == ['country', 'international', 'unknown']
+    assert [r['key'] for r in actual[0]['competitions']] == ['major', 'second', 'minor']
+    old_contract = competition_presentation_sections(rows)
+    assert [r['key'] for r in old_contract[0]['competitions']] == ['minor', 'second', 'major']
+    assert rows == original
+
+
+@pytest.mark.parametrize('javascript', [True, False])
+@pytest.mark.parametrize('width,height', [(390, 844), (1350, 538), (320, 844)])
+def test_actual_elite_calendar_first_complete_fixture_above_fixed_navigation(
+        browser, customer_cohort, javascript, width, height, tmp_path):
+    p = customer_cohort
+    ids = seed_calendar(p, large=True)
+    before_calls = len(p['odds_attempts']), len(p['prediction_attempts'])
+    context, page, requests, errors = open_owned_page(browser, p, url='/calendario?lane=today',
+        width=width, height=height, javascript=javascript, assets_from_app=True)
+    try:
+        cards = page.locator('.v940-calendar-league [data-v934-match-card]')
+        assert cards.count() == 467
+        assert page.locator('.v940-calendar-league').count() == 165
+        first_group = page.locator('.v940-calendar-league').first
+        assert first_group.get_attribute('open') is not None
+        first = first_group.locator('[data-v934-match-card]').first
+        box = first.bounding_box()
+        nav = page.locator('[data-nav-zone=client-bottom]')
+        bottom = nav.bounding_box()['y'] if nav.count() and nav.is_visible() else height
+        observed = {'viewport':page.viewport_size, 'role':'ELITE', 'javascript':javascript,
+                    'matches':467, 'competitions':165, 'first':box, 'usable_bottom':bottom,
+                    'scroll':page.evaluate('scrollY'), 'regions':{}}
+        for key, selector in {
+                'heading':'.v940-calendar-experience > .v933-page-header',
+                'views':'[data-results-calendar-tabs]', 'command':'[data-v940-calendar-command]',
+                'search':'[data-v940-calendar-search]', 'sort':'#v940-calendar-sort',
+                'filters':'.v940-calendar-advanced', 'date':'.v933-calendar-date-navigation',
+                'more':'.ns-calendar-more-views', 'context':'[data-v940-calendar-context]',
+                'country':'.v940-calendar-competition-heading',
+                'league':'.v940-calendar-league > summary'}.items():
+            observed['regions'][key] = page.locator(selector).first.bounding_box()
+        (tmp_path/f'calendar-principal-{width}-{height}-{javascript}.json').write_text(
+            json.dumps(observed), encoding='utf-8')
+        page.screenshot(path=str(tmp_path/f'calendar-principal-{width}-{height}-{javascript}.png'))
+        assert box and 0 <= box['y'] and box['y'] + box['height'] <= bottom, observed
+        assert 'LaLiga EA Sports' in first_group.locator(':scope > summary').inner_text()
+        actions = first.locator('.v933-match-card-actions a,.v933-match-card-actions button')
+        assert actions.count() > 0
+        for action in actions.all():
+            assert action.evaluate('''node => {
+              const rect = node.getBoundingClientRect();
+              const hit = document.elementFromPoint(rect.x + rect.width/2, rect.y + rect.height/2);
+              return Boolean(hit && node.contains(hit));
+            }'''), 'A fixed overlay must not cover the first fixture action'
+        assert page.evaluate('document.documentElement.scrollWidth <= document.documentElement.clientWidth')
+        assert page.evaluate('scrollY') == 0
+        assert page.locator('[data-v940-calendar-search]').is_visible()
+        assert page.locator('.v933-calendar-date-navigation').is_visible()
+        filters = page.locator('.v940-calendar-advanced')
+        filters.locator(':scope > summary').focus(); page.keyboard.press('Enter')
+        assert filters.get_attribute('open') is not None
+        assert page.locator('select[name=league]').is_visible()
+        assert page.locator('select[name=country]').is_visible()
+        search = page.locator('[data-v940-calendar-search]')
+        search.fill('Club propio local 0')
+        search.press('Enter')
+        page.wait_for_url('**/*q=Club*', wait_until='domcontentloaded')
+        assert page.locator('[data-v940-calendar-search]').input_value() == 'Club propio local 0'
+        assert page.locator('.v940-calendar-league [data-v934-match-card]').count() < 467
+        assert (len(p['odds_attempts']), len(p['prediction_attempts'])) == before_calls
+        assert not errors and not p.get('unexpected_browser_requests')
+    finally:
+        context.close()

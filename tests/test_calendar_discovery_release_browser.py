@@ -94,13 +94,15 @@ def test_pending_changes_and_collapsing_filters_never_change_the_result_collecti
 
 
 @pytest.mark.parametrize('width',[361,390,430,480])
-def test_mid_mobile_calendar_keeps_sort_and_submit_on_one_row(browser,app_module,width):
+def test_mid_mobile_calendar_keeps_search_and_submit_on_one_row(browser,app_module,width):
     page,_,errors=mount(browser,app_module,width=width)
     try:
         sort=page.locator('.v940-calendar-sort select').bounding_box()
+        search=page.locator('[data-v940-calendar-search]').bounding_box()
         submit=page.locator('.v940-calendar-filter-form > button[type=submit]').bounding_box()
-        assert abs(sort['y']-submit['y']) < 1
-        assert submit['x'] > sort['x']
+        assert abs(search['y']-submit['y']) < 1
+        assert submit['x'] > search['x']
+        assert sort['y'] >= submit['y'] + submit['height']
         assert submit['y'] + submit['height'] <= 430
         assert page.locator('[data-v940-calendar-search]').is_visible()
         assert page.locator('.v940-calendar-advanced > summary').is_visible()
@@ -156,12 +158,14 @@ def test_calendar_space_layout_balances_wide_competitions_and_keeps_mobile_sort_
     finally:page.close()
 
 
-def test_narrow_mobile_calendar_keeps_controls_stacked_and_selected_date(browser,app_module):
+def test_narrow_mobile_calendar_keeps_primary_action_and_selected_date(browser,app_module):
     page,_,errors=mount(browser,app_module,width=320,query='?lane=week&date=2026-10-21&league=Retenida+QA')
     try:
         sort=page.locator('.v940-calendar-sort select').bounding_box()
+        search=page.locator('[data-v940-calendar-search]').bounding_box()
         submit=page.locator('.v940-calendar-filter-form > button[type=submit]').bounding_box()
-        assert submit['y'] > sort['y']
+        assert abs(search['y']-submit['y']) < 1
+        assert sort['y'] >= submit['y'] + submit['height']
         assert page.locator('[data-v940-calendar-search]').is_visible()
         assert page.locator('.v940-calendar-advanced').get_attribute('open') is not None
         assert page.locator('select[name=league]').input_value()=='Retenida QA'
@@ -363,7 +367,7 @@ def test_single_competition_uses_full_desktop_lane_and_mobile_layout_stays_respo
              'status_info':{'key':'UPCOMING','is_live':False},'source':'SIMULATED_QA'}
     page,requests,errors=mount(browser,app_module,width=width,day_groups=groups_for([fixture]),run_script=False)
     try:
-        assert page.locator('link[href*="calendar-discovery.css?v=calendar-discovery-13"]').count()==1
+        assert page.locator('link[href*="calendar-discovery.css?v=calendar-principal-first-1"]').count()==1
         league=page.locator('details.v940-calendar-league')
         assert league.get_attribute('open') is not None
         league.locator(':scope > summary').click()
