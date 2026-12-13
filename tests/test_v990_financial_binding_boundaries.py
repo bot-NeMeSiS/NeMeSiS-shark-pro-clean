@@ -37,14 +37,25 @@ def test_actual_read_budget_is_batched_in_existing_query_only_transaction(case, 
     assert len(references) == 1 and "WHERE KEY IN ('LALIGA')" in references[0].upper()
 
 
-def test_binding_retains_every_owner_and_never_borrows_winner_price(case):
+@pytest.mark.parametrize("native_proof", [True, False])
+def test_binding_retains_every_owner_and_never_borrows_winner_price(case, native_proof):
+    if not native_proof:
+        # A resolved competition without its own native fixture evidence must
+        # remain unbound. Keep this negative canary independent of the positive
+        # fixture, whose original raw IDs/names/kickoff all agree.
+        with closing(sqlite3.connect(case["path"])) as setup, setup:
+            setup.execute("UPDATE matches SET raw_json='{}' WHERE id='api-other'")
     with store.connection(case["path"]) as conn:
         originals = store.candidates(conn, {"membership": "ELITE"}, NOW, case["direct"])
         before = deepcopy(originals)
         bound = store._bind_fixture_identity(conn, originals)
     assert originals == before
     assert bound[0]["_verified_fixture_key"] == bound[1]["_verified_fixture_key"]
-    assert "_verified_fixture_key" not in bound[2]  # canonical singleton is not a matched-fixture proof
+    if native_proof:
+        assert bound[2]["_verified_fixture_basis"] == "PROVIDER_NATIVE_FIXTURE"
+        assert bound[2]["_verified_fixture_key"] != bound[0]["_verified_fixture_key"]
+    else:
+        assert "_verified_fixture_key" not in bound[2]
     for original, current in zip(originals, bound):
         assert {key: value for key, value in current.items() if not key.startswith("_verified_fixture")} == original
         assert current["id"] == original["id"] and current["quote_id"] == original["quote_id"]
