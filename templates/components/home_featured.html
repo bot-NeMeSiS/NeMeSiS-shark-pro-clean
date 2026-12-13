@@ -23,6 +23,7 @@
   </div>
   {% if matches|length > 1 %}
   <div class="home-match-featured-controls" data-home-featured-controls hidden>
+    <small data-home-featured-playback-note data-auto-label="{{ ui('Automático') }}" data-wait-label="{{ ui('En espera') }}" data-paused-label="{{ ui('Pausado') }}">{{ ui('Automático') }}</small>
     <button type="button" class="v933-action home-match-featured-control" data-home-featured-prev aria-label="{{ ui('Anterior') }}" data-home-featured-tooltip="{{ ui('Anterior') }}">{{ control_icon('prev') }}</button>
     <span class="home-match-featured-counter" data-home-featured-counter>1 / {{ matches|length }}</span>
     <button type="button" class="v933-action home-match-featured-control" data-home-featured-next aria-label="{{ ui('Siguiente') }}" data-home-featured-tooltip="{{ ui('Siguiente') }}">{{ control_icon('next') }}</button>

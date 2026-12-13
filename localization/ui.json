@@ -4708,6 +4708,14 @@
       "en": "Paused",
       "fr": "En pause"
     },
+    "Automático": {
+      "en": "Automatic",
+      "fr": "Automatique"
+    },
+    "En espera": {
+      "en": "Waiting",
+      "fr": "En attente"
+    },
     "Activo": {
       "en": "Active",
       "fr": "Actif"
