@@ -136,8 +136,22 @@
     const active = document.activeElement;
     const proposals = root.querySelector('[data-provider-proposals]');
     const preview = document.getElementById('combi-preview');
+    const history = root.querySelector('#combinadas-guardadas');
+    const keptFilters = filters();
+    if (!providerView && !form.querySelector('[data-combi-access-filters]')) {
+      const controls = keptFilters.filter(([name]) => options.querySelector('[name="' + name + '"]'));
+      if (controls.length) {
+        const recovery = document.createElement('div'); recovery.dataset.combiAccessFilters = ''; recovery.hidden = true;
+        controls.forEach(([name,value]) => {
+          const copy = document.createElement('input'); copy.type = 'hidden'; copy.name = name; copy.value = value;
+          recovery.append(copy);
+        });
+        form.append(recovery);
+      }
+    }
     const moveFocus = options.contains(active) || retained.contains(active)
-      || (proposals && proposals.contains(active)) || (preview && preview.contains(active));
+      || (proposals && proposals.contains(active)) || (preview && preview.contains(active))
+      || (history && history.contains(active));
     generation += 1;
     unavailable('Tu sesión o acceso ha cambiado. Abre de nuevo esta página para comprobarlo.');
     options.replaceChildren(); retained.replaceChildren(); retained.hidden = true;
@@ -149,8 +163,16 @@
       if (!button.disabled) { button.dataset.combiAccessDisabled = 'true'; button.disabled = true; }
     });
     const link = document.createElement('a');
-    link.href = window.location.pathname + window.location.search;
+    const destination = new URL(window.location.href);
+    keptFilters.forEach(([name,value]) => { if (value) destination.searchParams.set(name,value); else destination.searchParams.delete(name); });
+    link.href = destination.pathname + destination.search;
     link.textContent = 'Comprobar acceso'; status.append(' ', link);
+    if (history) {
+      const heading = document.createElement('h2'); heading.textContent = 'Mis borradores';
+      const note = document.createElement('p'); note.textContent = 'Tus borradores guardados se conservan. Abre de nuevo esta página para consultar tu acceso actual.';
+      const revisit = link.cloneNode(true); revisit.textContent = 'Consultar mis borradores';
+      history.replaceChildren(heading, note, revisit);
+    }
     if (moveFocus) { status.setAttribute('tabindex','-1'); status.focus({preventScroll:true}); }
   }
   const filters = () => ['q','day','date_mode','league'].map((name) => [name,field(name) ? field(name).value : '']);
@@ -212,6 +234,8 @@
       // Never extend a chosen price's original lifetime from a later receipt.
     });
     options.replaceChildren(...fragment.childNodes);
+    const recoveredFilters = form.querySelector('[data-combi-access-filters]');
+    if (recoveredFilters) recoveredFilters.remove();
     if (proposalFragment) proposals.replaceChildren(...proposalFragment.childNodes);
     options.querySelectorAll('details').forEach((node) => {
       const key = detailsKey(node); if (key && detailsState.has(key)) node.open = detailsState.get(key);
@@ -282,7 +306,7 @@
         headers:{'Accept':'application/json','X-Combi-Selections':header},signal:controller.signal});
       if (stopped || generation !== requestGeneration || !navigator.onLine) return;
       if (response.status === 401 || response.status === 403) {
-        retireRestrictedView(); failures = 0; retryUntil = 0; next = performance.now() + 300000;
+        retireRestrictedView(); failures = 0; next = performance.now() + 300000; retryUntil = next;
         return;
       }
       const payload = await boundedJSON(response);

@@ -2,10 +2,11 @@
 from contextlib import closing
 from datetime import timedelta
 import sqlite3
+from urllib.parse import urlsplit, parse_qs
 
 import pytest
 from playwright.sync_api import expect
-from test_tipster_customer_journey import customer_cohort, open_owned_page, browser
+from test_tipster_customer_journey import customer_cohort, open_owned_page, browser, Forms, fields
 from test_statistics_refresh_integration import offline
 from test_prediction_receipt_admin import _login
 from engines import combi_match_catalogue as catalogue
@@ -113,7 +114,8 @@ def test_buffered_response_cannot_reconfirm_after_offline(browser, customer_coho
 @pytest.mark.parametrize('denial', [401, 403])
 def test_actual_denial_retires_restricted_provider_content(browser, customer_cohort, url, denial):
     p = customer_cohort
-    context, page, requests, errors = open_owned_page(browser, p, url=url, assets_from_app=True)
+    context, page, requests, errors = open_owned_page(browser, p,
+        url=url + ('?q=Owned+HTTP' if url == '/combinadas' else ''), assets_from_app=True)
     try:
         root = page.locator('[data-combi-as-of]')
         marker = '[data-market-match]' if url == '/combinadas' else '[data-provider-match]'
@@ -144,12 +146,20 @@ def test_actual_denial_retires_restricted_provider_content(browser, customer_coh
         if url != '/combinadas':
             assert root.locator('[data-combi-refresh-status]').evaluate('(e)=>e===document.activeElement')
         link = root.get_by_role('link', name='Comprobar acceso', exact=True)
-        assert link.get_attribute('href') == url
+        destination = urlsplit(link.get_attribute('href'))
+        assert not destination.netloc and destination.path == url
+        if url == '/combinadas':
+            assert parse_qs(destination.query)['q'] == ['Owned HTTP']
+            assert root.locator('input[name=q]').input_value() == 'Owned HTTP'
         assert page.locator('h1').count() > 0
         p['current'][0] += timedelta(seconds=31)
         page.clock.run_for(31000)
+        page.evaluate("window.dispatchEvent(new Event('online'))")
+        page.wait_for_timeout(50)
+        assert observed == [denial]
+        p['current'][0] += timedelta(seconds=270)
         with page.expect_response('**/api/client/combinadas?*'):
-            page.evaluate("window.dispatchEvent(new Event('online'))")
+            page.clock.run_for(270000)
         assert observed == [denial, denial]
         expect(root.locator(marker)).to_have_count(0)
         if denial == 401:
@@ -158,12 +168,13 @@ def test_actual_denial_retires_restricted_provider_content(browser, customer_coh
             with closing(sqlite3.connect(p['db'])) as conn, conn:
                 conn.execute("UPDATE users SET role='ELITE',membership='ELITE' WHERE id=?", (p['identities']['elite']['id'],))
         page.unroute('**/api/client/combinadas?*', verify_response)
-        p['current'][0] += timedelta(seconds=31)
-        page.clock.run_for(31000)
-        with page.expect_response('**/api/client/combinadas?*'):
-            page.evaluate("window.dispatchEvent(new Event('online'))")
-        expect(root.locator('[data-combi-refresh-status]')).to_contain_text('actualizado')
+        with page.expect_response(lambda response: urlsplit(response.url).path == url):
+            root.get_by_role('link', name='Comprobar acceso', exact=True).click()
+        page.wait_for_load_state('networkidle')
+        expect(root).to_have_attribute('data-combi-refresh-started', 'true')
         expect(root.locator(marker)).to_have_count(3)
+        if url == '/combinadas':
+            assert root.locator('input[name=q]').input_value() == 'Owned HTTP'
         assert (len(p['odds_attempts']), len(p['prediction_attempts'])) == before_calls
         assert not errors and not p.get('unexpected_browser_requests')
     finally:
@@ -201,6 +212,14 @@ def test_temporary_read_failure_keeps_labelled_history_until_new_server_read(bro
 @pytest.mark.parametrize('denial', [401, 403])
 def test_denial_retires_pending_preview_without_saving_or_replaying(browser, customer_cohort, denial):
     p = customer_cohort
+    client = p['clients']['elite']
+    entry = Forms(client.get('/combinadas').get_data(as_text=True))
+    submitted = fields(entry.manual())
+    submitted['pick_ids'] = [next(c['value'] for c in entry.choices if c['match_id'] == 'af-' + str(fid) and 'disabled' not in c) for fid in p['fids'][:2]]
+    preview = client.post(entry.manual()['attrs']['action'], data=submitted)
+    assert preview.status_code == 200
+    save = Forms(preview.get_data(as_text=True)).save()
+    assert client.post(save['attrs']['action'], data=fields(save)).status_code == 303
     context, page, requests, errors = open_owned_page(browser, p, url='/combinadas', assets_from_app=True, allow_preview_post=True)
     try:
         for fid in p['fids'][:2]:
@@ -212,6 +231,8 @@ def test_denial_retires_pending_preview_without_saving_or_replaying(browser, cus
         assert page.locator('#combi-preview input[name=revision]').count() == 1
         page.locator('#combi-preview button[type=submit]').focus()
         assert p['owned_preview_posts'] == ['/combinadas']
+        history = page.locator('#combinadas-guardadas')
+        assert history.locator('details').count() == 1
         with closing(sqlite3.connect(p['db'])) as conn:
             exists = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='client_combi_drafts'").fetchone()
             saved = conn.execute('SELECT id,payload_json FROM client_combi_drafts').fetchall() if exists else None
@@ -229,6 +250,8 @@ def test_denial_retires_pending_preview_without_saving_or_replaying(browser, cus
         assert page.locator('#combi-preview input,#combi-preview button,#combi-preview a').count() == 0
         assert page.locator('#combi-manual-builder input[name=pick_ids]').count() == 0
         assert page.locator('#combi-manual-builder input[name=stake]').input_value() == '0.10'
+        assert history.locator('details,a[href*="borrador="]').count() == 0
+        assert 'se conservan' in history.inner_text()
         assert p['owned_preview_posts'] == ['/combinadas']
         with closing(sqlite3.connect(p['db'])) as conn:
             exists = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='client_combi_drafts'").fetchone()
