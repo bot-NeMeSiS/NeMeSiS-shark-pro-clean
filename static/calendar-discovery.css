@@ -204,7 +204,7 @@ body.ns-app .v933-page[data-calendar-discovery="v1"] .v940-calendar-context {
 @media (min-width: 1200px) {
   body.ns-app .v933-page[data-calendar-discovery="v1"] {
     grid-template-columns: minmax(0,1fr) max-content;
-    column-gap: 16px;
+    column-gap: 16px; row-gap: 5px;
   }
   [data-calendar-discovery="v1"] > .v933-page-header {
     grid-column: 1; grid-row: 1;
