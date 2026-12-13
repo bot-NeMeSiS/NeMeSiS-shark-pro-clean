@@ -411,6 +411,7 @@ def _bind_fixture_identity(conn, legs):
     The result's private fields are stripped by preview before output/revision.
     """
     from engines.fixture_snapshot_read_model import prepare_fixture_snapshot
+    from engines.fixture_identity_read_model import provider_fixture_groups
     from engines.data_vault_engine import read_competition_references_from_connection
     if not isinstance(legs, list) or len(legs) > 200:
         raise CombiError('IDENTITY_EVIDENCE_UNAVAILABLE', 'No se pudo verificar la identidad dentro del límite de esta lectura.', 409)
@@ -444,7 +445,14 @@ def _bind_fixture_identity(conn, legs):
         # C3 also labels a singleton by its resolved competition context when
         # fixture identity was rejected. That is not proof of a fixture match.
         if basis == 'CANONICAL_COMPETITION' and len(group) < 2:
-            continue
+            native = provider_fixture_groups(group, kickoff_for=match_kickoff_madrid,
+                context_for=snapshot.context_for, with_evidence=True)
+            if (len(native) != 1 or len(native[0][0]) != 1
+                    or native[0][0][0] is not group[0] or not native[0][2]):
+                continue
+            # A resolved competition must not discard an independently proven
+            # native fixture. Recheck C3 now; competition scope alone still fails.
+            basis = 'PROVIDER_NATIVE_FIXTURE'
         marker = hashlib.sha256(json.dumps([basis, sorted(row['id'] for row in group)], ensure_ascii=False).encode()).hexdigest()
         for row in group:
             proof[row['id']] = (marker, basis)

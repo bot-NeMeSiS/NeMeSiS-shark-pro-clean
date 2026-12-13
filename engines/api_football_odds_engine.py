@@ -202,6 +202,69 @@ def _candidate_clock_in_window(kickoff_iso, match_date, kickoff_time, match_time
     })
     return int(kickoff is not None and lower < kickoff <= upper)
 
+
+def _forecast_subject_rank(row, subject):
+    """Only a closed native provider-ID reference may grant scheduling priority."""
+    try:
+        raw = json.loads(row.get("raw_json") or "{}")
+        league = raw["league"]
+        if (not isinstance(league, dict)
+                or str(league.get("id")) != subject["league_id"]
+                or str(league.get("season")) != subject["season"]
+                or str(row.get("source") or "").strip().casefold().replace("-","_") not in SOURCE_ALIASES):
+            return 95
+        for field in ("competition_id","league_id"):
+            value = row.get(field)
+            if value not in (None,"") and str(value) != subject["league_id"]:
+                return 95
+        name, country = league.get("name"), league.get("country")
+        def bounded_text(value):
+            return (type(value) is str and bool(value.strip()) and len(value)<=200
+                    and len(value.encode("utf-8"))<=800
+                    and not any(ord(char)<32 or ord(char)==127 for char in value))
+        if not bounded_text(name) or not bounded_text(country):
+            return 95
+        from engines.competition_reference_registry import CURATED_COMPETITION_REFERENCES, _scope_conflicts
+        references = [reference for reference in CURATED_COMPETITION_REFERENCES
+                      if reference.provider=="api-football" and reference.native_id==subject["league_id"]]
+        if len(references) != 1:
+            return 95
+        reference = references[0]
+        from engines.client_competition_order import _RULES, _norm
+        rules = [rule for rule in _RULES if rule[1]["key"]==reference.canonical_key]
+        if len(rules) != 1:
+            return 95
+        rank, _catalog, aliases, allowed_countries = rules[0]
+        # Labels can contradict an explicit native identity; they cannot create one.
+        if (_norm(country) not in allowed_countries
+                or _norm(name) not in aliases
+                or _norm(country) not in aliases[_norm(name)]
+                or _scope_conflicts(reference,{"name":name,"country":country})):
+            return 95
+        for field in ("country","league_name","competition_name","sport_key"):
+            value = row.get(field)
+            if value in (None,""):
+                continue
+            if not bounded_text(value):
+                return 95
+            if field=="country" and _norm(value) not in allowed_countries:
+                return 95
+            if field in {"league_name","competition_name"} and (
+                    _norm(value) not in aliases or _norm(country) not in aliases[_norm(value)]):
+                return 95
+        if _scope_conflicts(reference,{field:row.get(field) for field in
+                                      ("country","league_name","competition_name","sport_key")}):
+            return 95
+        return rank if type(rank) is int and 1 <= rank <= 94 else 95
+    except (ValueError,TypeError,KeyError,AttributeError,RecursionError):
+        return 95
+
+
+def _forecast_claim_rank(item):
+    rank = item.get("forecast_competition_rank")
+    return rank if type(rank) is int and 1 <= rank <= 94 else 95
+
+
 def _forecast_quote_targets(conn, now):
     """Bounded cached hint only; never price, approval, provider I/O or due authority."""
     owned_transaction = conn.in_transaction
@@ -212,7 +275,8 @@ def _forecast_quote_targets(conn, now):
         from engines.api_football_prediction_engine import _read_predictions_from_connection,native_match
         columns = {row[1] for row in conn.execute('PRAGMA table_info(matches)')}
         native_fields = ('id','external_id','source','kickoff_iso','home_team_id','away_team_id',
-                         'competition_id','league_id','season','home_team','away_team','status','raw_json')
+                         'competition_id','league_id','season','home_team','away_team','status','raw_json',
+                         'country','league_name','competition_name','sport_key')
         state_columns = {row[1] for row in conn.execute('PRAGMA table_info('+STATE_TABLE+')')}
         has_state = bool(state_columns)
         state_join = (' LEFT JOIN '+STATE_TABLE+' AS refresh ON refresh.fixture_id=substr(m.id,4)') if has_state else ''
@@ -223,6 +287,7 @@ def _forecast_quote_targets(conn, now):
                                  "THEN refresh.last_attempt_at END AS hint_attempt" if 'last_attempt_at' in state_columns
                                  else ',NULL AS hint_attempt')
         renewal = {}
+        subject_ranks = {}
         projection = []
         for field in native_fields:
             if field not in columns:
@@ -234,6 +299,13 @@ def _forecast_quote_targets(conn, now):
                               "AND length(m.raw_json)<=200000 AND instr(m.raw_json,char(0))=0 THEN m.raw_json END AS raw_json")
             elif field in {'home_team','away_team'}:
                 expression = 'substr(m.'+field+',1,161) AS '+field
+            elif field in {'country','league_name','competition_name','sport_key'}:
+                # A nonempty malformed/oversized field must veto priority rather
+                # than disappear as though the redundant metadata were absent.
+                expression = ("CASE WHEN m."+field+" IS NULL THEN NULL "
+                              "WHEN typeof(m."+field+")='text' AND length(CAST(m."+field+" AS BLOB))<=800 "
+                              "AND length(m."+field+")<=200 AND instr(m."+field+",char(0))=0 "
+                              "THEN m."+field+" ELSE char(0) END AS "+field)
             projection.append(expression)
         def native_hint(db,match_id,at):
             if not isinstance(match_id,str) or not re.fullmatch(r'af-[1-9][0-9]{0,23}',match_id) or exhausted():
@@ -251,6 +323,7 @@ def _forecast_quote_targets(conn, now):
             if subject is not None:
                 previous = _parse_stamp(row.get('hint_attempt'))
                 renewal[subject['fixture_id']] = previous is not None and previous <= at
+                subject_ranks[subject['fixture_id']] = _forecast_subject_rank(row,subject)
             return subject
         # Use the same already-validated twelve-receipt window before choosing
         # six scheduling hints. Represent renewal and discovery independently;
@@ -271,7 +344,8 @@ def _forecast_quote_targets(conn, now):
             for kind in (True,False):
                 if index < len(groups[kind]):
                     row = groups[kind][index]
-                    targets.setdefault(row['fixture_id'],row)
+                    targets.setdefault(row['fixture_id'],{**row,
+                        'forecast_competition_rank':subject_ranks.get(row['fixture_id'],95)})
                     if len(targets) == 6:
                         return targets
         return targets
@@ -533,9 +607,15 @@ def _select_due_fairly(due, count, feature_used, now):
         received = _parse_stamp(item.get('forecast_received_at'))
         forecast = received is not None and 0 <= (now-received).total_seconds() < RECEIPT_TTL.total_seconds()
         groups[outer,forecast].append(item)
-    for (outer,_forecast),items in groups.items():
-        items.sort(key=(lambda item:(item['kickoff_at'] > now+timedelta(hours=24),item['last_attempt_at'],item['kickoff_at'],item['fixture_id']))
-                   if outer == 0 else (lambda item:(item['kickoff_at'],item['fixture_id'])))
+    for (outer,forecast),items in groups.items():
+        if forecast:
+            # Keep the existing renewal urgency/age before this bounded tie-break.
+            # Ordinary groups and all four reservation turns remain unchanged.
+            items.sort(key=(lambda item:(item['kickoff_at'] > now+timedelta(hours=24),item['last_attempt_at'],_forecast_claim_rank(item),item['kickoff_at'],item['fixture_id']))
+                       if outer == 0 else (lambda item:(_forecast_claim_rank(item),item['kickoff_at'],item['fixture_id'])))
+        else:
+            items.sort(key=(lambda item:(item['kickoff_at'] > now+timedelta(hours=24),item['last_attempt_at'],item['kickoff_at'],item['fixture_id']))
+                       if outer == 0 else (lambda item:(item['kickoff_at'],item['fixture_id'])))
     positions = {key:0 for key in groups}
     selected = []
     for slot in range(count):
@@ -584,7 +664,8 @@ def _claim(conn, candidates, cfg, env, now, *, allocation_evidence=None):
                      and str(item.get('home_team') or '') == subject['home']
                      and str(item.get('away_team') or '') == subject['away'])
         due.append({**item, "last_attempt_at": state.get("last_attempt_at") or "",
-                    "forecast_received_at": subject['received_at'] if bound else ''})
+                    "forecast_received_at": subject['received_at'] if bound else '',
+                    "forecast_competition_rank": _forecast_claim_rank(subject) if bound else 95})
     if not due:
         conn.rollback()
         return [], None, None, 0, 0, ""
