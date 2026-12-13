@@ -202,8 +202,10 @@ def test_temporary_read_failure_keeps_labelled_history_until_new_server_read(bro
         assert root.locator('[data-provider-match]').all_inner_texts() == before
         expect(root.locator('a[data-provider-valid-until][href]')).to_have_count(0)
         monkeypatch.setattr(catalogue, 'provider_opportunities', original)
-        p['current'][0] += timedelta(minutes=5)
-        page.clock.run_for(300000)
+        # The asynchronous failure records its deadline after the first timer
+        # tick; advance beyond that deadline's next one-second timer tick.
+        p['current'][0] += timedelta(seconds=301)
+        page.clock.run_for(301000)
         expect(root.locator('[data-combi-refresh-status]')).to_contain_text('actualizado')
         assert root.locator('[data-provider-match]').all_inner_texts() == before
         assert (len(p['odds_attempts']), len(p['prediction_attempts'])) == calls
@@ -232,6 +234,7 @@ def test_denial_retires_pending_preview_without_saving_or_replaying(browser, cus
         page.locator('#combi-manual-builder').get_by_role('button', name='Revisar combinada', exact=True).click()
         page.wait_for_selector('#combi-preview')
         assert page.locator('#combi-preview input[name=revision]').count() == 1
+        original_stake = page.locator('#combi-manual-builder input[name=stake]').input_value()
         page.locator('#combi-preview button[type=submit]').focus()
         assert p['owned_preview_posts'] == ['/combinadas']
         history = page.locator('#combinadas-guardadas')
@@ -252,7 +255,7 @@ def test_denial_retires_pending_preview_without_saving_or_replaying(browser, cus
         assert page.locator('#combi-preview').inner_text() == ''
         assert page.locator('#combi-preview input,#combi-preview button,#combi-preview a').count() == 0
         assert page.locator('#combi-manual-builder input[name=pick_ids]').count() == 0
-        assert page.locator('#combi-manual-builder input[name=stake]').input_value() == '0.10'
+        assert page.locator('#combi-manual-builder input[name=stake]').input_value() == original_stake
         assert history.locator('details,a[href*="borrador="]').count() == 0
         assert 'se conservan' in history.inner_text()
         assert p['owned_preview_posts'] == ['/combinadas']

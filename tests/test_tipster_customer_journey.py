@@ -558,7 +558,10 @@ def open_owned_page(browser,p,*,width=390,height=900,javascript=True,url='/picks
             return route.fulfill(status=200 if path.is_file() else 404,
                 body=path.read_bytes() if path.is_file() else b'',
                 content_type=mimetypes.guess_type(str(path))[0] or 'application/octet-stream')
-        response=p['clients']['elite'].get(target.path+('?'+target.query if target.query else ''))
+        # Preserve this read-only consumer header: without it the actual App
+        # cannot validate a browser's retained original selection on recovery.
+        forwarded={key:value for key,value in request.headers.items() if key.lower()=='x-combi-selections'}
+        response=p['clients']['elite'].get(target.path+('?'+target.query if target.query else ''),headers=forwarded)
         return route.fulfill(status=response.status_code,body=response.data,
             headers={k:v for k,v in response.headers.items() if k.lower() not in {'content-length','set-cookie'}})
     page.on('pageerror',lambda error:errors.append(str(error)))
