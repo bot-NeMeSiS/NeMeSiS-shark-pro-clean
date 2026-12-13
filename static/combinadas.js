@@ -132,6 +132,27 @@
     });
     requireReview();
   }
+  function retireRestrictedView() {
+    const active = document.activeElement;
+    const proposals = root.querySelector('[data-provider-proposals]');
+    const preview = document.getElementById('combi-preview');
+    const moveFocus = options.contains(active) || retained.contains(active)
+      || (proposals && proposals.contains(active)) || (preview && preview.contains(active));
+    generation += 1;
+    unavailable('Tu sesión o acceso ha cambiado. Abre de nuevo esta página para comprobarlo.');
+    options.replaceChildren(); retained.replaceChildren(); retained.hidden = true;
+    if (proposals) proposals.replaceChildren();
+    if (preview) preview.replaceChildren();
+    const count = form.querySelector('[data-selection-count]');
+    if (count) count.textContent = '0 selecciones marcadas';
+    if (!providerView) form.querySelectorAll('button[type="submit"]:not([name="action"][value="browse"])').forEach((button) => {
+      if (!button.disabled) { button.dataset.combiAccessDisabled = 'true'; button.disabled = true; }
+    });
+    const link = document.createElement('a');
+    link.href = window.location.pathname + window.location.search;
+    link.textContent = 'Comprobar acceso'; status.append(' ', link);
+    if (moveFocus) { status.setAttribute('tabindex','-1'); status.focus({preventScroll:true}); }
+  }
   const filters = () => ['q','day','date_mode','league'].map((name) => [name,field(name) ? field(name).value : '']);
   function detailsKey(node) {
     const provider = node.closest('[data-provider-match]');
@@ -214,6 +235,9 @@
     }
     base = stamp; received = requestStart; day = madridDay(base);
     root.dataset.combiPage = String(payload.catalogue.page || 1);
+    form.querySelectorAll('button[data-combi-access-disabled]').forEach((button) => {
+      delete button.dataset.combiAccessDisabled; button.disabled = false;
+    });
     root.querySelectorAll('[data-combi-suggest]').forEach((button) => { button.disabled = payload.can_suggest !== true; });
     if (changed) requireReview();
     status.textContent = providerView ? 'Pronósticos y cuotas actualizados. Tus borradores no se han sustituido.'
@@ -256,13 +280,18 @@
     try {
       const response = await fetch('/api/client/combinadas?' + query, {method:'GET',credentials:'same-origin',cache:'no-store',
         headers:{'Accept':'application/json','X-Combi-Selections':header},signal:controller.signal});
+      if (stopped || generation !== requestGeneration || !navigator.onLine) return;
+      if (response.status === 401 || response.status === 403) {
+        retireRestrictedView(); failures = 0; retryUntil = 0; next = performance.now() + 300000;
+        return;
+      }
       const payload = await boundedJSON(response);
-      if (stopped || generation !== requestGeneration) return;
+      if (stopped || generation !== requestGeneration || !navigator.onLine) return;
       apply(payload,began,ids,submittedFilters);
       failures = 0; retryUntil = 0; next = performance.now() + 300000;
     } catch (_) {
       if (stopped || generation !== requestGeneration) return;
-      unavailable('No se pudo actualizar el catálogo. Conservamos tus selecciones; revisa sus condiciones antes de continuar.');
+      unavailable('No se pudo actualizar el catálogo. Lectura histórica conservada, sin vigencia confirmada; revisa las condiciones antes de continuar.');
       failures += 1; next = performance.now() + Math.min(900000,300000 * Math.pow(2,Math.min(failures - 1,2)));
       retryUntil = next;
     } finally { clearTimeout(timeout); if (pending === controller) pending = null; }
@@ -279,7 +308,10 @@
   }
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { expire(); next = 0; tick(); } });
   window.addEventListener('online', () => { next = 0; tick(); });
-  window.addEventListener('offline', () => unavailable('Sin conexión. Conservamos tus selecciones originales para revisarlas.'));
+  window.addEventListener('offline', () => {
+    generation += 1; if (pending) pending.abort();
+    unavailable('Sin conexión. Lectura conservada, sin vigencia confirmada. Conservamos tus selecciones originales para revisarlas.');
+  });
   window.addEventListener('pagehide', () => { generation += 1; stopped = true; clearTimeout(timer); if (pending) pending.abort(); });
   window.addEventListener('pageshow', (event) => { if (event.persisted) { stopped = false; next = 0; tick(); } });
   document.addEventListener('change', (event) => {
