@@ -213,14 +213,16 @@
        aria-label="{{ ui("Contexto actual del calendario") }}">
     <div>
       {{ icon('calendar') }}
+      <span class="v940-calendar-context-copy">
       <span>
         <small>{{ ui("Estás explorando") }}</small>
         <strong data-v940-current-context>{{ ui(calendar.get('default_context') or selected.get('title') or 'Calendario') }}</strong>
         <span class="v940-calendar-position" data-v940-position hidden>{{ ui('En esta parte') }}: <span data-v940-current-position></span></span>
       </span>
+      <span class="v940-calendar-totals"><span data-v940-visible-count="{{ counts.get('visible', 0) }}">{{ ui_plural('{count} resultado', '{count} resultados', counts.get('visible', 0)) }}</span><span>{{ ui_plural('{count} competición', '{count} competiciones', calendar.get('competition_count', counts.get('leagues', 0))) }}</span></span>
+      </span>
     </div>
     <div>
-      <span class="v940-calendar-totals"><span data-v940-visible-count="{{ counts.get('visible', 0) }}">{{ ui_plural('{count} resultado', '{count} resultados', counts.get('visible', 0)) }}</span><span>{{ ui_plural('{count} competición', '{count} competiciones', calendar.get('competition_count', counts.get('leagues', 0))) }}</span></span>
       <a href="#v933-calendar-filters">{{ ui("Cambiar filtros") }}</a>
     </div>
   </nav>
