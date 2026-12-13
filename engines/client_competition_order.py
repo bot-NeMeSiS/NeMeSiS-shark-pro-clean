@@ -83,3 +83,26 @@ def live_display_key(match):
     relevance = match.get('sports_relevance') or {}
     fallback = relevance.get('competition_rank', match.get('calendar_rank', 95)) if isinstance(relevance, Mapping) else 95
     return competition_display_rank(match, fallback)
+
+
+def competition_display_rank_sql(conn, columns, *, name):
+    """Apply this same country-scoped policy before an existing SQL row bound.
+
+    Metadata only crosses the callback, bounded per field. This neither admits
+    a fixture nor proves a price; callers retain their own lifecycle/identity
+    and due/lease checks. No new query, payload parsing or configuration read.
+    """
+    if not re.fullmatch(r'[a-z_][a-z0-9_]*', name):
+        raise ValueError('invalid_internal_rank_function')
+    fields = tuple(field for field in (
+        'country','league_country','competition_country','calendar_country','safe_country',
+        'competition_name','league_name','calendar_competition','client_competition','safe_competition',
+        'competition_key','league_key','calendar_competition_key','competition_id','league_id',
+        'provider','source','sport','sport_name',
+    ) if field in columns)
+    conn.create_function(name, len(fields),
+        lambda *values: competition_display_rank(dict(zip(fields, values))), deterministic=True)
+    arguments = ["CASE WHEN typeof(\"" + field + "\") IN ('text','integer','real') "
+        "AND length(CAST(\"" + field + "\" AS BLOB))<=800 THEN \"" + field + '\" END'
+        for field in fields]
+    return name + '(' + ','.join(arguments) + ')'

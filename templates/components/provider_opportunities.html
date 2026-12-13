@@ -6,7 +6,7 @@
   <div class="ns-jornada-grid">
   {% for item in opportunities %}{% set forecast = item.forecast %}
     <article class="v933-panel ns-jornada-card" data-provider-match="{{ forecast.match_id }}" data-api-football-prediction>
-      <header><span class="v933-eyebrow">Predicción de API-Football</span>
+      <header><span class="v933-eyebrow">Predicción de API-Football · {{ item.competition or 'Competición no identificada' }}{% if item.country %} · {{ item.country }}{% endif %}</span>
         <h3><a href="{{ item.match_url }}">{{ forecast.home }} <span>vs</span> {{ forecast.away }}</a></h3>
         <p><time datetime="{{ forecast.kickoff }}">{{ forecast.kickoff|madrid_datetime_label }}</time></p>
       </header>

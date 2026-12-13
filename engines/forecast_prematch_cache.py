@@ -9,6 +9,7 @@ import sqlite3
 
 from engines.api_football_prediction_engine import TABLE, clock, ident, receipt_store_full
 from engines.cron_request_budget import CronRequestBudget, CronTimeBudget, exhausted, sqlite_busy_timeout
+from engines.client_competition_order import competition_display_rank_sql
 
 
 FIELDS = (
@@ -88,13 +89,14 @@ def prematch_candidates(path, now, start_date, end_date):
                     expressions[field]=expression
                     projection.append(expression+' AS "'+field+'"')
                 order='COALESCE('+','.join(expressions[field] for field in ('updated_at','kickoff_iso','match_date'))+')'
+                audience_order=competition_display_rank_sql(conn,columns,name='ns_forecast_audience_order')
                 result=[dict(row) for row in conn.execute(
                     'SELECT '+','.join(projection)+" FROM matches WHERE upper(COALESCE(status,''))='NS' "
                     "AND lower(replace(COALESCE(source,''),'-','_')) IN "
                     "('api_football','api_football_live','api_sports','api_sports_api_football') "
                     "AND COALESCE(external_id,'')<>'' "
                     "AND COALESCE(match_date,substr(kickoff_iso,1,10)) BETWEEN ? AND ? "
-                    +due_filter+'ORDER BY '+order+' DESC LIMIT 160',
+                    +due_filter+'ORDER BY '+audience_order+','+order+' DESC LIMIT 160',
                     (start_date,end_date))]
                 return result if budget.remaining()>0 else []
     except (sqlite3.Error,OSError,ValueError,TypeError,CronTimeBudget):

@@ -289,7 +289,7 @@ def preview(legs, stake, *, user, now=None):
     return result
 
 
-def suggest(candidates, count, *, user, risk='conservador', date='', bookmaker=''):
+def suggest(candidates, count, *, user, risk='conservador', date='', bookmaker='', _priority_for=None):
     if not capabilities(user)['can_suggest']:
         raise CombiError('PLAN_REQUIRED', 'La propuesta automática pertenece a ELITE.', 403)
     if type(count) is not int or not 2 <= count <= MAX_LEGS or risk not in {'conservador', 'equilibrado', 'agresivo'}:
@@ -326,4 +326,8 @@ def suggest(candidates, count, *, user, risk='conservador', date='', bookmaker='
         choices = [list(reversed(g)) for g in choices]
     elif risk == 'equilibrado':
         choices = [sorted(g, key=lambda p:(p['kickoff'],Decimal(p['odds']),p['id'])) for g in choices]
+    if _priority_for is not None:
+        # Private cached-provider composition only. Keep the existing winner,
+        # duplicate, identity, bookmaker and eligibility gates above intact.
+        choices = [sorted(g, key=_priority_for) for g in choices]
     return sorted(choices,key=lambda g:(-len(g),key(g[0]['bookmaker'])))[0][:count]
