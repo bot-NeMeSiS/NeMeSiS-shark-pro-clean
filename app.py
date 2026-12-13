@@ -24753,8 +24753,54 @@ def _v940_hydrate_selected_date_results(summary, date_value):
     return summary
 
 
+def _v940_calendar_summary_provider_context(summary):
+    """Project only Calendar's status fields from this request's complete summary.
+
+    No provider diagnostic counts are needed when the summary has its own
+    unambiguous observation clock. Incomplete inputs retain the original reader.
+    Never put this projection in the full diagnostic request cache.
+    """
+    if type(summary) is not dict:
+        return None
+    if any(type(summary.get(key)) not in (list, tuple) for key in
+           ("valid_matches_today", "valid_upcoming_matches", "valid_matches_available")):
+        return None
+    if any(type(summary.get(key)) is not str or not summary[key].strip()
+           for key in ("provider_status", "storage_status", "last_sync")):
+        return None
+    stamp = summary["last_sync"].strip()
+    if len(stamp) > 48:
+        return None
+    try:
+        observation = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+        if observation.utcoffset() is None:
+            return None
+    except (ValueError, TypeError, OverflowError):
+        return None
+    if has_request_context() and getattr(g, "v932_real_sports_value_context", None) is not None:
+        return None
+    available = bool(summary["valid_matches_today"] or summary["valid_upcoming_matches"])
+    message = (
+        "Agenda real disponible con fecha, hora, competición y fuente validadas."
+        if available else
+        "La agenda está ocupada temporalmente. Puedes seguir usando la app y volver en unos minutos."
+        if summary["storage_status"] == "database_locked" else
+        "No hay partidos completos disponibles ahora. La app no muestra encuentros de ejemplo."
+    )
+    return {
+        "source": "Datos deportivos", "has_real_data": available,
+        "last_sync": stamp, "provider_status": summary["provider_status"],
+        "storage_status": summary["storage_status"],
+        "cache_status": None,  # Not read by Calendar; no diagnostic observation made.
+        "safe_message": message, "no_render_api_call": True,
+        "matches": list(summary["valid_matches_available"]),
+    }
+
+
 def _v940_calendar_provider_context(summary, *, _status_only=False):
-    context = dict((_v931_provider_context(summary, _status_only=True) if _status_only else _v931_provider_context(summary)) or {})
+    context = _v940_calendar_summary_provider_context(summary) if _status_only else None
+    if context is None:
+        context = dict((_v931_provider_context(summary, _status_only=True) if _status_only else _v931_provider_context(summary)) or {})
     historical_count = int((summary or {}).get("historical_results_count") or 0)
     if historical_count:
         context["has_real_data"] = True

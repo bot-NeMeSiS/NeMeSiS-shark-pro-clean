@@ -5,10 +5,26 @@ from contextlib import contextmanager
 import sys
 import time
 import math
+import sqlite3
+from contextlib import closing
 from flask import session, template_rendered
 import pytest
 from test_home_source_metrics_read import owned_home, _assert_principal
 from v991_api_prepare_only_cases import digest
+from engines import api_sports_provider_engine as provider
+
+
+@contextmanager
+def provider_diagnostic_calls():
+    calls=[];counts=[];previous=sys.getprofile()
+    def observe(frame,event,arg):
+        if event=="call" and frame.f_code is provider.get_api_sports_status.__code__:
+            calls.append(frame.f_back.f_code.co_name)
+        if event=="call" and frame.f_code is provider._count.__code__:
+            counts.append(frame.f_locals.get("table"))
+    sys.setprofile(observe)
+    try:yield calls,counts
+    finally:sys.setprofile(previous)
 
 @contextmanager
 def captured(a):
@@ -25,6 +41,7 @@ def provider_metric_calls(a):
     calls=[]
     previous=sys.getprofile()
     def observe(frame,event,arg):
+        if callable(previous):previous(frame,event,arg)
         if event=="call" and frame.f_code is a.build_sports_metrics_contract.__code__:
             caller=frame.f_back
             if caller and caller.f_code.co_name=="get_sports_metrics_contract":
@@ -123,20 +140,31 @@ def test_countdown_tolerance_does_not_apply_to_other_numeric_fields():
 
 
 @pytest.mark.parametrize("role",["anonymous","free","pro","elite","admin"])
-@pytest.mark.parametrize("state",["upcoming","live","empty"])
+@pytest.mark.parametrize("state",["upcoming","live","empty","invalid_clock"])
 def test_calendar_status_only_keeps_visible_contract_and_full_defaults(owned_home,role,state):
     r,a=owned_home,owned_home.app
     r.seed(live=state=="live",empty=state=="empty")
-    date=a.today_iso() if state!="upcoming" else a.today_iso(1)
+    if state=="invalid_clock":
+        with closing(sqlite3.connect(r.db)) as conn,conn:
+            conn.execute("UPDATE matches SET updated_at='invalid-owned-clock'")
+            conn.execute("UPDATE picks SET updated_at='invalid-owned-clock'")
+        r.invalidate()
+    date=a.today_iso(1) if state in {"upcoming","invalid_clock"} else a.today_iso()
     before=r.table_hashes()
     started_real=time.time()
-    with r.bounded("calendar real GET"),captured(a) as actual,provider_metric_calls(a) as calls:
-        response=r.clients[role].get("/calendar",query_string={"date":date},base_url="http://localhost")
-        body=response.get_data()
+    with r.bounded("calendar real GET"),captured(a) as actual,provider_diagnostic_calls() as diagnostics:
+        with provider_metric_calls(a) as calls:
+            response=r.clients[role].get("/calendar",query_string={"date":date},base_url="http://localhost")
+            body=response.get_data()
     assert response.status_code==200 and [x[0] for x in actual]==["calendar.html"]
     _assert_principal(actual[0][2],role)
     assert calls==[]
     data=actual[0][1]
+    if state in {"upcoming","live"}:
+        assert diagnostics==([],[]) and data["v925_calendar"]["cache_status"] is None
+    else:
+        assert len(diagnostics[0])==1 and len(diagnostics[1])==4
+        assert data["v925_calendar"]["cache_status"] in {"empty","available"}
     with r.clients[role].session_transaction() as stored: identity=dict(stored)
     with a.app.test_request_context("/calendar",query_string={"date":date},base_url="http://localhost"):
         session.update(identity)
@@ -164,8 +192,52 @@ def test_calendar_status_only_keeps_visible_contract_and_full_defaults(owned_hom
     for field in ("calendar","matches","sports_metrics","lane","date"):
         assert_temporal_parity(data[field],expected[field],elapsed_real,field)
     full_provider=expected["v925_calendar"]
-    assert_temporal_parity(data["v925_calendar"],{k:v for k,v in full_provider.items() if k not in {"sports_metrics","counts"}},elapsed_real,"provider")
+    # Calendar never consumes diagnostic cache_status. A fast status projection
+    # explicitly leaves it UNKNOWN; full/default consumers still read it.
+    excluded={"sports_metrics","counts"}
+    if data["v925_calendar"]["cache_status"] is None:excluded.add("cache_status")
+    assert_temporal_parity({k:v for k,v in data["v925_calendar"].items() if k not in excluded},
+                          {k:v for k,v in full_provider.items() if k not in excluded},elapsed_real,"provider")
     assert b'data-v933-template="calendar"' in body
+    assert r.table_hashes()==before
+
+
+def test_calendar_fast_projection_never_poison_full_admin_diagnostic(owned_home):
+    from flask import g
+    from test_prediction_receipt_admin import _login
+    r,a=owned_home,owned_home.app
+    r.seed()
+    user={"id":"prepare-only-admin","email":"prepare-admin@example.invalid"}
+    client=_login(a,{"admin":user},"synthetic-prepare-only")
+    with client.session_transaction() as state:identity=dict(state)
+    with a.app.test_request_context("/calendar",base_url="http://localhost"):
+        session.update(identity);assert a.is_admin_session()
+        summary=a.get_public_home_sports_summary()
+        with provider_diagnostic_calls() as fast_calls:
+            fast=a._v940_calendar_provider_context(summary,_status_only=True)
+        assert fast["cache_status"] is None and fast_calls==([],[])
+        assert getattr(g,"v932_real_sports_value_context",None) is None
+        with provider_diagnostic_calls() as full_calls:
+            full=a._v931_provider_context(summary)
+        assert len(full_calls[0])==1 and len(full_calls[1])==4
+        assert {"sports_metrics","counts"}<=full.keys() and full["cache_status"] in {"empty","available"}
+        fallback=a._v940_calendar_provider_context(summary,_status_only=True)
+        assert fallback["cache_status"]==full["cache_status"]
+
+
+def test_real_admin_health_authorization_after_calendar_fast_read(owned_home):
+    from test_prediction_receipt_admin import _login
+    r,a=owned_home,owned_home.app
+    r.seed();before=r.table_hashes()
+    clients={"anonymous":a.app.test_client()}
+    for role in ("free","admin"):
+        mode="admin" if role=="admin" else "client"
+        user={"id":"prepare-only-"+role,"email":"prepare-"+role+"@example.invalid"}
+        clients[role]=_login(a,{mode:user},"synthetic-prepare-only",mode)
+    for role,client in clients.items():
+        assert client.get("/calendar",query_string={"date":a.today_iso(1)}).status_code==200
+        response=client.get("/api/admin/provider-health")
+        assert response.status_code==(200 if role=="admin" else 403)
     assert r.table_hashes()==before
 
 
