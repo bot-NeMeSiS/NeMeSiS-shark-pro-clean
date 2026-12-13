@@ -209,7 +209,7 @@ def customer_cohort(app_module, monkeypatch, request):
     clients={name:_login(a,{'client':user},password,'client') for name,user in identities.items()}
     try:
         yield dict(a=a,db=db,current=current,final_at=final_at,fids=fids,clients=clients,
-                   identities=identities,changed=changed,simulated_odds=simulated_odds,
+                   identities=identities,password=password,changed=changed,simulated_odds=simulated_odds,
                    odds_attempts=odds_attempts,prediction_attempts=prediction_attempts)
     finally:
         monkeypatch.undo()
@@ -512,7 +512,7 @@ def test_forecast_quotes_are_actionable_in_the_current_customer_journey(customer
 
 
 def open_owned_page(browser,p,*,width=390,height=900,javascript=True,url='/picks',
-                    assets_from_app=False,brand_fault=None,delay_product_client=False):
+                    assets_from_app=False,brand_fault=None,delay_product_client=False,allow_preview_post=False):
     context=browser.new_context(viewport={'width':width,'height':height},
         java_script_enabled=javascript,reduced_motion='reduce')
     page=context.new_page();requests=[];errors=[]
@@ -530,6 +530,15 @@ def open_owned_page(browser,p,*,width=390,height=900,javascript=True,url='/picks
             # contract. Record it, but never forward any browser write to App.
             p.setdefault('stubbed_base_analytics',[]).append(target.path)
             return route.fulfill(status=204,body='')
+        if allow_preview_post and request.method=='POST' and target.path=='/combinadas':
+            submitted=parse_qs(request.post_data or '')
+            assert submitted.get('mode')==['manual'] and submitted.get('action') in (None,['preview'])
+            assert submitted.get('csrf_token') and submitted.get('pick_ids')
+            p.setdefault('owned_preview_posts',[]).append(target.path)
+            response=p['clients']['elite'].post(target.path,data=request.post_data,
+                content_type='application/x-www-form-urlencoded')
+            return route.fulfill(status=response.status_code,body=response.data,
+                headers={k:v for k,v in response.headers.items() if k.lower() not in {'content-length','set-cookie'}})
         if request.method!='GET':
             p.setdefault('unexpected_browser_requests',[]).append((request.method,target.hostname,target.path))
             return route.abort()
@@ -549,7 +558,10 @@ def open_owned_page(browser,p,*,width=390,height=900,javascript=True,url='/picks
             return route.fulfill(status=200 if path.is_file() else 404,
                 body=path.read_bytes() if path.is_file() else b'',
                 content_type=mimetypes.guess_type(str(path))[0] or 'application/octet-stream')
-        response=p['clients']['elite'].get(target.path+('?'+target.query if target.query else ''))
+        # Preserve this read-only consumer header: without it the actual App
+        # cannot validate a browser's retained original selection on recovery.
+        forwarded={key:value for key,value in request.headers.items() if key.lower()=='x-combi-selections'}
+        response=p['clients']['elite'].get(target.path+('?'+target.query if target.query else ''),headers=forwarded)
         return route.fulfill(status=response.status_code,body=response.data,
             headers={k:v for k,v in response.headers.items() if k.lower() not in {'content-length','set-cookie'}})
     page.on('pageerror',lambda error:errors.append(str(error)))
