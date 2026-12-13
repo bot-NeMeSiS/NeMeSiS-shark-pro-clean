@@ -162,6 +162,9 @@ def test_actual_denial_retires_restricted_provider_content(browser, customer_coh
             page.clock.run_for(270000)
         assert observed == [denial, denial]
         expect(root.locator(marker)).to_have_count(0)
+        p['current'][0] += timedelta(seconds=301)
+        page.clock.run_for(301000)
+        assert observed == [denial, denial], 'second denial retains the existing ten-minute backoff'
         if denial == 401:
             p['clients']['elite'] = _login(p['a'], {'client': p['identities']['elite']}, p['password'], 'client')
         else:

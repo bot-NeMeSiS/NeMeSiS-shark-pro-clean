@@ -306,7 +306,8 @@
         headers:{'Accept':'application/json','X-Combi-Selections':header},signal:controller.signal});
       if (stopped || generation !== requestGeneration || !navigator.onLine) return;
       if (response.status === 401 || response.status === 403) {
-        retireRestrictedView(); failures = 0; next = performance.now() + 300000; retryUntil = next;
+        retireRestrictedView(); failures += 1;
+        next = performance.now() + Math.min(900000,300000 * Math.pow(2,Math.min(failures - 1,2))); retryUntil = next;
         return;
       }
       const payload = await boundedJSON(response);
