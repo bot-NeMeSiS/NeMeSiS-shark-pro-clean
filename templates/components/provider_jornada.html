@@ -6,11 +6,12 @@
   <details class="ns-jornada-filter-panel"><summary>Filtrar jornada{% if service.get('provider_query') or service.get('provider_league') or service.get('provider_date_mode') in ('today','explicit') %} · filtros activos{% endif %}</summary>
   <p><span class="v933-eyebrow">Tu jornada · Hora Madrid</span><br>Pronóstico y cuota del mismo partido y mercado, cuando están disponibles.</p>
   <form method="get" action="{{ request.path }}" data-provider-service-form class="ns-jornada-filters">
-    <input type="hidden" name="league" value="{{ service.get('provider_league','') }}">
+    <label>Competición<input type="text" name="league" value="{{ service.get('provider_league','') }}" maxlength="160"></label>
     <label>Partido o competición<input type="search" name="q" value="{{ service.get('provider_query','') }}" maxlength="100"></label>
     <label>Jornada<select name="date_mode"><option value="upcoming"{% if service.get('provider_date_mode') != 'today' %} selected{% endif %}>Próximos encuentros</option><option value="today"{% if service.get('provider_date_mode') == 'today' %} selected{% endif %}>Hoy · Madrid</option></select></label>
     <label>Fecha concreta<input type="date" name="day" value="{{ service.provider_day if service.get('provider_date_mode') == 'explicit' else '' }}"></label>
     <button type="submit" class="v933-action is-blue">Aplicar</button>
+    <a href="{{ request.path }}" class="v933-action">Limpiar filtros</a>
   </form>
   <small>Hasta seis predicciones en esta vista. Consulta toda la agenda en el <a href="/calendario">calendario</a>.</small>
   </details>

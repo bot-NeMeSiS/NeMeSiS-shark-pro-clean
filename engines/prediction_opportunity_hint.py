@@ -5,6 +5,7 @@ import json
 
 from engines.api_football_prediction_engine import clock
 from engines.v935_launch_trust_engine import api_football_odds_fresh_seconds
+from engines.client_competition_order import competition_display_rank
 
 
 def _cache_clock(value):
@@ -59,7 +60,7 @@ def cached_1x2_hint(row, now):
 
 
 def order_due_forecasts(ranked, now):
-    """Prefer the hint within existing relevance classes; preserve fallback.
+    """Apply existing country-scoped audience order, then legacy relevance/hint.
 
     Input is the original at-most-160 read, already filtered by the current
     due-reader. No SQLite/provider/history read, raw fixture parse or row change.
@@ -70,6 +71,6 @@ def order_due_forecasts(ranked, now):
         tier, lifecycle, competition, row = value
         hint = cached_1x2_hint(row, now)
         kickoff = _cache_clock(row.get("kickoff_iso")) if hint else None
-        return (tier, lifecycle, competition, 0 if hint else 1,
+        return (competition_display_rank(row), tier, lifecycle, competition, 0 if hint else 1,
                 kickoff or datetime.max.replace(tzinfo=timezone.utc))
     return sorted(ranked, key=key)

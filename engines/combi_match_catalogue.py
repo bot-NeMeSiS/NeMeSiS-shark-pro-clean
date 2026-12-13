@@ -17,6 +17,7 @@ from engines.combi_advisor_engine import (
 )
 from engines.market_forecast_engine import normalized_market_probabilities
 from engines.picks_quality_engine import competition_priority
+from engines.client_competition_order import competition_display_rank, competition_display_rank_sql
 from engines.spanish_localization_engine import spanish_country_name
 from engines.v935_launch_trust_engine import match_kickoff_madrid, match_status_truth
 from engines.fixture_snapshot_read_model import prepare_fixture_snapshot
@@ -125,6 +126,11 @@ def provider_opportunities(conn, user, forecasts, now, *, day='', _composition_w
                     continue
                 quotes.append(leg)
         opportunities.append({'forecast':forecast,'quotes':quotes[:12],
+            'competition':text((match or {}).get('competition_name') or (match or {}).get('league_name')),
+            'country':text(next(((match or {}).get(field) for field in
+                ('country','league_country','competition_country','calendar_country','safe_country')
+                if text((match or {}).get(field))),'')),
+            '_audience_rank':competition_display_rank(match or {}),
             'books_truncated':len(quotes)>12,'state':'READ_LIMIT' if truncated else 'CURRENT_QUOTE' if quotes else 'NO_CURRENT_QUOTE',
             'match_url':'/match/'+quote(forecast['match_id'],safe=''),
             'catalogue_url':'/combinadas?match_id='+quote(forecast['match_id'],safe='')})
@@ -361,7 +367,8 @@ def _catalogue_order_sql(conn, columns):
     competition = '"competition_name"' if 'competition_name' in columns else 'NULL'
     league = '"league_name"' if 'league_name' in columns else 'NULL'
     clocks = ','.join('"'+field+'"' for field in fields)
-    return ('ns_combi_catalogue_rank('+competition+','+league+') DESC,'
+    audience = competition_display_rank_sql(conn,columns,name='ns_combi_audience_order')
+    return (audience+',ns_combi_catalogue_rank('+competition+','+league+') DESC,'
             'ns_combi_catalogue_kickoff('+clocks+'),id')
 
 def read_catalogue(conn, user, *, filters=None, selected=None, now=None):
@@ -435,6 +442,7 @@ def read_catalogue(conn, user, *, filters=None, selected=None, now=None):
     }
     fixture_groups.sort(key=lambda group: (
         bool(target) and all(str(item[0]['id']) != target for item in group['members']),
+        competition_display_rank(group['primary'][0]),
         -group['primary'][3], group['primary'][1], str(group['primary'][0]['id']),
     ))
     result.update(total=len(fixture_groups),pages=max(1,(len(fixture_groups)+PAGE_SIZE-1)//PAGE_SIZE),

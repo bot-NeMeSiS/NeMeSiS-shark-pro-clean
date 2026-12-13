@@ -614,18 +614,21 @@ def _provider_service(conn, user, now, *, filters=None):
     # the current operation's fixture-identity binding above. Keep informative
     # receipts too, and preserve receipt recency within each usefulness group.
     receipt_order={f['match_id']:index for index,f in enumerate(forecasts)}
+    audience_rank={item['forecast']['match_id']:item.pop('_audience_rank',95) for item in opportunities}
     visible=sorted(opportunities,key=lambda item:(not bool(item['quotes']),
+        audience_rank[item['forecast']['match_id']],
         receipt_order[item['forecast']['match_id']]))[:6]
     visible_ids={item['forecast']['match_id'] for item in visible}
     forecasts=sorted((item['forecast'] for item in visible),key=lambda f:receipt_order[f['match_id']])
     opportunities=[item for item in opportunities if item['forecast']['match_id'] in visible_ids]
-    opportunities.sort(key=lambda item:not bool(item['quotes']))
+    opportunities.sort(key=lambda item:(not bool(item['quotes']),audience_rank[item['forecast']['match_id']]))
     bound=[leg for leg in bound if leg['match_id'] in visible_ids]
     proposals=[]
     if cap['can_suggest']:
         count_limit=min(6,cap['max_legs'],len(opportunities))
         for count in range(2,count_limit+1):
-            try:legs=suggest(bound,count,user=user,risk='equilibrado',date=day)
+            try:legs=suggest(bound,count,user=user,risk='equilibrado',date=day,
+                             _priority_for=lambda leg:audience_rank.get(leg['match_id'],95))
             except CombiError as exc:
                 if exc.code=='INSUFFICIENT_EVIDENCE':continue
                 raise
@@ -634,7 +637,7 @@ def _provider_service(conn, user, now, *, filters=None):
             basis=[[leg['id'],leg['quote_id'],leg['observed_at'],leg['odds'],receipts[leg['match_id']]] for leg in public]
             digest=hashlib.sha256(json.dumps(basis,ensure_ascii=False,sort_keys=True).encode()).hexdigest()
             proposals.append({'id':digest,'legs':public,'bookmaker':public[0]['bookmaker'],
-                'criterion':'Próximos '+str(count)+' encuentros con cuota vigente',
+                'criterion':'Prioridad deportiva y fecha · '+str(count)+' encuentros con cuota vigente',
                 'forecast_match_ids':[leg['match_id'] for leg in public],
                 'valid_until':min(valid_until(leg) for leg in public),
                 'handoff_url':'/combinadas?'+urlencode({'proposal':digest,'day':day,
