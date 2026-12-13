@@ -23965,7 +23965,7 @@ def _calendar_group(matches, sort_key="importance", *, match_dates_prepared=Fals
                 league["matches"].sort(key=lambda item: sports_relevance_sort_tuple(item, "calendar"))
         bucket["leagues"] = leagues
         bucket["league_sections"] = competition_presentation_sections(
-            leagues, collection_key="leagues"
+            leagues, collection_key="leagues", preserve_input_order=True
         )
         date_buckets.append(bucket)
     return date_buckets

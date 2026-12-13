@@ -87,8 +87,8 @@ def competition_presentation_group(item: Mapping | None) -> dict:
     }
 
 
-def competition_presentation_sections(items, *, collection_key="competitions") -> list[dict]:
-    """Group existing rows for display, preserving every row and its source fields."""
+def competition_presentation_sections(items, *, collection_key="competitions", preserve_input_order=False) -> list[dict]:
+    """Group rows; optionally retain an already ranked caller's order per country."""
     buckets = {}
     for raw in items or []:
         if not isinstance(raw, Mapping):
@@ -110,11 +110,12 @@ def competition_presentation_sections(items, *, collection_key="competitions") -
 
     sections = list(buckets.values())
     for section in sections:
-        section[collection_key].sort(key=lambda item: (
-            0 if item.get("has_matches") else 1,
-            -int(item.get("tier") or item.get("rank") or 0),
-            _normalized(item.get("name") or item.get("label") or ""),
-        ))
+        if not preserve_input_order:
+            section[collection_key].sort(key=lambda item: (
+                0 if item.get("has_matches") else 1,
+                -int(item.get("tier") or item.get("rank") or 0),
+                _normalized(item.get("name") or item.get("label") or ""),
+            ))
         section["count"] = len(section[collection_key])
     sections.sort(key=lambda section: (*section["sort"], section["label"].casefold()))
     for section in sections:

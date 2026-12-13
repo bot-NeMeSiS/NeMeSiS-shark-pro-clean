@@ -4,7 +4,7 @@
 {% from "components/v937_sports_lifecycle.html" import lifecycle_story %}
 {% from "components/sports_search.html" import suggestions with context %}
 {% block content %}
-<link rel="stylesheet" href="{{ url_for('static', filename='calendar-discovery.css') }}?v=calendar-discovery-13-first-viewport-1">
+<link rel="stylesheet" href="{{ url_for('static', filename='calendar-discovery.css') }}?v=calendar-principal-first-1">
 <link rel="stylesheet" href="{{ url_for('static', filename='competition-grouping.css') }}?v={{ app_version }}-1">
 {# Standalone delivery: existing catalogue for labels; one page-owned status message. #}
 {% set pending_copy = {'es': 'Cambios sin aplicar. Pulsa Encontrar partidos.', 'en': 'Changes not applied. Select Find matches.', 'fr': 'Modifications non appliquées. Choisissez Trouver des matchs.'} %}
@@ -29,7 +29,7 @@
      data-v940-calendar-experience="history-layers-v1"
      data-v940-calendar-contract="{{ calendar.get('contract') or '' }}"
      {{ sports_contract_attributes(sports_metrics) }}>
-  {{ page_header('Partidos', 'Agenda, directo y resultados. Abre un partido para ver su análisis y el resumen disponible.', 'calendar') }}
+  {{ page_header('Partidos', '', 'calendar') }}
   <nav class="v933-panel v933-filter-panel v940-results-calendar-tabs" data-results-calendar-tabs aria-label="{{ ui('Resultados y calendario') }}">
     {{ filter_tabs(calendar.get('primary_tabs') or [
       {'key':'live','label':'Directo','href':'/directo'},
@@ -68,7 +68,7 @@
       {% if filters.get('with_pick') %}<input type="hidden" name="with_pick" value="{{ filters.get('with_pick') }}">{% endif %}
       <div class="v940-calendar-search-field">
         <div class="v940-calendar-search-label">
-          <label for="v940-calendar-search">{{ ui('Buscar partido') }}</label>
+          <label class="sr-only" for="v940-calendar-search">{{ ui('Buscar partido') }}</label>
           {% for item in active_filters if item.get('key') == 'q' %}
           <a href="{{ item.get('remove_href') }}" data-v940-clear-search aria-label="{{ ui('Quitar {label}: {value}', label=ui(item.get('label')), value=filters.get('q') or '') }}">{{ ui('Quitar') }}</a>
           {% endfor %}
@@ -82,13 +82,13 @@
       </div>
       {{ suggestions('calendar-sports-search') }}
       <label class="v940-calendar-sort" for="v940-calendar-sort">
-        <span>{{ ui('Orden de partidos') }}</span>
+        <span class="sr-only">{{ ui('Orden de partidos') }}</span>
         <select id="v940-calendar-sort" name="sort" aria-describedby="v940-sort-scope">
           <option value="importance"{% if filters.get('sort', 'importance') == 'importance' %} selected{% endif %}>{{ ui('Relevancia') }}</option>
           <option value="time"{% if filters.get('sort') == 'time' %} selected{% endif %}>{{ ui('Por hora') }}</option>
           {% if filters.get('sort') in ['league', 'picks'] %}<option value="{{ filters.get('sort') }}" selected>{{ ui('Por competición' if filters.get('sort') == 'league' else 'Con pronóstico primero') }}</option>{% endif %}
         </select>
-        <small id="v940-sort-scope">{{ ui('Dentro de cada competición') }}</small>
+        <small class="sr-only" id="v940-sort-scope">{{ ui('Dentro de cada competición') }}</small>
       </label>
       <details class="v940-calendar-advanced"{% if filters.get('league') or filters.get('country') %} open{% endif %}>
         <summary>{{ icon('settings') }}<span class="v940-filter-label">{{ ui('Filtros') }}</span></summary>
@@ -122,11 +122,12 @@
         </div>
       </details>
       <p class="v940-calendar-pending" data-v940-pending-filters role="status" aria-live="polite" hidden>{{ pending_copy.get(ui_locale|default('es'), pending_copy.es) }}</p>
-      <button class="v933-action is-primary is-blue" type="submit">{{ icon('search') }}{{ ui('Encontrar partidos') }}</button>
+      <button class="v933-action is-primary is-blue" type="submit">{{ icon('search') }}<span class="sr-only">{{ ui('Encontrar partidos') }}</span></button>
     </form>
 
     <details class="v940-calendar-command-section ns-calendar-more-views">
       <summary>{{ ui('Más opciones') }}</summary>
+      <p>{{ ui('Agenda, directo y resultados. Abre un partido para ver su análisis y el resumen disponible.') }}</p>
       {{ filter_tabs((calendar.get('tabs') or [])|rejectattr('key', 'in', ['today', 'tomorrow'])|list, lane) }}
       <div class="client-sports-subviews" aria-label="{{ ui('Explorar datos deportivos') }}"><a href="/competiciones">{{ ui('Competiciones') }}</a><a href="/mercados">{{ ui('Mercados') }}</a></div>
       {# The optional explorer keeps every original competition anchor. #}
@@ -165,7 +166,7 @@
     </details>
 
     <div class="v940-calendar-command-section">
-      <span>{{ ui("Cambiar de día") }}</span>
+      <span class="sr-only">{{ ui("Cambiar de día") }}</span>
       <div class="v933-calendar-date-navigation">
         {% if date_navigation %}
         <a class="v933-icon-button v933-calendar-previous" href="{{ date_navigation.previous }}" aria-label="{{ ui("Día anterior") }}" title="{{ ui("Día anterior") }}">{{ icon('arrow') }}</a>

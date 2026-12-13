@@ -101,7 +101,16 @@ def test_actual_elite_calendar_first_complete_fixture_above_fixed_navigation(
         bottom = nav.bounding_box()['y'] if nav.count() and nav.is_visible() else height
         observed = {'viewport':page.viewport_size, 'role':'ELITE', 'javascript':javascript,
                     'matches':467, 'competitions':165, 'first':box, 'usable_bottom':bottom,
-                    'scroll':page.evaluate('scrollY')}
+                    'scroll':page.evaluate('scrollY'), 'regions':{}}
+        for key, selector in {
+                'heading':'.v940-calendar-experience > .v933-page-header',
+                'views':'[data-results-calendar-tabs]', 'command':'[data-v940-calendar-command]',
+                'search':'[data-v940-calendar-search]', 'sort':'#v940-calendar-sort',
+                'filters':'.v940-calendar-advanced', 'date':'.v933-calendar-date-navigation',
+                'more':'.ns-calendar-more-views', 'context':'[data-v940-calendar-context]',
+                'country':'.v940-calendar-competition-heading',
+                'league':'.v940-calendar-league > summary'}.items():
+            observed['regions'][key] = page.locator(selector).first.bounding_box()
         (tmp_path/f'calendar-principal-{width}-{height}-{javascript}.json').write_text(
             json.dumps(observed), encoding='utf-8')
         page.screenshot(path=str(tmp_path/f'calendar-principal-{width}-{height}-{javascript}.png'))
