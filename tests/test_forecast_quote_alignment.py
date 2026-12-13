@@ -249,6 +249,81 @@ def test_six_not_due_forecasts_do_not_hide_seventh_due_hint(statistics_db,field)
         assert prediction._read_predictions_from_connection(conn,now=at)==client_before
         assert conn.total_changes==before and not conn.in_transaction
 
+
+def test_six_recent_discoveries_do_not_remove_due_forecast_renewal_hints(statistics_db):
+    at=datetime(2026,12,13,12,tzinfo=timezone.utc)
+    _seven_forecast_window(statistics_db,at,count=12)
+    with sqlite3.connect(statistics_db) as conn:
+        conn.row_factory=sqlite3.Row
+        for fid in range(970607,970613):
+            conn.execute('INSERT INTO '+odds.STATE_TABLE+'(fixture_id,status,last_attempt_at,next_due_at) VALUES(?,?,?,?)',
+                (str(fid),'AVAILABLE',(at-timedelta(hours=3)).isoformat(),at.isoformat()))
+        conn.commit();before=conn.total_changes;statements=[]
+        conn.set_trace_callback(statements.append)
+        targets=odds._forecast_quote_targets(conn,at)
+        conn.set_trace_callback(None)
+        assert list(targets)==['970607','970601','970608','970602','970609','970603']
+        assert len(targets)==6 and conn.total_changes==before and not conn.in_transaction
+        # The existing native lookup also reads the scheduling state; no extra
+        # per-subject state query or larger receipt window is introduced.
+        lookups=[s for s in statements if ' FROM matches AS m' in s]
+        assert len(lookups)==12 and all('LEFT JOIN '+odds.STATE_TABLE in s for s in lookups)
+        assert not any('SELECT * FROM '+odds.STATE_TABLE in s for s in statements)
+
+
+@pytest.mark.parametrize('previous',[
+    None,'invalid','2026-12-13T11:00:00','2026-12-13T12:00:00.000001+00:00',
+    '2026-12-13T11:00:00+00:00','2026-12-13T14:00:00+02:00',
+    b'2026-12-13T11:00:00Z',False,
+])
+def test_hint_renewal_class_uses_the_existing_aware_attempt_clock(statistics_db,previous):
+    at=datetime(2026,12,13,12,tzinfo=timezone.utc)
+    _seven_forecast_window(statistics_db,at,count=7)
+    with sqlite3.connect(statistics_db) as conn:
+        conn.row_factory=sqlite3.Row
+        conn.execute('INSERT INTO '+odds.STATE_TABLE+'(fixture_id,status,last_attempt_at) VALUES(?,?,?)',
+                     ('970607','AVAILABLE',previous))
+        conn.commit()
+        targets=list(odds._forecast_quote_targets(conn,at))
+        parsed=odds._parse_stamp(previous)
+        if parsed is not None and parsed<=at:
+            assert targets[0]=='970607' and len(targets)==6
+        else:
+            assert targets==[str(fid) for fid in range(970601,970607)]
+
+
+@pytest.mark.parametrize('field',['next_due_at','lease_until'])
+def test_legacy_hint_state_without_attempt_keeps_due_veto(statistics_db,field):
+    at=datetime(2026,12,13,12,tzinfo=timezone.utc)
+    _seven_forecast_window(statistics_db,at,count=7)
+    with sqlite3.connect(statistics_db) as conn:
+        conn.row_factory=sqlite3.Row
+        conn.execute('ALTER TABLE '+odds.STATE_TABLE+' RENAME COLUMN last_attempt_at TO owned_legacy_attempt')
+        for fid in range(970601,970607):
+            conn.execute('INSERT INTO '+odds.STATE_TABLE+'(fixture_id,status,'+field+') VALUES(?,?,?)',
+                         (str(fid),'AVAILABLE',(at+timedelta(hours=1)).isoformat()))
+        conn.commit();before=conn.total_changes
+        assert set(odds._forecast_quote_targets(conn,at))=={'970607'}
+        assert conn.total_changes==before and not conn.in_transaction
+        assert 'last_attempt_at' not in {r[1] for r in conn.execute('PRAGMA table_info('+odds.STATE_TABLE+')')}
+
+
+def test_hint_attempt_transfer_is_bounded_and_not_price_authority(statistics_db,monkeypatch):
+    at=datetime(2026,12,13,12,tzinfo=timezone.utc)
+    _seven_forecast_window(statistics_db,at,count=7)
+    with sqlite3.connect(statistics_db) as conn:
+        conn.row_factory=sqlite3.Row
+        conn.execute('INSERT INTO '+odds.STATE_TABLE+'(fixture_id,status,last_attempt_at) VALUES(?,?,?)',
+                     ('970607','AVAILABLE',' '*1000000+'2026-12-13T11:00:00Z'))
+        conn.commit();seen=[];parse=odds._parse_stamp
+        def observe(value):
+            seen.append(len(value) if isinstance(value,(str,bytes)) else 0)
+            return parse(value)
+        monkeypatch.setattr(odds,'_parse_stamp',observe)
+        assert list(odds._forecast_quote_targets(conn,at))==[str(fid) for fid in range(970601,970607)]
+        assert max(seen)<=128
+        assert conn.execute('SELECT COUNT(*) FROM odds_snapshots').fetchone()[0]==0
+
 @pytest.mark.parametrize('field',['next_due_at','lease_until'])
 @pytest.mark.parametrize('stamp,blocked',[
     ('2026-12-11T13:00:00+00:00',True),

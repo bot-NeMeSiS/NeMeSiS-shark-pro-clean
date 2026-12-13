@@ -308,9 +308,9 @@ def _read_predictions_from_connection(conn, *, match_id=None, now, limit=6, nati
         if data.get("contract") != CONTRACT or data.get("identity") != subject or packed(subject) != row["identity_json"]:
             continue
         result.append({**subject, **data["forecast"], "received_at": received.isoformat(), "clock_scope": "RECEIPT_ONLY"})
-    # The client composer may assess the same already-read twelve receipts
-    # before choosing its six visible cards. Ordinary/client/scheduler readers
-    # retain their original six-result bound and the SQL window never grows.
+    # Internal native composers may assess the same already-read twelve
+    # receipts before choosing six cards or scheduling hints. Other callers
+    # retain their original six-result default and the SQL window never grows.
     bound = 12 if _composition_window is True and native_reader is not None else 6
     return result[:max(0, min(bound, limit))]
 
