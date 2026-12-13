@@ -133,7 +133,7 @@ def test_featured_assets_are_bound_without_a_new_polling_transport():
         assert "filename='home-featured.css') }}?v=4" in source
         assert "featured_limit=8, mode='mixed_today'" in source
     base = (ROOT / 'templates/base.html').read_text('utf-8')
-    assert "filename='platform-motion.js') }}?v={{ app_version }}-home-featured-2" in base
+    assert "filename='platform-motion.js') }}?v={{ app_version }}-home-featured-3-autoplay-intent-1" in base
     component = (ROOT / 'templates/components/home_featured.html').read_text('utf-8')
     assert 'realtime_state_bar' not in component and '<script' not in component
     css = (ROOT / 'static/home-featured.css').read_text('utf-8')

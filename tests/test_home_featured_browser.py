@@ -394,7 +394,7 @@ def test_browser_visibility_and_reduced_motion_pause_without_removing_manual_acc
         _arm_auto_by_native_mouse_exit(page)
         first = _visible_id(page)
         # Deterministic, owned-document visibility event, not a production
-        # property or clock patch. Restoring visibility must not resume a latch.
+        # property or clock patch. A temporary stop preserves automatic intent.
         page.evaluate("""() => {
           Object.defineProperty(document, 'hidden', {configurable:true, get:() => true});
           document.dispatchEvent(new Event('visibilitychange'));
@@ -405,16 +405,18 @@ def test_browser_visibility_and_reduced_motion_pause_without_removing_manual_acc
           delete document.hidden;
           document.dispatchEvent(new Event('visibilitychange'));
         }""")
-        page.clock.run_for(18000)
+        page.clock.run_for(8999)
         assert _visible_id(page) == first
+        page.clock.run_for(1)
+        assert _visible_id(page) != first
         toggle = page.locator("[data-home-featured-toggle]")
-        assert toggle.get_attribute("aria-pressed") == "true"
+        assert toggle.get_attribute("aria-pressed") == "false"
         page.emulate_media(reduced_motion="reduce")
         expect(toggle).to_be_disabled()
         page.locator("[data-home-featured-next]").click()
         second = _visible_id(page)
-        assert second != first
-        assert toggle.get_attribute("aria-pressed") == "true"
+        assert second == first
+        assert toggle.get_attribute("aria-pressed") == "false"
         page.clock.run_for(27000)
         assert _visible_id(page) == second
         page.emulate_media(reduced_motion="no-preference")
@@ -422,6 +424,8 @@ def test_browser_visibility_and_reduced_motion_pause_without_removing_manual_acc
         page.clock.run_for(18000)
         assert _visible_id(page) == second
         page.locator("[data-home-featured-prev]").click()
+        assert _visible_id(page) != first
+        page.locator("[data-home-featured-next]").click()
         assert _visible_id(page) == first
         assert page.locator(FEATURED + ' ' + SLIDE + ':visible ' + match_selector(first)).last.is_visible()
         _assert_clean(page, trace)
@@ -429,7 +433,7 @@ def test_browser_visibility_and_reduced_motion_pause_without_removing_manual_acc
 
 @pytest.mark.parametrize("path", ROUTES)
 @pytest.mark.parametrize("width", WIDTHS)
-def test_interrupted_dom_pointer_can_resume_only_after_visible_explicit_play(
+def test_interrupted_dom_pointer_resumes_after_visible_return_without_explicit_play(
     browser, app_module, path, width,
 ):
     with _screen(browser, app_module, path, width) as screen:
@@ -454,27 +458,18 @@ def test_interrupted_dom_pointer_can_resume_only_after_visible_explicit_play(
           Object.defineProperty(document, 'hidden', {configurable:true, get:() => true});
           document.dispatchEvent(new Event('visibilitychange'));
         }""")
-        assert toggle.get_attribute("aria-pressed") == "true"
+        assert toggle.get_attribute("aria-pressed") == "false"
         page.clock.run_for(18000)
         assert _visible_id(page) == first
         page.evaluate("""() => {
           delete document.hidden;
           document.dispatchEvent(new Event('visibilitychange'));
         }""")
-        page.clock.run_for(18000)
-        assert _visible_id(page) == first
-        assert toggle.get_attribute("aria-pressed") == "true"
-        toggle.focus()
-        page.keyboard.press("Enter")
-        assert toggle.get_attribute("aria-pressed") == "false"
-        status = root.locator("[data-home-featured-status]")
-        play_announcement = status.inner_text()
-        assert play_announcement.strip()
-        # Native focus exit and mouse enter/leave establish a fresh full delay,
-        # without manufacturing a pointerup to clear the interrupted gesture.
-        _arm_auto_by_native_mouse_exit(page)
         page.clock.run_for(8999)
         assert _visible_id(page) == first
+        assert toggle.get_attribute("aria-pressed") == "false"
+        status = root.locator("[data-home-featured-status]")
+        assert status.inner_text() == ''
         page.clock.run_for(1)
         second = _visible_id(page)
         assert second != first and second in identities
@@ -485,7 +480,7 @@ def test_interrupted_dom_pointer_can_resume_only_after_visible_explicit_play(
         link = root.locator(SLIDE + ':visible ' + match_selector(second)).last
         assert link.is_visible() and is_match_href(link.get_attribute("href"), second)
         assert status.get_attribute("aria-live") == "polite"
-        assert status.inner_text() == play_announcement
+        assert status.inner_text() == ''
         _assert_clean(page, trace)
 
 
@@ -618,17 +613,17 @@ def test_featured_icon_controls_keep_nodes_and_explicit_localized_accessible_sta
         assert previous.evaluate("node => getComputedStyle(node, '::after').visibility") == 'visible'
         page.mouse.move(1, 1)
         assert previous.evaluate("node => getComputedStyle(node, '::after').visibility") == 'hidden'
-        # Arrow focus latches pause. Explicit Play then Pause exercises both
+        # Arrow focus suspends rotation without changing intent. Pause then Play exercises both
         # existing icon groups without rebuilding the button or its children.
-        expect(toggle).to_have_attribute('aria-pressed', 'true')
-        expect(toggle).to_have_attribute('aria-label', labels[3])
-        toggle.click()
+        expect(toggle).to_have_attribute('aria-pressed', 'false')
         expect(toggle).to_have_attribute('aria-label', labels[2])
-        assert root.locator('[data-home-featured-status]').inner_text() == labels[5]
         toggle.click()
         expect(toggle).to_have_attribute('aria-label', labels[3])
         assert root.locator('[data-home-featured-status]').inner_text() == labels[4]
-        assert toggle.get_attribute('data-home-featured-tooltip') == labels[3]
+        toggle.click()
+        expect(toggle).to_have_attribute('aria-label', labels[2])
+        assert root.locator('[data-home-featured-status]').inner_text() == labels[5]
+        assert toggle.get_attribute('data-home-featured-tooltip') == labels[2]
         assert page.evaluate("""() => {
           const nodes = document.querySelector('[data-home-featured-toggle]').querySelectorAll('svg,g,span');
           return window.__ownedFeaturedIconNodes.every((node, index) => node === nodes[index]);
@@ -683,8 +678,15 @@ def test_actual_entry_is_finite_noninitial_and_manual_changes_honor_all_motion_p
         unchanged = _visible_id(page)
         page.mouse.move(1, 1)
         page.evaluate('document.activeElement.blur()')
+        # Preferences are below this carousel: returning permission alone must
+        # not move a card while its region remains outside the viewport.
         page.clock.run_for(18000)
         assert _visible_id(page) == unchanged
+        _arm_auto_by_native_mouse_exit(page)
+        page.clock.run_for(8999)
+        assert _visible_id(page) == unchanged
+        page.clock.run_for(1)
+        assert _visible_id(page) != unchanged
         _assert_clean(page, trace)
 
 

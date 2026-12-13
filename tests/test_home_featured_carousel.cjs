@@ -167,7 +167,7 @@ function harness(options = {}) {
   }
   function mutation(target) {
     for (const observer of mutations) {
-      if (observer.target === target || observer.settings.subtree) observer.callback([{target}]);
+      if (observer.target === target || observer.settings.subtree) observer.callback([{target, type:'attributes'}]);
     }
   }
   evaluate();
@@ -220,13 +220,13 @@ test('independent controller rotates existing hidden DOM cards after nine second
   assert.equal(h.maximumTimers(), 1);
 });
 
-test('manual next and previous wrap, pause autoplay and announce only the manual selection', () => {
+test('manual next and previous wrap, preserve intent and announce only the manual selection', () => {
   const h = harness();
   h.dispatch(h.next, 'click');
   assert.equal(h.visible()[0], h.slides[1]);
   assert.equal(h.status.textContent, 'Partido 2 de 2');
-  assert.equal(h.toggleLabel.textContent, 'Reanudar');
-  assert.equal(h.timers.size, 0);
+  assert.equal(h.toggleLabel.textContent, 'Pausar');
+  assert.equal(h.timers.size, 1);
   h.dispatch(h.previous, 'click');
   assert.equal(h.visible()[0], h.slides[0]);
   h.dispatch(h.previous, 'click');
@@ -252,9 +252,11 @@ test('toggle focus and pointer events stop the timer without reversing Pause or 
   assert.equal(h.timers.size, 1);
 });
 
-test('fixture interaction latches pause and never changes or intercepts the native exact link', () => {
+test('fixture interaction blocks retargeting until hover and focus leave the native exact link', () => {
   const h = harness();
   const link = h.slides[0].link;
+  h.root.emit('mouseenter');
+  h.focus(link);
   h.dispatch(link, 'pointerdown');
   h.window.emit('pointerup');
   const event = h.dispatch(link, 'click');
@@ -264,9 +266,11 @@ test('fixture interaction latches pause and never changes or intercepts the nati
   assert.equal(h.visible()[0], h.slides[0]);
   h.root.emit('mouseleave');
   assert.equal(h.timers.size, 0);
+  h.focus(h.document.body);
+  assert.equal(h.timers.size, 1);
 });
 
-test('hover suspends rotation and a card focus or key interaction requires explicit Play', () => {
+test('hover, focus and keys suspend rotation without discarding automatic intent', () => {
   const h = harness();
   h.root.emit('mouseenter');
   assert.equal(h.timers.size, 0);
@@ -274,54 +278,56 @@ test('hover suspends rotation and a card focus or key interaction requires expli
   assert.equal(h.timers.size, 1);
   h.focus(h.slides[0].link);
   h.focus(h.document.body);
-  assert.equal(h.timers.size, 0);
-  h.dispatch(h.toggle, 'click');
   assert.equal(h.timers.size, 1);
+  h.focus(h.slides[0].link);
   h.dispatch(h.slides[0].link, 'keydown', {key:'Enter'});
   assert.equal(h.timers.size, 0);
 });
 
-test('page visibility never silently resumes a paused carousel', () => {
+test('visibility restores automatic intent but never overrides an explicit pause', () => {
   const h = harness();
   h.visibility(true);
   h.visibility(false);
-  assert.equal(h.timers.size, 0);
-  h.dispatch(h.toggle, 'click');
   assert.equal(h.timers.size, 1);
+  h.dispatch(h.toggle, 'click');
+  assert.equal(h.timers.size, 0);
+  h.visibility(true); h.visibility(false);
+  assert.equal(h.timers.size, 0);
   const initiallyHidden = harness({hidden:true});
   initiallyHidden.visibility(false);
-  assert.equal(initiallyHidden.timers.size, 0);
+  assert.equal(initiallyHidden.timers.size, 1);
 });
 
-test('visibility ends an interrupted pointer gesture before explicit keyboard Play', () => {
+test('visibility ends an interrupted pointer gesture while retained focus still blocks retargeting', () => {
   const h = harness();
   h.root.emit('mouseenter');
   h.dispatch(h.toggle, 'pointerdown');
   h.focus(h.toggle);
   // The gesture can finish elsewhere while the page is hidden, without this
-  // document receiving pointerup or pointercancel. No automatic resume follows.
+  // document receiving pointerup or pointercancel. Focus still blocks rotation.
   h.visibility(true);
   h.visibility(false);
   assert.equal(h.timers.size, 0);
   h.dispatch(h.toggle, 'keydown', {key:'Enter'});
-  h.dispatch(h.toggle, 'click');
   assert.equal(h.toggleLabel.textContent, 'Pausar');
   assert.equal(h.timers.size, 0, 'Focused controls still prevent retargeting');
   h.focus(h.document.body);
-  assert.equal(h.timers.size, 1, 'Explicit Play can resume after focus leaves');
+  assert.equal(h.timers.size, 1, 'Automatic intent resumes only after focus leaves');
   h.tick();
   assert.equal(h.visible()[0], h.slides[1]);
 });
 
-test('bfcache return remains paused until explicit Play', () => {
+test('bfcache return restores the timer without advancing or overriding explicit pause', () => {
   const h = harness();
   h.dispatch(h.toggle, 'pointerdown'); // Navigation can interrupt a gesture before pointerup.
   h.window.emit('pagehide');
   h.window.emit('pageshow', {persisted:true});
-  assert.equal(h.timers.size, 0);
+  assert.equal(h.timers.size, 1);
   assert.equal(h.visible()[0], h.slides[0]);
   h.dispatch(h.toggle, 'click');
-  assert.equal(h.timers.size, 1);
+  assert.equal(h.timers.size, 0);
+  h.window.emit('pagehide'); h.window.emit('pageshow', {persisted:true});
+  assert.equal(h.timers.size, 0);
 });
 
 test('initial and dynamic reduced motion prevent autoplay while manual navigation remains available', () => {
@@ -332,12 +338,13 @@ test('initial and dynamic reduced motion prevent autoplay while manual navigatio
   h.dispatch(h.toggle, 'click');
   assert.equal(h.timers.size, 0);
   h.reduced(false);
-  assert.equal(h.timers.size, 0);
-  h.dispatch(h.toggle, 'click');
   assert.equal(h.timers.size, 1);
   h.reduced(true);
   h.reduced(false);
-  assert.equal(h.timers.size, 0);
+  assert.equal(h.timers.size, 1);
+  h.dispatch(h.toggle, 'click');
+  h.reduced(true); h.reduced(false);
+  assert.equal(h.timers.size, 0, 'An explicit pause is retained');
 });
 
 test('intersection suspends below half visibility without losing startup Play intent', () => {
@@ -351,7 +358,7 @@ test('intersection suspends below half visibility without losing startup Play in
   assert.equal(h.timers.size, 1);
   h.visibility(true); h.visibility(false);
   h.intersect(1);
-  assert.equal(h.timers.size, 0, 'Intersection cannot override a visibility pause');
+  assert.equal(h.timers.size, 1, 'Visibility suspension preserves automatic intent');
 });
 
 test('optional global motion pause is respected without reading storage or requiring its controls', () => {
@@ -359,46 +366,40 @@ test('optional global motion pause is respected without reading storage or requi
   h.preference(true);
   assert.equal(h.timers.size, 0);
   h.preference(false);
-  assert.equal(h.timers.size, 0);
-  h.dispatch(h.toggle, 'click');
   assert.equal(h.timers.size, 1);
 });
 
-test('reduced motion disables the native Play control and restoration enables it without autoplay', () => {
+test('reduced motion disables the control and suspends the timer without changing intent', () => {
   const h = harness();
   assert.equal(h.toggle.disabled, false);
   h.reduced(true);
   assert.equal(h.toggle.disabled, true);
-  assert.equal(h.toggleLabel.textContent, 'Reanudar');
-  assert.equal(h.toggle.getAttribute('aria-pressed'), 'true');
+  assert.equal(h.toggleLabel.textContent, 'Pausar');
+  assert.equal(h.toggle.getAttribute('aria-pressed'), 'false');
   assert.equal(h.timers.size, 0);
   h.dispatch(h.next, 'click');
   assert.equal(h.visible()[0], h.slides[1], 'Manual arrows remain usable');
   assert.equal(h.toggle.disabled, true);
   h.reduced(false);
   assert.equal(h.toggle.disabled, false);
-  assert.equal(h.toggleLabel.textContent, 'Reanudar');
-  assert.equal(h.timers.size, 0, 'Restored permission is not Play intent');
-  h.dispatch(h.toggle, 'click');
+  assert.equal(h.toggleLabel.textContent, 'Pausar');
   assert.equal(h.toggle.getAttribute('aria-pressed'), 'false');
   assert.equal(h.timers.size, 1);
 });
 
-test('global motion pause disables native Play and restoration leaves manual Play available but idle', () => {
+test('global motion pause disables the control and restoration retains prior automatic intent', () => {
   const h = harness({globalPreference:true});
   assert.equal(h.toggle.disabled, false);
   h.preference(true);
   assert.equal(h.toggle.disabled, true);
-  assert.equal(h.toggleLabel.textContent, 'Reanudar');
+  assert.equal(h.toggleLabel.textContent, 'Pausar');
   assert.equal(h.timers.size, 0);
   h.dispatch(h.previous, 'click');
   assert.equal(h.visible()[0], h.slides[1], 'Global motion pause does not disable manual arrows');
   assert.equal(h.toggle.disabled, true);
   h.preference(false);
   assert.equal(h.toggle.disabled, false);
-  assert.equal(h.toggle.getAttribute('aria-pressed'), 'true');
-  assert.equal(h.timers.size, 0);
-  h.dispatch(h.toggle, 'click');
+  assert.equal(h.toggle.getAttribute('aria-pressed'), 'false');
   assert.equal(h.toggleLabel.textContent, 'Pausar');
   assert.equal(h.timers.size, 1);
 });
@@ -428,7 +429,7 @@ test('repeated script initialization does not duplicate timers or manual handler
   assert.equal(h.timers.size, 1);
   h.dispatch(h.next, 'click');
   assert.equal(h.visible()[0], h.slides[1]);
-  assert.equal(h.timers.size, 0);
+  assert.equal(h.timers.size, 1);
 });
 
 test('persistent icon nodes, accessible action and explicit state survive repeated updates', () => {
@@ -472,7 +473,7 @@ test('entry is not initial and manual changes honor reduced and global motion pe
   assert.equal(h.visible()[0], h.slides[1]);
   assert.equal(entered().length, 0);
   h.preference(false);
-  assert.equal(h.timers.size, 0);
+  assert.equal(h.timers.size, 1);
   h.dispatch(h.next, 'click');
   assert.deepEqual(entered(), [h.slides[0]]);
   h.dispatch(h.slides[0], 'animationcancel', {animationName:'home-featured-enter'});

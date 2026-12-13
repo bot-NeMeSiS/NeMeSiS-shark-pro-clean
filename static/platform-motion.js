@@ -167,6 +167,7 @@
     var status = root.querySelector('[data-home-featured-status]');
     var track = root.querySelector('.home-match-featured-slides');
     var toggleLabel = toggle && toggle.querySelector('[data-home-featured-toggle-label]');
+    var playbackNote = root.querySelector('[data-home-featured-playback-note]');
     var pauseIcon = toggle && toggle.querySelector('[data-home-featured-pause-icon]');
     var playIcon = toggle && toggle.querySelector('[data-home-featured-play-icon]');
     if (!controls || !previous || !next || !toggle || !counter) return;
@@ -180,7 +181,10 @@
     function globalMotionAllowed() {
       return !globalToggle || (!globalToggle.disabled && globalToggle.getAttribute('aria-pressed') === 'false');
     }
-    var wantsPlay = !reduce.matches && !document.hidden && globalMotionAllowed();
+    // Only the explicit carousel toggle changes intent. Environment and input
+    // vetoes suspend the timer, without turning a temporary stop into a choice.
+    var wantsPlay = true;
+    var lastGlobalAllowed = globalMotionAllowed();
 
     function stopTimer() {
       if (timer !== null) window.clearTimeout(timer);
@@ -208,6 +212,7 @@
       hideIcon(playIcon, wantsPlay);
       root.setAttribute('data-home-featured-motion', String(motionAllowed()));
       if (!motionAllowed()) cancelEntrance();
+      updatePlayback();
     }
     function fitFeaturedHeight() {
       if (!track || document.hidden || pageAway || root.isConnected === false) return;
@@ -222,8 +227,7 @@
       return (root.getAttribute('data-position-label') || 'Partido {actual} de {total}')
         .replace('{actual}', String(index + 1)).replace('{total}', String(slides.length));
     }
-    function pause() {
-      wantsPlay = false;
+    function temporarilyStop() {
       stopTimer();
       cancelEntrance();
       updateToggle();
@@ -237,6 +241,12 @@
       return wantsPlay && !reduce.matches && !document.hidden && !pageAway && inView &&
         !hovering && !pointerHeld && !focusWithin && globalMotionAllowed() && !writing() &&
         !document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]:not([hidden])');
+    }
+    function updatePlayback() {
+      var state = !wantsPlay ? 'paused' : canAdvance() ? 'playing' : 'waiting';
+      root.setAttribute('data-home-featured-playback', state);
+      if (playbackNote) playbackNote.textContent = playbackNote.getAttribute(
+        state === 'paused' ? 'data-paused-label' : state === 'playing' ? 'data-auto-label' : 'data-wait-label');
     }
     function show(position, manual) {
       var previousIndex = index;
@@ -258,6 +268,7 @@
     }
     function schedule() {
       stopTimer();
+      updateToggle();
       if (!canAdvance()) return;
       timer = window.setTimeout(function () {
         timer = null;
@@ -266,23 +277,22 @@
         schedule();
       }, 9000);
     }
-    function stopForInteraction(event) {
-      stopTimer();
-      // Preserve the toggle's intent until its click: focus/pointer events must
-      // not turn a requested Pause into Play, or a requested Play into Pause.
-      if (!toggle.contains(event.target)) pause();
+    function stopForInteraction() {
+      temporarilyStop();
     }
     root.addEventListener('nemesis:match-return', function (event) {
       var target = slides.findIndex(function (slide) { return slide.contains(event.target); });
       if (target < 0) return;
-      pause();
-      show(target, true);
-    });
-    previous.addEventListener('click', function () { pause(); show(index - 1, true); });
-    next.addEventListener('click', function () { pause(); show(index + 1, true); });
-    toggle.addEventListener('click', function () {
       stopTimer();
-      wantsPlay = !wantsPlay && !reduce.matches && !document.hidden && !pageAway && globalMotionAllowed();
+      show(target, true);
+      schedule();
+    });
+    previous.addEventListener('click', function () { stopTimer(); show(index - 1, true); schedule(); });
+    next.addEventListener('click', function () { stopTimer(); show(index + 1, true); schedule(); });
+    toggle.addEventListener('click', function () {
+      if (toggle.disabled) return;
+      stopTimer();
+      wantsPlay = !wantsPlay;
       updateToggle();
       if (status) status.textContent = toggle.getAttribute(wantsPlay ? 'data-playing-status' : 'data-paused-status') || toggle.getAttribute('aria-label');
       schedule();
@@ -300,20 +310,23 @@
       focusWithin = root.contains(event.relatedTarget);
       schedule();
     });
-    root.addEventListener('mouseenter', function () { hovering = true; stopTimer(); });
+    root.addEventListener('mouseenter', function () { hovering = true; temporarilyStop(); });
     root.addEventListener('mouseleave', function () { hovering = false; schedule(); });
     window.addEventListener('pointerup', function () { pointerHeld = false; schedule(); });
     window.addEventListener('pointercancel', function () { pointerHeld = false; schedule(); });
-    document.addEventListener('focusin', function () { if (writing()) stopTimer(); else schedule(); });
-    document.addEventListener('visibilitychange', function () { if (document.hidden) { pointerHeld = false; hovering = false; pause(); } else fitFeaturedHeight(); });
-    window.addEventListener('pagehide', function () { pageAway = true; pointerHeld = false; hovering = false; pause(); });
+    document.addEventListener('focusin', function () { if (writing()) temporarilyStop(); else schedule(); });
+    document.addEventListener('focusout', function () { window.setTimeout(schedule, 0); });
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden) { pointerHeld = false; hovering = false; temporarilyStop(); }
+      else { fitFeaturedHeight(); schedule(); }
+    });
+    window.addEventListener('pagehide', function () { pageAway = true; pointerHeld = false; hovering = false; temporarilyStop(); });
     window.addEventListener('pageshow', function (event) {
       pageAway = false;
       fitFeaturedHeight();
-      if (event.persisted) pause();
-      else schedule();
+      schedule();
     });
-    function reducedMotionChanged() { if (reduce.matches) pause(); else updateToggle(); }
+    function reducedMotionChanged() { if (reduce.matches) temporarilyStop(); else schedule(); }
     if (reduce.addEventListener) reduce.addEventListener('change', reducedMotionChanged);
     else if (reduce.addListener) reduce.addListener(reducedMotionChanged);
     if ('IntersectionObserver' in window) {
@@ -328,15 +341,21 @@
     if (typeof MutationObserver !== 'undefined') {
       if (globalToggle) {
         new MutationObserver(function () {
-          if (!globalMotionAllowed()) pause();
-          else updateToggle();
+          var allowed = globalMotionAllowed();
+          if (allowed === lastGlobalAllowed) return;
+          lastGlobalAllowed = allowed;
+          if (!allowed) temporarilyStop();
+          else schedule();
         }).observe(globalToggle, {attributes:true, attributeFilter:['aria-pressed', 'disabled']});
       }
       new MutationObserver(function (entries) {
         if (entries.some(function (entry) {
-          return entry.target.matches && entry.target.matches('dialog,[role="dialog"]');
+          if (entry.type === 'attributes') return entry.target.matches && entry.target.matches('dialog,[role="dialog"]');
+          return Array.from(entry.addedNodes).concat(Array.from(entry.removedNodes)).some(function (node) {
+            return node.nodeType === 1 && (node.matches('dialog,[role="dialog"]') || node.querySelector('dialog,[role="dialog"]'));
+          });
         })) schedule();
-      }).observe(document.body, {subtree:true, attributes:true, attributeFilter:['open', 'aria-modal', 'hidden']});
+      }).observe(document.body, {subtree:true, childList:true, attributes:true, attributeFilter:['open', 'aria-modal', 'hidden']});
     }
     ['animationend', 'animationcancel'].forEach(function (eventName) {
       root.addEventListener(eventName, function (event) {
