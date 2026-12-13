@@ -112,7 +112,8 @@
     </aside>
   </section>
 
-  {% include 'components/provider_jornada.html' %}
+  {% set has_provider_quote = (data.get('provider_opportunities') or [])|selectattr('quotes')|list|length > 0 %}
+  {% if has_provider_quote %}{% include 'components/provider_jornada.html' %}{% endif %}
   {% if (day and (day.live.shown or day.live.has_more or not day.live.total)) or (not day and (live_matches or not original_sections.live)) %}<section class="v933-panel sports-priority-section" data-sports-priority="live-now">
     {{ section_header('En directo ahora', '', 'Abrir Directo', '/directo', 'Directo') }}
 {% if day and day.live.shown %}{{ competition_groups(day.live.groups, false, section='public-live') }}{{ remaining(day.live, '/directo') }}
@@ -127,6 +128,7 @@
   </section>
 
   {% endif %}
+  {% if not has_provider_quote %}{% include 'components/provider_jornada.html' %}{% endif %}
   <section class="v933-two-col sports-priority-layout">
     <div class="v933-main-stack">
       {% if (day and (day.today.shown or day.today.has_more or not day.today.total)) or (not day and (important_matches or not original_sections.important)) %}<section class="v933-panel sports-priority-section" data-sports-priority="important-today">

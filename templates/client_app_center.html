@@ -38,7 +38,8 @@
     </div>
   </section>
 
-  {% include 'components/provider_jornada.html' %}
+  {% set has_provider_quote = (data.get('provider_opportunities') or [])|selectattr('quotes')|list|length > 0 %}
+  {% if has_provider_quote %}{% include 'components/provider_jornada.html' %}{% endif %}
 
   {% if day and day.featured_items %}{{ home_featured(day.featured_items, 'Grandes partidos de hoy', day.featured_groups) }}{% endif %}
 
@@ -49,6 +50,8 @@
     {% else %}<div class="ns16-match-row">{% for match in live_matches[:3] %}{{ live_card(match) }}{% endfor %}</div>{% endif %}
   </section>
   {% endif %}
+
+  {% if not has_provider_quote %}{% include 'components/provider_jornada.html' %}{% endif %}
 
   <section class="v933-kpi-grid ns16-kpi-strip" aria-label="{{ ui('Resumen de la jornada') }}">
     {{ kpi_card('Partidos hoy', '—' if safe.get('storage_status') == 'database_locked' else sports_metrics.get('matches_today', sports_metrics.get('matches_available', 0)), 'Agenda', 'blue', 'calendar', '/calendario') }}
