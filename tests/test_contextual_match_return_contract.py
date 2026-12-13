@@ -129,10 +129,12 @@ def test_real_http_keyboard_return_restores_context_and_focus(live_store,app_mod
 @pytest.mark.parametrize('width',[320,1440])
 def test_home_return_reveals_the_original_carousel_slide(live_store,app_module,width,tmp_path):
     import mimetypes,os,re
+    from datetime import timedelta
     from pathlib import Path
     from flask import render_template
     from playwright.sync_api import sync_playwright,expect
-    from test_home_canonical_consistency import data_for,row
+    from test_home_canonical_consistency import NOW,data_for,row
+    from test_home_featured_browser import _arm_auto_by_native_mouse_exit
     rows=[row('return-home-one','LIVE'),row('return-home-two','LIVE')]
     with app_module.app.test_request_context('/?q=Local',base_url='https://return-home.invalid'):
         html=render_template('home.html',data=data_for(rows),current_user=None)
@@ -159,18 +161,44 @@ def test_home_return_reveals_the_original_carousel_slide(live_store,app_module,w
             return route.fulfill(status=404,body='')
         context.route('**/*',serve)
         page=context.new_page();errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
+        # Only the owned browser presentation clock advances. Fixture identities,
+        # source clocks, actual App handlers and native return links stay intact.
+        page.clock.install(time=NOW)
+        page.clock.pause_at(NOW+timedelta(seconds=1))
         page.goto('https://return-home.invalid/?q=Local#'+target,wait_until='networkidle')
+        page.clock.run_for(250)  # Run the existing deferred return-focus callback.
         card=page.locator('#'+target);expect(card).to_be_visible()
         slide=card.locator('xpath=ancestor::*[@data-home-featured-slide]')
         expect(slide).to_have_attribute('aria-hidden','false')
         expect(card.locator('a[href^="/match/"]').last).to_be_focused()
         assert slide.evaluate('(node)=>!node.inert && !node.hidden')
         assert page.locator('[data-home-featured-counter]').inner_text()=='2 / 2'
-        assert page.locator('[data-home-featured-toggle]').get_attribute('aria-pressed')=='true'
+        toggle=page.locator('[data-home-featured-toggle]')
+        expect(toggle).to_have_attribute('aria-pressed','false')
+        expect(toggle).to_be_disabled()
+        expect(page.locator('[data-home-featured-playback-note]')).to_have_text('En espera')
+        page.clock.run_for(9000)
+        expect(card.locator('a[href^="/match/"]').last).to_be_focused()
+        assert page.locator('[data-home-featured-counter]').inner_text()=='2 / 2'
         assert page.evaluate('document.documentElement.scrollWidth<=innerWidth+2')
         assert errors==[] and live_store[3]==[]
         assert all(method=='GET' and not path.startswith('/api/') for method,path in calls)
         page.screenshot(path=str(tmp_path/('home-return-'+str(width)+'.png')))
+        # Returning to a known slide is not an explicit Pause. Motion permission
+        # alone cannot retarget its focused link; only leaving all vetoes can.
+        page.emulate_media(reduced_motion='no-preference')
+        expect(toggle).to_be_enabled()
+        page.clock.run_for(9000)
+        expect(card.locator('a[href^="/match/"]').last).to_be_focused()
+        assert page.locator('[data-home-featured-counter]').inner_text()=='2 / 2'
+        _arm_auto_by_native_mouse_exit(page)
+        page.clock.run_for(8999)
+        assert page.locator('[data-home-featured-counter]').inner_text()=='2 / 2'
+        page.clock.run_for(1)
+        assert page.locator('[data-home-featured-counter]').inner_text()=='1 / 2'
+        assert page.url=='https://return-home.invalid/?q=Local#'+target
+        assert errors==[] and live_store[3]==[]
+        assert all(method=='GET' and not path.startswith('/api/') for method,path in calls)
         browser.close()
 
 
