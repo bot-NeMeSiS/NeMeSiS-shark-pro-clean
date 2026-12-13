@@ -109,6 +109,55 @@ def test_due_principal_forecast_is_not_hidden_by_160_newer_secondary_rows(
             assert 9820000 <= int(subsequent['forecast']['fixture_id']) < 9820160
 
 
+@pytest.mark.parametrize('pool', ['secondary', 'equal', 'higher', 'higher_due',
+    'higher_lease', 'higher_identity'])
+def test_second_pool_cannot_downgrade_a_validated_principal(
+        statistics_db, app_module, pool):
+    from datetime import datetime, timezone
+    at = datetime.now(timezone.utc)
+    first, later = 9830001, 9830002
+    original = add_native(statistics_db, at, first)
+    original['league'].update(id=39, name='Premier League', country='England')
+    # Legitimate native identity fits the first read. The existing bounded
+    # projection omits this wide league object; that must not erase the role.
+    original['league']['owned_extra'] = 'x' * 9000
+    with closing(sqlite3.connect(statistics_db)) as conn, conn:
+        conn.row_factory = sqlite3.Row
+        assert live._upsert_fixture(conn, original) == 1
+        for index in range(159):
+            add_native(statistics_db, at, 9840000 + index, connection=conn)
+        conn.execute('UPDATE matches SET updated_at=? WHERE id=?',
+                     ((at - timedelta(minutes=2)).isoformat(), 'af-' + str(first)))
+        if pool != 'secondary':
+            target = add_native(statistics_db, at, later, principal=pool != 'equal', connection=conn)
+            if pool == 'equal':
+                target['league'].update(id=39, name='Premier League', country='England')
+            elif pool == 'higher_identity':
+                target['teams']['home']['id'] = True
+            assert live._upsert_fixture(conn, target) == 1
+            conn.execute('UPDATE matches SET updated_at=? WHERE id=?',
+                         ((at - timedelta(hours=1)).isoformat(), 'af-' + str(later)))
+            if pool in {'higher_due', 'higher_lease'}:
+                prediction.ensure_schema(conn)
+                field = 'next_due_at' if pool == 'higher_due' else 'lease_until'
+                row = dict(conn.execute('SELECT * FROM matches WHERE id=?', ('af-' + str(later),)).fetchone())
+                subject = prediction.native_match(row, at)
+                assert subject
+                conn.execute('INSERT INTO ' + prediction.TABLE + '(fixture_id,match_id,identity_json,' + field + ') VALUES(?,?,?,?)',
+                             (str(later), row['id'], prediction.packed(subject), (at + timedelta(hours=1)).isoformat()))
+        before = dict(conn.execute('SELECT * FROM matches WHERE id=?', ('af-' + str(first),)).fetchone())
+        assert prediction.native_match(before, at)
+        assert ordering.competition_display_rank(before) == 6
+    primary = app_module._api_football_deep_enrichment_candidates(limit=1)
+    roles = app_module._api_football_deep_enrichment_candidates(limit=1, with_prediction_roles=True)
+    assert roles['primary']['fixture_id'] == primary[0]
+    expected = later if pool == 'higher' else first
+    assert roles['forecast'] == {'match_id': 'af-' + str(expected), 'fixture_id': str(expected)}, roles
+    with closing(sqlite3.connect(statistics_db)) as conn:
+        conn.row_factory = sqlite3.Row
+        assert dict(conn.execute('SELECT * FROM matches WHERE id=?', ('af-' + str(first),)).fetchone()) == before
+
+
 @pytest.mark.parametrize('quote_state', ['fresh', 'stale', 'no_forecast'])
 def test_current_principal_is_visible_and_usable_before_six_card_bound(customer_cohort, quote_state):
     p = customer_cohort
@@ -258,3 +307,52 @@ def test_sql_display_rank_keeps_unknown_and_disabled_policy_restrictive(monkeypa
         conn.execute('UPDATE matches SET country=?', ('Spain',))
         monkeypatch.setattr(ordering, 'spanish_first_enabled', lambda: False)
         assert conn.execute('SELECT ' + expression + ' FROM matches').fetchone()[0] == 95
+
+
+def test_sql_rank_reuses_only_identical_metadata_within_registration(monkeypatch):
+    actual, calls = ordering.competition_display_rank, []
+    def counted(row):
+        calls.append(dict(row))
+        return actual(row)
+    monkeypatch.setattr(ordering, 'competition_display_rank', counted)
+    for repetition in range(2):
+        with closing(sqlite3.connect(':memory:')) as conn:
+            conn.execute('CREATE TABLE matches(country,competition_name)')
+            conn.executemany('INSERT INTO matches VALUES(?,?)',
+                [('England', 'Premier League'), ('Bangladesh', 'Premier League')] * 500)
+            expression = ordering.competition_display_rank_sql(conn,
+                {'country', 'competition_name'}, name='owned_exact_metadata_rank')
+            ranks = [r[0] for r in conn.execute('SELECT ' + expression + ' FROM matches')]
+            assert ranks == [6, 95] * 500
+            assert len(calls) == (repetition + 1) * 2
+
+
+def test_sql_rank_metadata_reuse_is_bounded(monkeypatch):
+    actual, calls = ordering.competition_display_rank, []
+    def counted(row):
+        calls.append(dict(row))
+        return actual(row)
+    monkeypatch.setattr(ordering, 'competition_display_rank', counted)
+    with closing(sqlite3.connect(':memory:')) as conn:
+        conn.execute('CREATE TABLE matches(country,competition_name)')
+        conn.executemany('INSERT INTO matches VALUES(?,?)',
+            [('England', 'Premier League')] + [('Owned ' + str(n), 'Premier League') for n in range(64)]
+            + [('England', 'Premier League')])
+        expression = ordering.competition_display_rank_sql(conn,
+            {'country', 'competition_name'}, name='owned_bounded_metadata_rank')
+        ranks = [r[0] for r in conn.execute('SELECT ' + expression + ' FROM matches')]
+        assert ranks == [6] + [95] * 64 + [6]
+        assert len(calls) == 66
+
+
+def test_sql_rank_reuse_preserves_scalar_types():
+    catalog = next(row for rank, row, _aliases, _countries in ordering._RULES if rank == 6)
+    native_id = int(catalog['sportsdb_id'])
+    with closing(sqlite3.connect(':memory:')) as conn:
+        conn.execute('CREATE TABLE matches(country,source,competition_id)')
+        conn.executemany('INSERT INTO matches VALUES(?,?,?)',
+                         [('England', 'sportsdb', native_id), ('England', 'sportsdb', float(native_id))])
+        expression = ordering.competition_display_rank_sql(conn,
+            {'country', 'source', 'competition_id'}, name='owned_typed_metadata_rank')
+        ranks = [r[0] for r in conn.execute('SELECT ' + expression + ' FROM matches')]
+        assert ranks == [6, 95]
