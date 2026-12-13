@@ -338,6 +338,8 @@ jobs:
             data/local_dev/candidate-*/temp/**/app-*.png
             data/local_dev/candidate-*/temp/**/app-*.json
             data/local_dev/candidate-*/temp/**/brand-*.json
+            data/local_dev/candidate-*/temp/**/calendar-principal-*.png
+            data/local_dev/candidate-*/temp/**/calendar-principal-*.json
           if-no-files-found: ignore
           retention-days: 7
       - name: Run Sentinel boundary tests in fresh processes
