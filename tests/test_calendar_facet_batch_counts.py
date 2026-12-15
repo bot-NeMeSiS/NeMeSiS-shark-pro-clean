@@ -341,3 +341,64 @@ def test_calendar_rejects_other_selected_date_before_batching(app_module, monkey
 
     assert result["identity_state"] == result["facet_identity_state"] == "UNPREPARED"
     assert result["counts"]["all"] == result["counts"]["visible"] == 2
+
+
+@pytest.mark.parametrize("shape",["unique","late_frequent","canonical_aliases","unprepared"])
+def test_visible_team_bound_matches_full_unlimited_selector_oracle(app_module,monkeypatch,shape):
+    app=app_module
+    rows=[_unique_primary(app,index) for index in range(45)]
+    if shape=="late_frequent":
+        rows.extend(_unique_primary(app,index,home="ZZZ Late frequent team") for index in range(45,53))
+    elif shape=="canonical_aliases":rows.extend(_pair(app))
+    summary=_summary(rows);original=deepcopy(summary)
+    with app.app.test_request_context("/calendario?lane=week"):
+        operation=_prepare(app,monkeypatch,summary) if shape!="unprepared" else False
+        cohorts={}
+        for row in rows:
+            item=app._v940_calendar_prepare_match(row,set(),{"team":set(),"league":set(),"match":set(),"all":[]})
+            for label in dict.fromkeys(str(value or '').strip() for value in (
+                item.get('safe_home') or item.get('home_team'),item.get('safe_away') or item.get('away_team'))):
+                if label:cohorts.setdefault(label,[]).append(row)
+        # Independent unchanged full selector, with no preselection or count shortcut.
+        expected=[{"label":label,"value":label,"count":app._v991_selected(
+            summary,values,fixture_operation=operation).count} for label,values in cohorts.items()]
+        expected=sorted(expected,key=lambda value:(-value['count'],value['label']))[:32]
+        result=app.v940_calendar_context(summary,"week",app.today_iso(),fixture_operation=operation)
+    assert result['facets']['teams']==expected and len(expected)==32
+    assert result['facet_identity_state']==("UNPREPARED" if shape=="unprepared" else "PREPARED")
+    assert summary==original
+
+
+@pytest.mark.parametrize("fault",["identity","owner","exception"])
+def test_returned_team_options_keep_fresh_c3_owner_and_exception_boundaries(app_module,monkeypatch,fault):
+    app=app_module;rows=[_unique_primary(app,index) for index in range(45)]
+    summary=_summary(rows);original_batch=app._v991_count_cohorts
+    original_checked=PreparedFixtureSnapshot._checked_identity
+    observed=[];state={"target":None,"facet":False,"label":None}
+    def checked(snapshot,row):
+        result=original_checked(snapshot,row)
+        if state['facet'] and row is state['target']:
+            observed.append(result[0].state)
+            if fault=='exception':raise RuntimeError('owned_returned_facet_identity_failure')
+        return result
+    def batch(current,cohorts,**kwargs):
+        teams=[key for key in cohorts if isinstance(key,tuple) and key[0]=='teams']
+        if not teams:return original_batch(current,cohorts,**kwargs)
+        key=teams[0];state.update(target=cohorts[key][0],label=key[1],facet=True)
+        if fault=='identity':state['target'].update(home_canonical_team_id='owned-changed-returned-team')
+        elif fault=='owner':summary['valid_matches_today'].append(state['target'])
+        try:return original_batch(current,cohorts,**kwargs)
+        finally:state['facet']=False
+    with app.app.test_request_context('/calendario?lane=week'):
+        operation=_prepare(app,monkeypatch,summary)
+        monkeypatch.setattr(PreparedFixtureSnapshot,'_checked_identity',checked)
+        monkeypatch.setattr(app,'_v991_count_cohorts',batch)
+        if fault=='exception':
+            with pytest.raises(RuntimeError,match='owned_returned_facet_identity_failure'):
+                app.v940_calendar_context(summary,'week',app.today_iso(),fixture_operation=operation)
+            assert observed
+        else:
+            result=app.v940_calendar_context(summary,'week',app.today_iso(),fixture_operation=operation)
+            assert state['label'] in {value['label'] for value in result['facets']['teams']}
+            if fault=='identity':assert 'UNKNOWN_IDENTITY_CHANGED' in observed
+            else:assert result['facet_identity_state']=='UNPREPARED' and not operation.matches(summary)

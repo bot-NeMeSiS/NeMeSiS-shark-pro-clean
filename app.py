@@ -24604,6 +24604,14 @@ def v940_calendar_context(summary, lane="today", date_value=None, fixture_operat
                 for label in dict.fromkeys(str(label or '').strip() for label in labels):
                     if label:
                         facet_rows[family].setdefault(label, []).append(row)
+        # A singleton counts as one in every identity state. Anything beyond the
+        # first 32 lexical singleton labels cannot reach the existing top 32,
+        # even after every multi-observation cohort is grouped. Keep all those
+        # ambiguous cohorts; every requested count still checks current C3.
+        singleton_teams = set(sorted(label for label, rows in facet_rows['teams'].items()
+                                     if len(rows) == 1)[:32])
+        facet_rows['teams'] = {label: rows for label, rows in facet_rows['teams'].items()
+                              if len(rows) != 1 or label in singleton_teams}
         facet_batch = _v991_count_cohorts(summary,
             {(family,label):rows for family,values in facet_rows.items() for label,rows in values.items()},
             fixture_operation=operation)
