@@ -1795,19 +1795,21 @@ def _api_football_deep_enrichment_candidates(limit=1, with_prediction_roles=Fals
     from datetime import datetime,timezone
     now=datetime.now(timezone.utc)
     due_objects={id(item) for item in due_prediction_rows(DB_PATH,[value[3] for value in ranked],now=now)}
-    from engines.prediction_opportunity_hint import order_due_forecasts
+    from engines.prediction_opportunity_hint import order_due_forecasts, cached_1x2_hint
     from engines.client_competition_order import competition_display_rank, spanish_first_enabled
     selected_rank = 95
+    selected_hint = False
     for _tier,_lifecycle,_rank,item in order_due_forecasts([value for value in ranked if id(value[3]) in due_objects],now):
         subject=native_match(item,now)
         if subject:
             roles["forecast"]={"match_id":subject["match_id"],"fixture_id":subject["fixture_id"]}
             selected_rank=competition_display_rank(item)
+            selected_hint=cached_1x2_hint(item,now)
             break
-    # Keep primary and a validated fallback role. A full recent pool needs the
-    # existing bounded prematch read only when no due role exists or ES_EU has
-    # not already reached its highest audience band. Never retain both wide pools.
-    if len(ranked) == 160 and ("forecast" not in roles or (spanish_first_enabled() and selected_rank > 1)):
+    # Keep primary and a validated fallback role. A full recent pool may
+    # hide a priced subject even inside the highest audience band. Reuse
+    # the bounded prematch read; never retain both wide pools.
+    if len(ranked) == 160 and ("forecast" not in roles or (spanish_first_enabled() and (selected_rank > 1 or not selected_hint))):
         from engines.forecast_prematch_cache import prematch_candidates
         candidates = []; ranked = []; primary = item = None
         ranked = [rank_cached(value) for value in prematch_candidates(DB_PATH, now, start_date, end_date)]
@@ -1815,7 +1817,9 @@ def _api_football_deep_enrichment_candidates(limit=1, with_prediction_roles=Fals
         due_objects = {id(value) for value in due_prediction_rows(DB_PATH, [entry[3] for entry in ranked], now=now)}
         for _tier,_lifecycle,_rank,item in order_due_forecasts([value for value in ranked if id(value[3]) in due_objects],now):
             subject=native_match(item,now)
-            if subject and ("forecast" not in roles or competition_display_rank(item) < selected_rank):
+            if subject and ("forecast" not in roles or competition_display_rank(item) < selected_rank
+                    or (competition_display_rank(item) == selected_rank and not selected_hint
+                        and cached_1x2_hint(item,now))):
                 roles["forecast"]={"match_id":subject["match_id"],"fixture_id":subject["fixture_id"]}
                 break
     return roles

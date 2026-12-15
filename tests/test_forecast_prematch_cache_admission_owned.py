@@ -13,7 +13,7 @@ from engines.cron_request_budget import CronRequestBudget
 from test_statistics_refresh_integration import statistics_db, fixture_payload, offline
 
 
-@pytest.mark.parametrize('live_count',[159,160])
+@pytest.mark.parametrize('live_count',[158,159,160])
 def test_due_prematch_subject_is_not_hidden_by_a_full_recent_live_cohort(
         statistics_db,app_module,live_count,monkeypatch):
     assert app_module.local_safe_mode_enabled()
@@ -47,7 +47,9 @@ def test_due_prematch_subject_is_not_hidden_by_a_full_recent_live_cohort(
     roles=app_module._api_football_deep_enrichment_candidates(limit=1,with_prediction_roles=True)
     assert roles['primary']=={'match_id':'af-'+primary,'fixture_id':primary}
     assert roles.get('forecast')=={'match_id':'af-'+target,'fixture_id':target}
-    assert calls==([1] if live_count==160 else [])
+    # A full recent pool with an unpriced highest-band subject must also look
+    # for a priced same-band subject outside it. A smaller pool needs no fallback.
+    assert calls==([1] if live_count>=159 else [])
     if live_count==160:
         # A caller's planning read cannot borrow another runner's persisted lease.
         with sqlite3.connect(statistics_db) as conn:
