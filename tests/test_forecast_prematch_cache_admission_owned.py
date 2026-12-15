@@ -242,7 +242,7 @@ def test_fallback_keeps_the_160_bound_and_never_nominates_deferred_ns(prematch,a
     assert roles['primary']['fixture_id']==legacy[0] and 'forecast' not in roles
 
 
-@pytest.mark.parametrize('blocked_count', [159, 160])
+@pytest.mark.parametrize('blocked_count', [158, 159, 160])
 @pytest.mark.parametrize('field', ['next_due_at', 'lease_until'])
 def test_due_subject_is_not_hidden_behind_deferred_ns_rows(
         prematch, app_module, monkeypatch, blocked_count, field):
@@ -278,7 +278,9 @@ def test_due_subject_is_not_hidden_behind_deferred_ns_rows(
     assert legacy == [primary]
     assert roles['primary']=={'match_id':'af-'+primary,'fixture_id':primary}
     assert roles.get('forecast')=={'match_id':'af-559999','fixture_id':'559999'}
-    assert calls == ([1] if blocked_count==160 else [])
+    # A full unpriced recent pool may consult the bounded cached reader even
+    # when its due subject is visible; a below-cap pool never needs that read.
+    assert calls == ([1] if blocked_count>=159 else [])
     with sqlite3.connect(path) as conn:
         assert conn.execute('SELECT COUNT(*) FROM '+prediction.TABLE+
             " WHERE lease_token='another-owned-runner'").fetchone()[0]==blocked_count
