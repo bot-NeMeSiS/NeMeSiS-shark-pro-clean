@@ -3,6 +3,7 @@ from contextlib import closing
 from datetime import timedelta
 import json
 import sqlite3
+from urllib.parse import parse_qs
 
 import pytest
 
@@ -58,26 +59,27 @@ def _eligible(cat):
 
 
 @pytest.mark.parametrize('width,height',[(390,844),(320,844),(1350,538)])
-def test_zero_upcoming_page_exposes_existing_today_filter_without_js(browser,day_cohort,tmp_path,width,height):
+@pytest.mark.parametrize('javascript',[False,True])
+def test_zero_upcoming_page_exposes_existing_today_filter(browser,day_cohort,tmp_path,width,height,javascript):
     p=day_cohort
     response,cat=_catalogue(p)
     assert cat['total']==26 and cat['page']==1 and len(cat['matches'])==24
     assert not _eligible(cat) and not ({m['id'] for m in cat['matches']} & set(p['mids'][:2]))
     assert all(m['competition']=='La Liga' for m in cat['matches'])
-    context,page,requests,errors=open_page(browser,p,'/combinadas',width=width,height=height,javascript=False)
+    context,page,requests,errors=open_page(browser,p,'/combinadas',width=width,height=height,javascript=javascript)
     try:
         select=page.locator('select[name="date_mode"]')
-        assert select.is_visible()  # Baseline: hidden inside closed details.
-        assert page.locator('[data-combi-today-access]').is_visible()
+        shortcut=page.get_by_role('button',name='Hoy en Madrid',exact=True)
+        assert shortcut.is_visible()  # Baseline: only a closed filter offered Today.
+        assert page.locator('details.ns-market-search').get_attribute('open') is None
         assert select.input_value()=='upcoming'
-        assert 'Hoy en Madrid' in select.inner_text()
-        assert page.get_by_role('button',name='Buscar partidos',exact=True).is_visible()
+        assert 'Hoy en Madrid' in select.text_content()
         assert page.get_by_role('button',name='Siguiente',exact=True).is_visible()
         assert page.locator('[data-market-match]').count()==24
         assert page.locator('input[data-market-choice]:enabled').count()==0
         geometry=page.evaluate('''() => {
           const box=e=>{const r=e.getBoundingClientRect();return {top:r.top,bottom:r.bottom,width:r.width,height:r.height}};
-          const select=document.querySelector('[name=date_mode]');
+          const select=document.querySelector('[data-combi-today-access]');
           const nav=[...document.querySelectorAll('nav')].find(e=>getComputedStyle(e).position==='fixed'&&e.getBoundingClientRect().top>innerHeight/2);
           return {select:box(select),bottom:nav?box(nav):null,width:innerWidth,scrollWidth:document.documentElement.scrollWidth};
         }''')
@@ -86,11 +88,28 @@ def test_zero_upcoming_page_exposes_existing_today_filter_without_js(browser,day
         assert geometry['select']['bottom'] <= (geometry['bottom']['top'] if geometry['bottom'] else height)
         page.keyboard.press('Tab')
         for _ in range(35):
-            if select.evaluate('(e)=>document.activeElement===e'):break
+            if shortcut.evaluate('(e)=>document.activeElement===e'):break
             page.keyboard.press('Tab')
-        assert select.evaluate('(e)=>document.activeElement===e')
-        page.keyboard.press('Home');page.keyboard.press('ArrowDown')
-        assert select.input_value()=='today'
+        assert shortcut.evaluate('(e)=>document.activeElement===e')
+        assert shortcut.get_attribute('name')=='browse_day' and shortcut.get_attribute('value')=='today'
+        posted=[]
+        def native_browse(route):
+            req=route.request
+            if req.method!='POST':return route.fallback()
+            fields=parse_qs(req.post_data or '')
+            assert fields.get('browse_day')==['today'] and fields.get('csrf_token')
+            assert fields.get('mode')==['manual'] and fields.get('action') in (None,['browse'])
+            posted.append(fields)
+            reply=p['clients']['ELITE'].post('/combinadas',data=req.post_data,
+                content_type='application/x-www-form-urlencoded')
+            return route.fulfill(status=reply.status_code,body=reply.data,
+                headers={k:v for k,v in reply.headers.items() if k.lower() not in {'content-length','set-cookie'}})
+        page.route('**/combinadas',native_browse)
+        with page.expect_navigation(wait_until='domcontentloaded') as navigation:page.keyboard.press('Enter')
+        assert navigation.value.status==200 and len(posted)==1
+        assert page.locator('select[name="date_mode"]').input_value()=='today'
+        assert page.locator('input[data-market-choice]:enabled').count()==6
+        assert {m['id'] for m in p['captured'][-1][1]['center']['catalogue']['matches']}==set(p['mids'][:2])
         assert not errors and not p['attempts']
         (tmp_path/'geometry.json').write_text(json.dumps(geometry,indent=2))
         page.screenshot(path=str(tmp_path/'catalogue-today-access.png'))
@@ -113,7 +132,7 @@ def test_today_browse_keeps_original_selection_amount_filters_and_saved_draft(da
     assert len(drafts)==1
     page2,_=_catalogue(p,'/combinadas?page=2')
     values=fields(Forms(page2.get_data(as_text=True)).manual())
-    values.update(action='browse',pick_ids=[legs[0]['id']],date_mode='today',q='Club',league='Segunda División',stake='0,25')
+    values.update(browse_day='today',pick_ids=[legs[0]['id']],date_mode='upcoming',day='2026-12-25',page='2',q='Club',league='Segunda División',stake='0,25')
     browsed=c.post('/combinadas',data=values)
     assert browsed.status_code==200
     ctx=p['captured'][-1][1]
@@ -136,6 +155,9 @@ def test_positive_today_keeps_return_control_and_denied_roles_private(browser,da
     try:
         assert page.locator('input[data-market-choice]:enabled').count()==6
         assert not page.locator('[data-combi-today-access]').count()
+        summary=page.locator('details.ns-market-search>summary')
+        assert summary.is_visible()
+        summary.focus();page.keyboard.press('Enter')
         assert page.locator('select[name="date_mode"]').is_visible()
         assert page.locator('select[name="date_mode"]').input_value()=='today'
         assert 'Volver a próximos días' in page.locator('details.ns-market-search>summary').inner_text()
@@ -210,7 +232,7 @@ def test_visible_browse_action_keeps_pointer_and_native_keyboard_access(browser,
     p=day_cohort
     context,page,_,errors=open_page(browser,p,'/combinadas',width=width,height=height,javascript=False)
     try:
-        button=page.get_by_role('button',name='Buscar partidos',exact=True)
+        button=page.get_by_role('button',name='Hoy en Madrid',exact=True)
         proof=button.evaluate('''e => {
           const r=e.getBoundingClientRect();const hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
           const nav=[...document.querySelectorAll('nav')].find(n=>getComputedStyle(n).position==='fixed'&&n.getBoundingClientRect().top>innerHeight/2);
