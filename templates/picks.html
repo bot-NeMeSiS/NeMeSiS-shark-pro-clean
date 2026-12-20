@@ -65,7 +65,6 @@
     </aside>
   </section>
   {% else %}
-  <details class="v933-panel"{% if readiness.get('state') == 'membership_locked' %} open{% endif %}><summary>Pronósticos editoriales SHARK · estado de esta consulta</summary>
   <section class="ns-video-empty-dashboard ns-video-picks-empty" data-empty-dashboard="resolved">
     {% if readiness.get('state') == 'membership_locked' %}
       {{ empty_state('Acceso a pronósticos restringido', readiness.get('message'), 'Ver calendario', '/calendario', 'matches') }}
@@ -73,6 +72,7 @@
     {{ empty_state('No hay pronósticos SHARK disponibles en esta vista', readiness.get('message') or 'Esta vista solo muestra selecciones con partido, mercado, cuota y riesgo reales verificados.', 'Ver lectura del mercado', '/oportunidades', 'odds') }}
     {% endif %}
   </section>
+  <details class="v933-panel"{% if readiness.get('state') == 'membership_locked' %} open{% endif %}><summary>Pronósticos editoriales SHARK · estado de esta consulta</summary>
   <section class="v933-panel v933-pick-readiness" data-pick-readiness="{{ readiness.get('state') or 'waiting_for_real_data' }}" aria-label="{{ ui('Estado de pronósticos y partidos en observación') }}">
     {{ section_header('Partidos de esta consulta en observación', 'Contexto de calendario; estos partidos no son apuestas ni pronósticos aprobados.') }}
     <div class="v933-kpi-grid">

@@ -211,6 +211,7 @@ jobs:
             --ignore=tests/test_catalog_caller_lifecycle.py
             --ignore=tests/test_combi_compact_actual_app.py
             --ignore=tests/test_tipster_customer_journey.py
+            --ignore=tests/test_client_availability_clarity.py
             --ignore=tests/test_principal_competition_journey.py
             --ignore=tests/test_double_chance_app.py
             --ignore=tests/test_admin_login_recovery.py
@@ -326,6 +327,7 @@ jobs:
             tests/test_catalog_caller_lifecycle.py \
             tests/test_combi_compact_actual_app.py \
             tests/test_tipster_customer_journey.py \
+            tests/test_client_availability_clarity.py \
             tests/test_principal_competition_journey.py \
               tests/test_double_chance_app.py \
             tests/test_admin_login_recovery.py \
