@@ -3,7 +3,6 @@
 
   var bars = Array.prototype.slice.call(document.querySelectorAll('[data-v934-realtime]'));
   var adminButtons = Array.prototype.slice.call(document.querySelectorAll('[data-v934-admin-action]'));
-  if (!bars.length && !adminButtons.length) return;
   var shared = window.__nemesisV935Realtime || (window.__nemesisV935Realtime = { entries: {} });
   function text(source, values) {
     return window.NemesisI18n ? window.NemesisI18n.text(source, values) : source;
@@ -1426,9 +1425,13 @@
     window.addEventListener('offline', function () { if (directo) directo.failed(); });
   }
 
-  bars.forEach(start);
-
-  adminButtons.forEach(function (button) {
+  function bootRealtime() {
+    bars = Array.prototype.slice.call(document.querySelectorAll('[data-v934-realtime]'));
+    bars.forEach(start);
+    adminButtons = Array.prototype.slice.call(document.querySelectorAll('[data-v934-admin-action]'));
+    adminButtons.forEach(function (button) {
+    if (button.dataset.v934AdminStarted) return;
+    button.dataset.v934AdminStarted = 'true';
     button.addEventListener('click', function () {
       var endpoint = button.getAttribute('data-v934-admin-action');
       var output = document.querySelector('[data-v934-admin-output]');
@@ -1445,5 +1448,12 @@
         .catch(function () { if (output) output.textContent = 'No se pudo completar la acción segura.'; })
         .finally(function () { button.disabled = false; button.removeAttribute('aria-busy'); });
     });
-  });
+    });
+  }
+  // The same idempotent boot handles deferred, early and late asset delivery.
+  // It owns the existing controller/timer; lifecycle protection never polls.
+  window.NemesisRealtimeBoot = bootRealtime;
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', bootRealtime, {once:true});
+  } else bootRealtime();
 })();

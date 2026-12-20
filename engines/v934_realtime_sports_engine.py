@@ -375,6 +375,7 @@ def cached_realtime_snapshot(
     ttl_seconds: int = MATCH_CACHE_TTL_SECONDS,
     force: bool = False,
     wait_for_build: bool = True,
+    coalesce_seconds: float = 0.0,
 ) -> tuple[dict[str, Any], str]:
     cache_key = _text(key, 160) or "default"
     now_mono = time.monotonic()
@@ -395,6 +396,15 @@ def cached_realtime_snapshot(
     # requests a rebuild; it does not bypass copy isolation or invalidation.
     with _snapshot_build_admission(build_lock, wait_for_build) as acquired:
         if not acquired:
+            # A public read may spend only its remaining bounded coalescing
+            # allowance waiting for this owner. It never becomes a builder,
+            # renews a clock, or accepts an invalidated/expired graph.
+            try:
+                allowance = max(0.0, min(2.0, float(coalesce_seconds)))
+            except (TypeError, ValueError, OverflowError):
+                allowance = 0.0
+            if not force and allowance > 0 and build_lock.acquire(timeout=allowance):
+                build_lock.release()
             # Publication may race the initial miss. Serve only a fresh entry;
             # never clone or relabel an expired graph while its owner builds.
             with _CACHE_LOCK:

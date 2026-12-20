@@ -80,7 +80,7 @@ def test_refresh_api_contract_is_unchanged(app_module):
 
 
 @pytest.mark.parametrize("path", ["/calendar", "/picks", "/directo", "/api/realtime/sports"])
-def test_calendar_does_not_wait_behind_home_cache_build(statistics_db, app_module, monkeypatch, path):
+def test_calendar_wait_is_bounded_behind_home_cache_build(statistics_db, app_module, monkeypatch, path):
     a = app_module
     key = a._public_sports_cache_key()
     cache.invalidate_realtime_cache(key)
@@ -107,7 +107,9 @@ def test_calendar_does_not_wait_behind_home_cache_build(statistics_db, app_modul
             assert entered.wait(timeout=5)
             other = pool.submit(get, path)
             assert competing.wait(timeout=5), "Competitor did not reach actual shared cache"
-            response = other.result(timeout=.5)
+            started = time.perf_counter()
+            response = other.result(timeout=3)
+            assert time.perf_counter() - started < 2.5
             assert response.status_code == 503
             assert response.headers["Cache-Control"] == "no-store"
             if path.startswith("/api/"):
