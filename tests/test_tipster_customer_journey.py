@@ -903,3 +903,52 @@ def test_authenticated_app_owns_current_agenda_before_viewport_measurement(custo
 def test_canonical_brand_all_formats_failure_keeps_named_links(browser,customer_cohort,tmp_path):
     _assert_canonical_brand_recovery(browser,customer_cohort,tmp_path,'all_failed')
 
+
+
+
+class _SurfaceScripts(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.sources = []
+        self.consumer = False
+
+    def handle_starttag(self, tag, attrs):
+        values = dict(attrs)
+        if 'data-v934-realtime' in values or 'data-v934-admin-action' in values:
+            self.consumer = True
+        if tag == 'script' and values.get('src'):
+            self.sources.append(urlsplit(values['src']))
+
+
+def test_realtime_updater_loads_only_where_needed_on_client_journey(customer_cohort):
+    p = customer_cohort
+    a = p['a']
+    clients = dict(p['clients'], anonymous=a.app.test_client())
+    start = len(p['odds_attempts']), len(p['prediction_attempts'])
+    version = a.realtime_script_version()
+    failures = []
+    for role, paths in [
+        ('anonymous', ('/', '/picks', '/combinadas')),
+        ('free', ('/', '/app', '/picks', '/combinadas')),
+        ('pro', ('/app', '/picks', '/combinadas', '/combis', '/mi-app', '/directo', '/calendario')),
+        ('elite', ('/app', '/picks', '/combinadas', '/inicio', '/panel-cliente', '/live')),
+    ]:
+        for path in paths:
+            response = clients[role].get(path)
+            assert response.status_code == 200, (role, path, response.status_code)
+            page = _SurfaceScripts()
+            page.feed(response.get_data(as_text=True))
+            page.close()
+            urls = [s for s in page.sources if s.path == '/static/v934-realtime.js']
+            live = path in ('/directo', '/live')
+            keep = live or path == '/calendario'
+            assert page.consumer is live, (role, path)
+            if len(urls) != int(keep):
+                failures.append((role, path, len(urls)))
+            if keep and urls:
+                assert parse_qs(urls[0].query) == ({'v': [version]} if version else {})
+            if path in ('/combinadas', '/combis'):
+                assert sum(s.path == '/static/combinadas.js' for s in page.sources) == 1
+            assert any(s.path == '/static/platform-motion.js' for s in page.sources)
+    assert start == (len(p['odds_attempts']), len(p['prediction_attempts']))
+    assert not failures, failures
