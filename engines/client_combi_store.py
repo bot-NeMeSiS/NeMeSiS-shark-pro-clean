@@ -550,6 +550,50 @@ def read_center(path, user_id='', *, now=None, catalogue_filters=None, selected=
                 **provider}
 
 
+def _filtered_prediction_rows(conn, *, day, q, league):
+    """Filter bounded native metadata, never forecast bodies or native proofs."""
+    from engines.api_football_prediction_engine import TABLE, MAX_ROWS
+    if not _table(conn, TABLE):
+        return ()
+    fields = list(('home_team', 'away_team', 'competition_name', 'league_name', 'country') if q
+                  else ('competition_name', 'league_name') if league else ())
+    if day:
+        fields.append('kickoff_iso')
+    # Native presentation fields are small. A malformed/wide value is unknown,
+    # not proof of no matching forecast. Do not fetch raw_json or receipt bodies.
+    columns = ['r.rowid AS receipt_row']
+    for field in fields:
+        bound = 64 if field == 'kickoff_iso' else 960
+        columns.append("CASE WHEN m."+field+" IS NULL THEN '' WHEN typeof(m."+field+
+                       ") IN ('text','integer','real') AND length(CAST(m."+field+
+                       " AS BLOB))<="+str(bound)+" THEN CAST(m."+field+" AS TEXT) END AS "+field)
+    rows = conn.execute('SELECT '+','.join(columns)+' FROM '+TABLE+' r '
+        'LEFT JOIN matches m ON m.id=r.match_id WHERE r.status=\'AVAILABLE\' '
+        'ORDER BY r.received_at DESC LIMIT ?', (MAX_ROWS+1,))
+    selected = []
+    for index, row in enumerate(rows):
+        # The existing cache capacity bounds metadata work too. Legacy overflow
+        # cannot silently turn a partial scan into an empty or complete result.
+        if index == MAX_ROWS:
+            raise ValueError('Forecast metadata capacity is unconfirmed')
+        if len(selected) == 12:
+            continue
+        if any(row[field] is None for field in fields):
+            raise ValueError('Forecast filter metadata is incomplete')
+        if day:
+            from zoneinfo import ZoneInfo
+            kickoff = clock(row['kickoff_iso'])
+            if not kickoff or kickoff.astimezone(ZoneInfo('Europe/Madrid')).date().isoformat() != day:
+                continue
+        if q and q not in key(' '.join(str(row[field] or '') for field in
+                ('home_team','away_team','competition_name','league_name','country'))):
+            continue
+        if league and league != key(row['competition_name'] or row['league_name']):
+            continue
+        selected.append(row['receipt_row'])
+    return tuple(selected)
+
+
 def _provider_service(conn, user, now, *, filters=None):
     """One read snapshot; existing forecast, quote, identity and draft policies."""
     empty={'provider_predictions':[],'provider_opportunities':[],'provider_proposals':[],
@@ -585,10 +629,11 @@ def _provider_service(conn, user, now, *, filters=None):
         return subject
     owned_transaction=conn.in_transaction
     try:
-        # Assess quotes inside the same top12, before choosing six visible
-        # cards. Criteria and native validation still run on this read snapshot.
+        # Directed queries select matching metadata before the same top12 body
+        # read. Unfiltered calls retain the identical existing reader path.
+        window = {'_receipt_rows': _filtered_prediction_rows(conn, day=day, q=q, league=league)} if day or q or league else {}
         forecasts=_read_predictions_from_connection(conn,now=now,limit=12,
-            native_reader=scoped_native,_composition_window=True)
+            native_reader=scoped_native,_composition_window=True, **window)
     except (sqlite3.Error,ValueError,TypeError,KeyError,AttributeError,RecursionError):
         if owned_transaction and not conn.in_transaction:raise
         return {**empty,'provider_read_state':'READ_UNAVAILABLE'}

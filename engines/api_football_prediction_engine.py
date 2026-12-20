@@ -279,7 +279,7 @@ def sync_prediction(conn, row, transport, now):
 
 
 def _read_predictions_from_connection(conn, *, match_id=None, now, limit=6, native_reader=None,
-                                      _composition_window=False):
+                                      _composition_window=False, _receipt_rows=None):
     """Existing bounded projection on a caller-owned connection; no transaction ownership."""
     if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (TABLE,)).fetchone():
         return []
@@ -293,9 +293,20 @@ def _read_predictions_from_connection(conn, *, match_id=None, now, limit=6, nati
             fields.append("CASE WHEN typeof("+name+")='text' AND length(CAST("+name+
                           " AS BLOB))<="+str(bound)+" THEN "+name+" END AS "+name)
         projection = ','.join(fields)
+    scope, values = ("AND match_id=? ", (match_id,)) if match_id else ("", ())
+    if _receipt_rows is not None:
+        # Internal filter hints select only metadata/PKs. They grant no identity,
+        # freshness, entitlement or quote authority; every receipt is checked below.
+        if (native_reader is None or _composition_window is not True
+                or not isinstance(_receipt_rows, tuple) or len(_receipt_rows) > 12
+                or any(type(value) is not int for value in _receipt_rows)):
+            raise ValueError('Invalid internal receipt window')
+        if not _receipt_rows:
+            return []
+        scope += f"AND {TABLE}.rowid IN (" + ','.join('?' for _ in _receipt_rows) + ') '
+        values += _receipt_rows
     rows = conn.execute(f"SELECT {projection} FROM {TABLE} WHERE status='AVAILABLE' " +
-        ("AND match_id=? " if match_id else "") + f"ORDER BY {TABLE}.received_at DESC LIMIT 12",
-        (match_id,) if match_id else ()).fetchall()
+        scope + f"ORDER BY {TABLE}.received_at DESC LIMIT 12", values).fetchall()
     result = []
     for row in rows:
         received, subject = clock(row["received_at"]), (native_reader or canonical)(conn, row["match_id"], now)
