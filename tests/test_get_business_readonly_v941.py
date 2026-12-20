@@ -252,19 +252,25 @@ def test_canonical_client_gets_do_not_mutate_business_tables(app_module,monkeypa
         conn.execute("UPDATE users SET role=?,membership=?,membership_expires_at=? WHERE id=?",
                      (plan,plan,"2030-01-01T00:00:00+00:00","qa-read-client"))
     calendar_reads=[]
+    directo_reads=[]
     home_only_reads=[]
     def read_summary(*, selected_date=None, _prepare_only=False, _home_only=False):
-        # Calendar explicitly prepares its selected date without the unused Home view.
-        # Preserve this suite's snapshots and SQLite DML observer unchanged.
+        # Both server-selected compact consumers omit the unused Home view.
+        # Keep exact endpoint/date checks and all snapshots/DML observers.
         if _prepare_only:
-            assert a.request.endpoint == "calendar_page"
-            assert selected_date == a.today_iso()
-            calendar_reads.append(selected_date)
+            assert _home_only is False
+            if a.request.endpoint == "calendar_page":
+                assert selected_date == a.today_iso()
+                calendar_reads.append(selected_date)
+            else:
+                assert a.request.endpoint == "live_page"
+                assert a.request.path == "/live" and selected_date is None
+                directo_reads.append(a.request.path)
         else:
             assert selected_date is None
         if _home_only:
             assert not _prepare_only
-            assert a.request.path in {"/live", "/picks", "/shark"}
+            assert a.request.path in {"/picks", "/shark"}
             home_only_reads.append(a.request.path)
         return {
             "storage_status":"ok","valid_matches_today_count":0,"valid_matches_today":[],
@@ -282,7 +288,8 @@ def test_canonical_client_gets_do_not_mutate_business_tables(app_module,monkeypa
         assert snapshot(db)==before, (plan,route)
         assert not writes, (plan,route,writes)
     assert calendar_reads == [a.today_iso()]
-    assert set(home_only_reads) == {"/live", "/picks", "/shark"}
+    assert directo_reads == ["/live"]
+    assert set(home_only_reads) == {"/picks", "/shark"}
 
 def test_canonical_admin_gets_do_not_mutate_business_tables(app_module,monkeypatch,tmp_path):
     a,db=isolated(app_module,monkeypatch,tmp_path)

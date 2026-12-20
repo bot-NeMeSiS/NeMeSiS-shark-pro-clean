@@ -182,9 +182,17 @@ if _owned_supervisor:
             original,prior,old_calls,old_window=measured(a,client,route,**kwargs)
         elapsed=math.ceil(time.perf_counter()-started)+1
         windows=(window,old_window)
-        # Check the entire public metric contract, including sports_quality,
-        # definitions and identity coverage; chosen KPI fields alone are insufficient.
+        # All rendered metrics, definitions and identity coverage remain exact.
+        # Directo now deliberately omits only the unrendered Home diagnostic;
+        # the complete HTTP markup is still compared below, so rendering that
+        # field later cannot silently weaken the public response contract.
         metric_left,metric_right=deepcopy(data['sports_metrics']),deepcopy(prior['sports_metrics'])
+        if route == '/directo':
+            assert metric_left.pop('sports_quality') == {}
+            full_quality = metric_right.pop('sports_quality')
+            assert set(full_quality) == {'live_real','live_conflicts','tier_sa_available',
+                                        'tier_sa_surfaced','unknown','stale','last_sync','external_calls'}
+            assert full_quality['external_calls'] == 0
         if metric_left['generated_at_madrid']!=metric_right['generated_at_madrid']:
             same_evaluation(metric_left['generated_at_madrid'],metric_right['generated_at_madrid'],windows)
             metric_left.pop('generated_at_madrid');metric_right.pop('generated_at_madrid')
@@ -215,8 +223,9 @@ if _owned_supervisor:
         for protected in ('provider_observed_at','live_valid_until_madrid','score_home','fixture_id'):
             changed=deepcopy(original_state);changed[protected]='MUTATED_QA_OWN_EVIDENCE'
             with pytest.raises(AssertionError):same_state(original_state,changed,(window,window),elapsed)
-        # All three views retain Home-derived quality; omit only unused metrics.
-        assert calls['build_sports_home_sections']==old_calls['build_sports_home_sections']==1
+        # Only Directo no longer consumes the Home-only derivation.
+        assert old_calls['build_sports_home_sections'] == 1
+        assert calls['build_sports_home_sections'] == (0 if route == '/directo' else 1)
         assert calls['build_sports_metrics_contract']<old_calls['build_sports_metrics_contract']
         assert calls['_v991_prepare_summary_operation']==old_calls['_v991_prepare_summary_operation']==1
         assert calls['_v991_realtime_projection']==old_calls['_v991_realtime_projection']
