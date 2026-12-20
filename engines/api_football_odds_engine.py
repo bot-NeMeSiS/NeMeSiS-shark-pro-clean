@@ -720,6 +720,11 @@ def _claim(conn, candidates, cfg, env, now, *, allocation_evidence=None):
                           "provider_quota_consulted": False}, len(due), 0, ""
 
     selected = _select_due_fairly(due, count, feature_used, now)
+    # Selection shares this request's deadline; no reservation has been written.
+    if exhausted():
+        conn.rollback()
+        return [], None, {"status": "TIME_BUDGET",
+                          "budget_scope": "LOCAL_REQUEST_TIME_BUDGET"}, len(due), 0, ""
     lease_until = _stamp(now + timedelta(seconds=90))
     for item in selected:
         item["lease_token"] = uuid.uuid4().hex
