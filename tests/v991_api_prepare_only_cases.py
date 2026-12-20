@@ -43,7 +43,8 @@ class Runtime:
         self.codes = {getattr(app, name).__code__: name for name in (
             'get_public_home_sports_summary', '_v991_finish_summary', '_v991_prepare_summary_operation',
             '_build_public_home_sports_summary', 'build_sports_home_sections',
-            'build_sports_metrics_contract', 'get_v934_realtime_context')}
+            'build_sports_metrics_contract', 'get_v934_realtime_context',
+            'get_sports_metrics_contract')}
         self.clients = {}
         from flask import session
         with closing(sqlite3.connect(database)) as conn, conn:
@@ -295,10 +296,19 @@ class ApiPrepareOnlyContracts(unittest.TestCase):
         response,_,probe = self.r.request({'scope':'matches','_prepare_only':'true'})
         self.assertEqual(response.status_code,200)
         self.assertTrue(all(not r['prepare_only'] for r in probe['calls'] if r['function']=='get_public_home_sports_summary'))
-        self.r.invalidate()
-        response,_,probe = self.r.request({'consumer':'directo-v2','scope':'matches'},path='/live')
-        self.assertEqual(response.status_code,200)
-        self.assertTrue(all(not r['prepare_only'] for r in probe['calls'] if r['function']=='get_public_home_sports_summary'))
+        # The HTML Directo route now selects preparation on the server. Query
+        # parameters neither enable it elsewhere nor disable this compact route.
+        for query in ({'consumer':'directo-v2','scope':'matches'},
+                      {'consumer':'unknown-consumer','scope':'all','_prepare_only':'false'}, {}):
+            with self.subTest(html_directo_query=query):
+                self.r.invalidate()
+                response,_,probe = self.r.request(query,path='/live')
+                self.assertEqual(response.status_code,200)
+                modes = [r['prepare_only'] for r in probe['calls'] if r['function']=='get_public_home_sports_summary']
+                self.assertTrue(modes);self.assertEqual(set(modes),{True})
+                self.assertEqual(self.r.post_finish(probe,'build_sports_home_sections'),0)
+                self.assertEqual(self.r.totals(probe)['get_sports_metrics_contract'],1)
+                self.assertEqual(probe['reference_PK_batches'],1)
 
     def test_explicit_prepared_summary_does_not_select_getter_mode(self):
         for consumer in ('directo-v2','fixture-metrics-v1'):
