@@ -1,10 +1,10 @@
-{% macro draft_review(review) -%}
+{% macro draft_review(review, can_build=false) -%}
 <section class="ns-combi-panel" id="revision-borrador" aria-labelledby="revision-borrador-titulo" data-combi-review="NEMESIS-COMBI-REVIEW-V1">
 <h2 id="revision-borrador-titulo">Tu borrador, revisado con los datos actuales</h2>
 <p>Guardado: {{ review.created_at|madrid_datetime_label }} · Revisión: {{ review.checked_at|madrid_datetime_label }}</p>
 <p>El original no cambia. Esta lectura consulta lo guardado en NeMeSiS, no una oferta nueva de la casa.</p>
 <p>{{ review.changed_count }} cuotas cambiadas · {{ review.blocked_count }} selecciones bloqueadas o no disponibles.</p>
-{% if review.can_prepare %}<p>La vista previa siguiente utiliza las cuotas revisadas. Solo se guardará otro borrador si pulsas el botón correspondiente.</p><p><a href="#combi-preview">Ir a la vista previa</a></p>{% else %}<p class="ns-combi-warning">No se prepara una combinada válida con este borrador. {{ review.reason }} Revisa las selecciones; no se completa con sustituciones.</p><p><a href="#combi-manual-builder">Revisar selecciones</a></p>{% endif %}
+{% if not can_build %}<p class="ns-combi-warning">No se han podido confirmar las opciones actuales para preparar este borrador. Se conservan sus datos; no se prepara ni se guarda otra copia en esta lectura.</p>{% elif review.can_prepare %}<p>La vista previa siguiente utiliza las cuotas revisadas. Solo se guardará otro borrador si pulsas el botón correspondiente.</p><p><a href="#combi-preview">Ir a la vista previa</a></p>{% else %}<p class="ns-combi-warning">No se prepara una combinada válida con este borrador. {{ review.reason }} Revisa las selecciones; no se completa con sustituciones.</p><p><a href="#combi-manual-builder">Revisar selecciones</a></p>{% endif %}
 {% if not review.can_prepare %}
 {% set blockers = namespace(reasons=[]) %}{% for leg in review.comparisons %}{% for reason in leg.reasons %}{% if reason not in blockers.reasons %}{% set blockers.reasons = blockers.reasons + [reason] %}{% endif %}{% endfor %}{% endfor %}
 {% if blockers.reasons %}<ul aria-label="Motivos que impiden preparar este borrador">{% for reason in blockers.reasons %}<li>{{ reason }}</li>{% endfor %}</ul>{% endif %}

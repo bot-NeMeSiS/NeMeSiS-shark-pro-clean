@@ -10,9 +10,10 @@
 <div class="v933-page ns-combis" data-v933-template="combis" data-combi-contract="NEMESIS-COMBI-ADVICE-V1" data-combi-as-of="{{ center.as_of|default('') }}" data-combi-page="{{ center.get('catalogue',{}).get('page',1) }}" data-combi-target="{{ request.args.get('match_id','')[:180] }}">
 {{ page_header('Combinadas', 'Borradores privados. No son apuestas ni pronósticos de SHARK.', 'target') }}
 {% include 'components/picks_workspace_nav.html' %}
-{% if form_state.entry_message %}<p class="ns-combi-warning" role="status">{{ form_state.entry_message }}</p>{% endif %}
+{% if form_state.entry_message and not read_failure %}<p class="ns-combi-warning" role="status">{{ form_state.entry_message }}</p>{% endif %}
 {% if error %}<p class="ns-combi-error" role="alert">{{ error }}</p>{% endif %}
-{% if request.args.get('guardado') == '1' %}<p role="status">Consulta tus borradores guardados abajo. No se ha colocado ninguna apuesta.</p>{% endif %}
+{% if request.args.get('guardado') == '1' and not read_failure %}<p role="status">Consulta tus borradores guardados abajo. No se ha colocado ninguna apuesta.</p>{% endif %}
+{% if not read_failure %}
 <details class="ns-combi-panel ns-market-intro"><summary>Ayuda para preparar tu borrador</summary>
 <nav class="ns-combi-links" aria-label="Secciones relacionadas"><a href="/calendario">Calendario</a><a href="/shark">Consultar SHARK</a><a href="/juego-responsable">Juego responsable</a></nav>
 {% if cap.can_build %}<p>{{ cap.plan }} permite preparar borradores manuales de hasta {{ cap.max_legs }} partidos. ELITE añade propuestas ordenadas automáticamente; no se presentan como pronósticos de acierto.</p>{% else %}<p>Con el plan {{ cap.plan }}, el constructor manual no está disponible. Consulta las condiciones de PRO y ELITE para ver qué funciones incluye cada plan.</p>{% endif %}
@@ -20,8 +21,12 @@
 {% if not center.signed_in %}<a href="/cliente-login">Iniciar sesión</a>
 {% elif not cap.can_build %}<p>La creación pertenece a PRO; la propuesta automática y hasta 15 selecciones, a ELITE. Las combinadas largas no se consideran seguras.</p><a href="/membresias">Consultar tu plan</a>{% endif %}
 </details>
-{% if review %}{{ draft_review(review) }}{% endif %}
-{% if preview %}
+{% endif %}
+{% if review %}{{ draft_review(review, cap.can_build and not read_failure) }}{% endif %}
+{% if read_failure %}
+{% if not review %}<p>La información de tu cuenta y tus borradores no se ha podido confirmar en esta lectura. Vuelve a abrir la página para comprobarla.</p>{% endif %}
+{% else %}
+{% if preview and cap.can_build %}
 <section class="ns-combi-panel" id="combi-preview" aria-labelledby="combi-preview-title">
 <h2 id="combi-preview-title">Revisión de combinada · borrador</h2>
 <p>{{ preview.legs|length }} selecciones · {{ preview.bookmaker }}</p>
@@ -57,5 +62,6 @@
 {% if center.blocked %}<details class="ns-combi-panel"><summary>Por qué algunas selecciones no se pueden combinar ({{ center.blocked|length }})</summary>{% for leg in center.blocked[:20] %}<article><h3>{{ leg.match }}</h3>{% for reason in leg.reasons %}<p>{{ reason }}</p>{% endfor %}<a href="{{ leg.advice_url }}">Ver explicación de SHARK</a></article>{% endfor %}<p>Se muestran hasta 20 motivos; no es una auditoría de todas las ligas.</p></details>{% endif %}
 <section class="ns-combi-panel" id="combinadas-guardadas"><h2>Mis borradores</h2><p>Últimos 20 de hasta 100 borradores privados. No son apuestas realizadas ni resultados para el ROI.</p>
 {% for draft in center.saved %}<details><summary>Borrador · {{ draft.created_at|madrid_datetime_label }}</summary>{% if draft.locked %}<p>Las selecciones de este borrador no están disponibles con tu plan actual.</p>{% else %}<p>Cuotas históricas guardadas, no oferta actual: {{ draft.payload.total_odds }} · {{ draft.payload.bookmaker }}</p>{% for leg in draft.payload.legs %}<p><a href="{{ leg.match_url }}">{{ leg.match }}</a> · {{ leg.selection_label }} · {{ leg.odds }}</p>{% endfor %}<p>No se liquida ni se apuesta automáticamente.</p><a href="/combinadas?borrador={{ draft.id|urlencode }}#revision-borrador">Revisar con datos actuales</a>{% endif %}</details>{% else %}<p>Todavía no hay borradores privados guardados.</p>{% endfor %}</section>
+{% endif %}
 </div>
 {% endblock %}

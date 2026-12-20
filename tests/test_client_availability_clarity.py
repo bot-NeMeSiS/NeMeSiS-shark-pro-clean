@@ -16,6 +16,7 @@ from engines import api_football_odds_engine as odds
 from engines import client_combi_store as store
 from engines import combi_draft_review
 from engines import madrid_time_engine
+from engines.combi_advisor_engine import CombiError
 from test_prediction_receipt_admin import _login
 from test_statistics_refresh_integration import fixture_payload
 from test_tipster_customer_journey import Forms, fields, open_owned_page, browser
@@ -185,6 +186,77 @@ def test_empty_picks_explains_current_reader_before_details(browser, clarity, tm
             page.keyboard.press('Enter')
         assert page.url.endswith(href)
         assert not observed['overflow'] and not errors
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('blocked', [False, True])
+@pytest.mark.parametrize('reopened', [False, True])
+def test_reopened_draft_read_failure_withholds_unconfirmed_actions(browser, clarity, monkeypatch, tmp_path, blocked, reopened):
+    p = clarity
+    url, original = create_draft(p, 2, blocked)
+    original_url = url
+    if not reopened:
+        from urllib.parse import urlencode
+        first_leg = json.loads(p['originals'][original['draft_id']])['legs'][0]['id']
+        url = '/combinadas?' + urlencode({'guardado':'1','pick':first_leg,'evidence':'not-current-evidence'})
+    reads = []
+    healthy_reader = store.read_center
+
+    def unavailable(*args, **kwargs):
+        reads.append(True)
+        raise CombiError('STORAGE_UNAVAILABLE', 'No se pudo leer la información guardada.', 503)
+
+    monkeypatch.setattr(store, 'read_center', unavailable)
+    response = p['clients']['ELITE'].get(url)
+    body = response.get_data(as_text=True)
+    assert response.status_code == 503 and reads == [True]
+    assert 'No se pudo leer la información guardada.' in body
+    assert 'id="combi-manual-builder"' not in body
+    assert 'href="#combi-manual-builder"' not in body
+    assert 'id="combi-preview"' not in body
+    assert 'href="#combi-preview"' not in body
+    assert 'Guardar borrador privado' not in body
+    assert 'Todavía no hay borradores privados guardados.' not in body
+    assert 'Con el plan FREE' not in body
+    assert 'Iniciar sesión' not in body
+    assert 'Consulta tus borradores guardados abajo.' not in body
+    assert 'La selección ha cambiado o ya no está disponible.' not in body
+    context = browser.new_context(viewport={'width':390,'height':844},java_script_enabled=False)
+    page = context.new_page()
+    def serve(route):
+        from urllib.parse import urlsplit
+        target = urlsplit(route.request.url)
+        assert target.hostname == 'clarity-unavailable.test' and route.request.method == 'GET'
+        if target.path == '/combinadas':
+            return route.fulfill(status=503,content_type='text/html; charset=utf-8',body=response.data)
+        assert target.path.startswith('/static/')
+        asset = p['clients']['ELITE'].get(target.path + ('?'+target.query if target.query else ''))
+        return route.fulfill(status=asset.status_code,body=asset.data,content_type=asset.content_type)
+    page.route('**/*',serve)
+    try:
+        assert page.goto('http://clarity-unavailable.test'+url,wait_until='networkidle').status == 503
+        panel = page.locator('[data-combi-review]')
+        assert panel.locator(':scope>article').count() == (2 if reopened else 0)
+        assert panel.get_by_role('link').count() == 0
+        if reopened:
+            assert panel.get_by_text('No se han podido confirmar las opciones actuales para preparar este borrador.',exact=False).is_visible()
+        else:
+            assert page.get_by_text('La información de tu cuenta y tus borradores no se ha podido confirmar en esta lectura.',exact=False).is_visible()
+        for i,leg in enumerate(original['comparisons'] if reopened else []):
+            article = panel.locator(':scope>article').nth(i)
+            assert article.locator('h3').inner_text() == leg['match']
+            for reason in leg['reasons']:
+                assert reason in article.inner_text()
+        assert not page.evaluate('document.documentElement.scrollWidth>innerWidth')
+        page.screenshot(path=str(tmp_path/('read-unavailable-'+str(blocked)+'.png')))
+        with closing(sqlite3.connect(p['db'])) as conn:
+            assert conn.execute('SELECT payload_json FROM client_combi_drafts WHERE id=?',(original['draft_id'],)).fetchone()[0] == p['originals'][original['draft_id']]
+        monkeypatch.setattr(store, 'read_center', healthy_reader)
+        restored = p['clients']['ELITE'].get(original_url)
+        assert restored.status_code == 200
+        assert p['captured'][-1][1]['review'] == original
+        assert ('Guardar borrador privado' in restored.get_data(as_text=True)) is (not blocked)
     finally:
         context.close()
 

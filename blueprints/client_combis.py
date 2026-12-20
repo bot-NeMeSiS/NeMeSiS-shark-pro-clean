@@ -166,7 +166,7 @@ def create_client_combi_blueprint(db_path, current_user_resolver=None):
                 return jsonify({'ok':False,'error':'CATALOGUE_VIEW_LIMIT','external_calls':0}), 503
             return response, 200
         return render_template('combis.html', data={}, center=center, preview=result, error=error,
-                               form_state=state, review=review, request_id=uuid.uuid4().hex), status
+                               form_state=state, review=review, read_failure=read_failure, request_id=uuid.uuid4().hex), status
 
     @bp.route('/combinadas', methods=['GET','POST'])
     def page():
