@@ -4,8 +4,9 @@
 {% set available = namespace(choices=0) %}
 {% for match in catalogue.matches %}{% for group in match.groups %}{% set available.choices = available.choices + (group.choices|selectattr('eligible')|list|length) %}{% endfor %}{% endfor %}
 {% set show_today_access = catalogue.state in ['RECORDED', 'EMPTY'] and not catalogue.quote_truncated and available.choices == 0 and catalogue.date_mode != 'today' %}
+<div class="ns-combi-links ns-market-controls">
 {% if show_today_access %}<button type="submit" form="combi-manual-builder" name="browse_day" value="today" formnovalidate data-combi-today-access title="Filtrar hoy no garantiza cuotas disponibles">Hoy en Madrid</button>{% endif %}
-<details class="ns-market-search"><summary>{% if catalogue.date_mode == 'today' %}Agenda de hoy · Volver a próximos días o buscar{% else %}Buscar por equipo, competición o fecha{% endif %}</summary>
+<details class="ns-market-search"><summary aria-label="Buscar por equipo, competición o fecha">{% if show_today_access %}Filtros{% elif catalogue.date_mode == 'today' %}Agenda de hoy · Volver a próximos días o buscar{% else %}Buscar por equipo, competición o fecha{% endif %}</summary>
 <div class="ns-market-filters"><input type="hidden" name="league" value="{{ catalogue.league }}">
 <label>Agenda<select name="date_mode"><option value="upcoming"{% if catalogue.date_mode != 'today' %} selected{% endif %}>Próximos días</option><option value="today"{% if catalogue.date_mode == 'today' %} selected{% endif %}>Hoy en Madrid</option></select></label>
 <label>Buscar equipo o competición<input type="search" name="q" value="{{ catalogue.q }}" maxlength="100" placeholder="Equipo, partido o competición" autocomplete="off"></label>
@@ -16,6 +17,7 @@
 <noscript><p>Vuelve a buscar o abre esta página para consultar condiciones actuales. Tus selecciones se comprueban de nuevo al revisarlas y guardarlas.</p></noscript>
 <p>Los destacados aparecen primero por relevancia deportiva, no por probabilidad de ganar. Puedes elegir un encuentro aunque no tenga un pronóstico recomendado.</p>
 </details>
+</div>
 <p role="status">{{ catalogue.total }} próximos en esta lectura{% if catalogue.q %} para «{{ catalogue.q }}»{% endif %}{% if catalogue.day %} · Fecha: {{ catalogue.day }}{% endif %}. Página {{ catalogue.page }}/{{ catalogue.pages }}.</p>
 {% if catalogue.truncated %}<p class="ns-combi-warning">La consulta alcanza su límite de {{ catalogue.scan_limit }} registros. Refina la búsqueda; este total no representa todo el catálogo.</p>{% endif %}
 {% if catalogue.quote_truncated %}<p class="ns-combi-warning">No se han podido verificar todas las revisiones de cuotas. No se habilitan selecciones con una lectura incompleta.</p>{% endif %}
