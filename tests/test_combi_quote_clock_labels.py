@@ -142,13 +142,21 @@ def test_real_template_missing_or_unknown_clock_is_not_provider_evidence(app_mod
                                   bookmaker="Casa QA",odds="1.8"),{"membership":"ELITE"},now=now)
     if not stamp:
         assert not leg["eligible"] and leg["observed_at"]==""
-    # The original full template, defensive payload only; no route is granted.
+    # Reach the original preview surface with an explicit build capability.
+    # This is a defensive display payload, not a route or an eligible preview.
+    # A no-build context must withhold that surface, independently of its clocks.
+    catalogue = dict(state="AVAILABLE", matches=[], total=0, page=1, pages=1,
+                     date_mode="upcoming", q="", day="", league="")
     with app_module.app.test_request_context("/combinadas"):
-        html=render_template("combis.html",data={},center={"capabilities":{"can_build":False,"can_suggest":False,"plan":"FREE"},"candidates":[],"blocked":[],"saved":[],"signed_in":False},
+        html=render_template("combis.html",data={},center={"capabilities":{"can_build":True,"can_suggest":False,"plan":"ELITE","max_legs":15},"candidates":[],"blocked":[],"saved":[],"signed_in":True,"catalogue":catalogue},
                              preview={"legs":[leg],"bookmaker":"Casa QA","total_odds":"1.8","stake":"0.10","potential_return":"0.18","warnings":[]},
                              form_state={},error="",review=None,request_id="owned")
+        no_build=render_template("combis.html",data={},center={"capabilities":{"can_build":False,"can_suggest":False,"plan":"FREE"},"candidates":[],"blocked":[],"saved":[],"signed_in":False},
+                                preview={"legs":[leg],"bookmaker":"Casa QA","total_odds":"1.8","stake":"0.10","potential_return":"0.18","warnings":[]},
+                                form_state={},error="",review=None,request_id="owned")
     assert label in html and "Hora de la cuota" not in html
     assert "<script>clock</script>" not in html and "&lt;script&gt;clock&lt;/script&gt;" in html
+    assert 'id="combi-preview"' not in no_build and "Guardar borrador privado" not in no_build
 
 
 @pytest.mark.parametrize("width", [320,360,390,768,1440])
