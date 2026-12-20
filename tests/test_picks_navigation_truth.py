@@ -449,13 +449,10 @@ def test_membership_empty_actual_page_layout_and_keyboard_without_js(featured_pr
         target="/calendario" if mode=="membership_locked" else "/oportunidades"
         if mode=="ordinary_empty":
             assert page.get_by_text("No hay predicciones del proveedor disponibles para esta consulta.",exact=False).is_visible()
-            assert not section.is_visible()
-            summary=page.get_by_text("Pronósticos editoriales SHARK · estado de esta consulta",exact=True)
-            for _ in range(100):
-                page.keyboard.press("Tab")
-                if summary.evaluate("(el)=>el===document.activeElement"):break
-            else:pytest.fail("The collapsed editorial status must be keyboard reachable without JS")
-            summary.press("Enter")
+        assert section.is_visible()
+        readiness=page.locator('[data-pick-readiness]')
+        assert readiness.is_visible() is (mode=="membership_locked")
+        summary=page.get_by_text("Pronósticos editoriales SHARK · estado de esta consulta",exact=True)
         assert section.get_by_text(title,exact=True).is_visible()
         link=section.get_by_role("link",name=label,exact=True)
         assert link.is_visible() and link.get_attribute("href")==target
@@ -468,6 +465,15 @@ def test_membership_empty_actual_page_layout_and_keyboard_without_js(featured_pr
             page.keyboard.press("Tab")
             if link.evaluate("(el)=>el===document.activeElement"):break
         else:pytest.fail("Native keyboard focus must reach the primary empty-state action")
+        page.keyboard.press("Tab")
+        assert summary.evaluate("(el)=>el===document.activeElement")
+        summary.press("Enter")
+        assert readiness.is_visible() is (mode=="ordinary_empty")
+        if mode=="membership_locked":
+            summary.press("Enter")
+        assert readiness.is_visible()
+        page.keyboard.press("Shift+Tab")
+        assert link.evaluate("(el)=>el===document.activeElement")
         link.press("Enter");page.wait_for_url(ORIGIN+target)
         assert page.locator("body").inner_text()
         assert p["published_canary"] not in page.content() and p["draft_canary"] not in page.content()
