@@ -23,3 +23,4 @@ body.ns-app .v933-filter-tabs[data-picks-workspace-nav] > a { min-height: 45px; 
 .ns-combis>section.ns-combi-panel{padding-block:8px}
 
 .ns-market-catalogue>.ns-market-card:first-of-type{margin-top:0}
+.ns-market-controls>.ns-market-search[open]{flex-basis:100%}
