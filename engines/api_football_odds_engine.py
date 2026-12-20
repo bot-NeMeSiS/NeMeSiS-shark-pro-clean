@@ -1006,6 +1006,10 @@ def refresh_api_football_odds_if_due(db_path, *, limit=None, env=None, transport
             result["eligible_count"] = len(candidates)
             if not candidates:
                 return {**result, "status": "SKIPPED_NO_API_FOOTBALL_FIXTURE"}
+            # Local candidate reads share the original provider deadline.
+            # Do not create a lease/reservation when that budget is already gone.
+            if exhausted():
+                return {**result, "status": "TIME_BUDGET"}
             selected, reservation, blocked, due_count, reserved, feature_day = _claim(conn, candidates, cfg, env, now, allocation_evidence=result["account_allocation"])
             result["due_count"] = due_count
             if blocked:
