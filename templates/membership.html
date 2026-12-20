@@ -5,7 +5,7 @@
 {% set plans = pay.get('plans') or {} %}
 {% set checkout_configured = pay.get('checkout_configured', false) %}
 {% set payment_environment = pay.get('stripe_environment') or 'unknown' %}
-{% set current_plan = (current_user.membership if current_user else 'FREE')|upper %}
+{% set current_plan = (current_user.membership or 'FREE')|upper if current_user else '' %}
 {% set legal_checks = data.get('checkout_legal') or [] %}
 {% set legal_version = (data.get('legal_compliance') or {}).get('version') or 'LEGAL_CURRENT' %}
 
@@ -27,7 +27,7 @@
       <strong class="v933-plan-price">0 €<small>{{ ui("/mes") }}</small></strong><p>{{ ui("Base segura para empezar.") }}</p>
       <ul class="ns-plan-highlights"><li>{{ icon('check') }}<span>{{ ui("Calendario y estados deportivos") }}</span></li><li>{{ icon('check') }}<span>{{ ui("Directo con datos reales disponibles") }}</span></li></ul>
       <details class="ns-plan-benefits"><summary>{{ ui("Ver prestaciones") }}</summary><ul><li>{{ icon('check') }}<span>{{ ui("Seguimiento deportivo e información básica de SHARK") }}</span></li><li>{{ icon('check') }}<span>{{ ui("Pronósticos y análisis de apuestas disponibles desde PRO") }}</span></li><li>{{ icon('check') }}<span>{{ ui("Acceso al contenido informativo") }}</span></li></ul></details>
-      {{ action_button('Plan actual' if current_plan == 'FREE' else 'Crear cuenta', '/app' if current_user else '/registro', current_plan != 'FREE', 'blue', current_plan == 'FREE') }}
+      {{ action_button('Plan actual' if current_plan == 'FREE' else ('Ir a mi cuenta' if current_user else 'Crear cuenta'), ('/app' if current_plan == 'FREE' else '/mi-cuenta') if current_user else '/registro', current_plan != 'FREE', 'blue', current_plan == 'FREE') }}
     </article>
 
     {% for key, tone, description, benefits in [('PRO','cyan','Más contexto y funciones del plan',['Pronósticos PRO cuando estén publicados','Telegram personalizable por ligas y tipos de aviso','SHARK con contexto disponible','Historial evaluable']),('ELITE','gold','Acceso ampliado',['Todo lo disponible en PRO','Telegram avanzado con directo, prepartido y más ligas','Pronósticos y combinadas ELITE','SHARK con contexto ampliado'])] %}
