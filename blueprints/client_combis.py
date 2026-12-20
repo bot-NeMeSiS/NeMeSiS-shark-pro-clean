@@ -182,6 +182,10 @@ def create_client_combi_blueprint(db_path, current_user_resolver=None):
         data = {}
         try:
             data = values(); user_id = mutation_guard(data)
+            if data.get('browse_day') == 'today':
+                # The explicit day button uses the same authenticated browse;
+                # retain selections/amount/search, never preview or save here.
+                data.update(action='browse', date_mode='today', day='', page='1')
             if data.get('action') == 'browse' or 'page' in request.form:
                 return response_page(submitted=data)
             if data.get('action') == 'save':
