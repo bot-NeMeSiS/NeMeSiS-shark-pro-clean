@@ -1584,6 +1584,60 @@ def _sports_sync_match_datetime(match):
         return None
 
 
+def _sports_window_rows(query, params=()):
+    """Read the three bounded sync queries without a Python handoff per match.
+
+    The query still chooses and orders the same 600 rows. Keep ordinal numbers
+    through aggregation, and use the normal reader on the same snapshot if any
+    row cannot round-trip losslessly through JSON.
+    """
+    if not (has_request_context() and request.method == 'POST'
+            and request.path == '/api/automation/sports/sync'):
+        return rows(query, params)
+    conn = request_read_db()
+    if conn is None:
+        return rows(query, params)
+    owns_read = not conn.in_transaction
+    if owns_read:
+        conn.execute('BEGIN')
+    try:
+        schema = conn.execute('PRAGMA table_xinfo(matches)').fetchall()
+        names = [col[1] for col in schema]
+        if (not names or len(names) > 64 or any(col[6] for col in schema)
+                or any(name.lower() == '_sync_ordinal' for name in names)):
+            return rows(query, params)
+        cols = ['"'+name.replace('"','""')+'"' for name in names]
+        safe = ' AND '.join("typeof("+col+") IN ('text','integer','null')" for col in cols)
+        size = '+'.join('coalesce(length(CAST('+col+' AS BLOB)),0)' for col in cols)
+        # Bound each group and the amount that can be escaped in one step.
+        block_sql = (
+            'SELECT json_group_array(CASE WHEN '+safe+' AND ('+size+')<=32768 '
+            'THEN json_array(_sync_ordinal,'+','.join(cols)+') END) '
+            'FROM (SELECT row_number() OVER () AS _sync_ordinal, * FROM ('+query+')) '
+            'GROUP BY (_sync_ordinal-1)/16 ORDER BY (_sync_ordinal-1)/16')
+        result = []
+        try:
+            cursor = conn.execute(block_sql, params)
+        except sqlite3.OperationalError as exc:
+            if not conn.in_transaction or 'no such function: json_' not in str(exc).lower():
+                raise
+            return rows(query, params)
+        try:
+            for block, in cursor:
+                for values in json.loads(block):
+                    if values is None or values[0] != len(result)+1 or len(values)!=len(names)+1:
+                        cursor.close()
+                        result.clear()
+                        return rows(query, params)
+                    result.append(dict(zip(names, values[1:])))
+        finally:
+            cursor.close()
+        return result
+    finally:
+        if owns_read and conn.in_transaction:
+            conn.rollback()
+
+
 def sports_sync_window_state(*, minute_profile=False):
     """Read relevant live/near-kickoff rows without sorting the whole matches table."""
     now_madrid = datetime.now(TZ)
@@ -1599,7 +1653,7 @@ def sports_sync_window_state(*, minute_profile=False):
     window_matches = []
     live_query_ok = window_query_ok = True
     try:
-        live_matches = rows(
+        live_matches = _sports_window_rows(
             f"""SELECT * FROM matches
                 WHERE lower(COALESCE(status,'')) IN ({placeholders})
                    OR lower(COALESCE(status_short,'')) IN ({placeholders})
@@ -1609,7 +1663,7 @@ def sports_sync_window_state(*, minute_profile=False):
     except Exception:
         live_query_ok = False
     try:
-        window_matches = rows(
+        window_matches = _sports_window_rows(
             """SELECT * FROM matches
                WHERE julianday(COALESCE(kickoff_iso,'')) BETWEEN julianday(?) AND julianday(?)
                   OR (julianday(COALESCE(kickoff_iso,'')) IS NULL
@@ -1639,7 +1693,7 @@ def sports_sync_window_state(*, minute_profile=False):
     # unavailable on an older schema. Never sort the complete table here.
     if not live_query_ok or not window_query_ok:
         try:
-            candidates.extend(rows("SELECT * FROM matches LIMIT 600"))
+            candidates.extend(_sports_window_rows("SELECT * FROM matches LIMIT 600"))
         except Exception:
             pass
 
