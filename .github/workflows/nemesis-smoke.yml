@@ -222,6 +222,7 @@ jobs:
             --ignore=tests/test_principal_competition_journey.py
             --ignore=tests/test_double_chance_app.py
             --ignore=tests/test_admin_login_recovery.py
+            --ignore=tests/test_client_access_presentation.py
             --ignore=tests/test_csrf_response_byte_reuse.py
             --ignore=tests/test_csrf_buffer_ownership_owned.py
             --ignore=tests/test_auth_return_context.py
@@ -345,6 +346,7 @@ jobs:
             tests/test_principal_competition_journey.py \
               tests/test_double_chance_app.py \
             tests/test_admin_login_recovery.py \
+            tests/test_client_access_presentation.py \
             tests/test_csrf_response_byte_reuse.py \
             tests/test_csrf_buffer_ownership_owned.py \
             tests/test_auth_return_context.py \

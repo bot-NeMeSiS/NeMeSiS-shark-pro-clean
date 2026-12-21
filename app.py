@@ -1053,6 +1053,20 @@ def csrf_failure_response():
         destination = _safe_admin_next(request.args.get("next"))
         return render_template("admin_login_recovery.html", data=auth_shell_data(),
                                recovery_url=url_for("admin_login_page", next=destination)), 403
+    if (request.endpoint == "client_login_page" and request.method == "POST"
+            and request.mimetype in ("application/x-www-form-urlencoded", "multipart/form-data")
+            and (not request.headers.get("Accept") or request.accept_mimetypes.best_match(
+                ["text/html", "application/json", "text/plain"]) == "text/html")):
+        # Only carry a known client page across the rejection. Never echo form data or query strings.
+        destination = request.args.get("next") or request.form.get("next")
+        if destination not in ("/", "/app", "/picks", "/combinadas", "/directo", "/calendario",
+                               "/mi-cuenta", "/membresias", "/shark", "/favoritos", "/historial"):
+            destination = "/app"
+        recovery_url = "/cliente-login?" + urllib.parse.urlencode({"next": destination})
+        return render_template("client_login_recovery.html", data=auth_shell_data(),
+                               recovery_url=recovery_url), 403, {
+            "Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer",
+        }
     return Response("Sesión caducada o formulario no válido. Recarga la página e inténtalo de nuevo.", status=403, mimetype="text/plain; charset=utf-8")
 
 
