@@ -217,6 +217,7 @@ jobs:
             --ignore=tests/test_forecast_filtered_window.py
             --ignore=tests/test_directo_boot_recovery.py
             --ignore=tests/test_public_refresh_coalescing.py
+            --ignore=tests/test_match_fixture_lookup_local.py
             --ignore=tests/test_client_availability_clarity.py
             --ignore=tests/test_principal_competition_journey.py
             --ignore=tests/test_double_chance_app.py
@@ -339,6 +340,7 @@ jobs:
             tests/test_forecast_filtered_window.py \
             tests/test_directo_boot_recovery.py \
             tests/test_public_refresh_coalescing.py \
+            tests/test_match_fixture_lookup_local.py \
             tests/test_client_availability_clarity.py \
             tests/test_principal_competition_journey.py \
               tests/test_double_chance_app.py \
