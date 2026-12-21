@@ -117,6 +117,7 @@ from engines.v935_launch_trust_engine import (
     is_pick_evaluable as v935_is_pick_evaluable,
     is_pick_publishable as v935_is_pick_publishable,
     match_status_truth as v935_match_status_truth,
+    reuse_agenda_payload_signals as _reuse_agenda_payload_signals,
     normalize_match_lifecycle as v935_normalize_match_lifecycle,
     normalize_pick_lifecycle as v935_normalize_pick_lifecycle,
 )
@@ -20161,11 +20162,11 @@ def _v991_count_cohorts(summary, cohorts, *, fixture_operation=None):
 
 
 def _v991_validated_base_summary():
-    # Preserve both original private derivations and their cache-acceptance
-    # failure boundary. This wrapper changes no builder code or data.
+    # Both original private derivations and their failure boundary stay here.
     token = _v991_cache_acceptance.set(True)
     try:
-        return _build_public_home_sports_summary()
+        with _reuse_agenda_payload_signals():
+            return _build_public_home_sports_summary()
     finally:
         _v991_cache_acceptance.reset(token)
 
@@ -22096,6 +22097,7 @@ def _v937_live_summary_without_stale(summary, realtime):
     return filtered
 
 
+from engines.fixture_identity_read_model import compact_directo_inputs as _v991_compact_directo_inputs
 from engines.fixture_realtime_projection import build_descriptor as _v991_build_descriptor
 from engines.fixture_realtime_projection import canonical_view as _v991_canonical_view
 from engines.fixture_realtime_projection import verified_api_fixture_id as _v991_owned_api_fixture
@@ -22149,14 +22151,44 @@ def _v991_view_members(summary, rows, frames, scope):
         selected.append(row)
     return selected
 
+def _v991_frame_source(row):
+    """Skip a no-op fill only for complete scalar fields on the display copy.
+
+    This copy grants no provider proof. Descriptor ownership, statistics and
+    grouping still check each original independently, including conflicts.
+    """
+    if type(row) is dict:
+        for key in ("external_id", "competition_id", "home_team_id", "away_team_id", "season"):
+            value = row.get(key)
+            if type(value) is str and 0 < len(value) <= 18 and value.isascii() and value.isdecimal() and value[0] != "0":
+                continue
+            if type(value) is int and 0 < value < 10**18:
+                continue
+            break
+        else:
+            return dict(row)
+    return _v991_own_realtime_source(row, match_kickoff_madrid_dt)
+
+
 def _v991_realtime_projection(summary, *, lane=None, query=None, _include_recovery_poll=True):
+    direct = has_request_context() and (request.endpoint == "live_page" or (
+        request.endpoint == "api_v934_realtime_sports"
+        and request.args.get("consumer") == "directo-v2" and request.args.get("scope") == "matches"))
+    if direct:
+        with _v991_compact_directo_inputs():
+            return _v991_project_frames(summary, lane, query, _include_recovery_poll, _v991_frame_source)
+    return _v991_project_frames(summary, lane, query, _include_recovery_poll,
+                                lambda row: _v991_own_realtime_source(row, match_kickoff_madrid_dt))
+
+
+def _v991_project_frames(summary, lane, query, _include_recovery_poll, frame_source):
     scope=_v991_directo_scope(lane,query)
     operation=_v991_operation_for(summary)
     source=_v991_current_rows(summary,operation)
     evaluated=datetime.now(MADRID_TZ)
     pairs=[];stale=[];observation_pairs=[]
     for row in source:
-        frame=_v991_normalize_frame(_v991_own_realtime_source(row,match_kickoff_madrid_dt),evaluated)
+        frame=_v991_normalize_frame(frame_source(row),evaluated)
         if frame is None:
             frame={'id':str(row.get('id') or ''),'realtime_state':None}
         else:

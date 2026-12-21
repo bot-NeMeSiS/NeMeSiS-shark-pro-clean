@@ -24,6 +24,8 @@ Mappings with two unknown team aliases therefore remain unresolved.
 from __future__ import annotations
 
 from collections import defaultdict
+from contextlib import contextmanager
+from contextvars import ContextVar
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -480,10 +482,37 @@ def _identity_status(value, budget, path=()):
                 for key in (*_STATUS_KEYS, "is_finished", "is_live", "is_stale", "stale") if key in value}
     return _identity_scalar(value, 256)
 
+_directo_inputs = ContextVar("directo_json_inputs", default=None)
+
+
+@contextmanager
+def compact_directo_inputs():
+    """Limit lossless reduction of native identity inputs to this projection."""
+    texts = {}
+    token = _directo_inputs.set(texts)
+    try:
+        yield
+    finally:
+        texts.clear()
+        _directo_inputs.reset(token)
+
+
 def _identity_payload(value, budget, *, native):
+    texts = None
     if isinstance(value, str):
         if len(value) > IDENTITY_PROJECTION_LIMITS["raw_json_chars"]:
             raise _IdentityLimit("raw identity payload too long")
+        # Only exact immutable native JSON is reusable. Reparse and validate
+        # the same consumed fields (including status depth and shared budget)
+        # every time. Never reuse a view, digest, kickoff or ownership result.
+        if native and type(value) is str and len(value) >= 4096:
+            texts = _directo_inputs.get()
+            if texts is not None:
+                original = value
+                reduced = texts.get(original)
+                if reduced is not None:
+                    value = reduced
+                    texts = None
         try:
             decoded = json.loads(value)
         except (ValueError, TypeError):
@@ -539,6 +568,12 @@ def _identity_payload(value, budget, *, native):
         if "status" in fixture:
             projected["status"] = _identity_status(fixture["status"], budget)
         output["fixture"] = projected
+    if texts is not None and len(texts) < 800:
+        # Keep only a small immutable encoding of the closed fields read
+        # above. Original string keys are references to the materialized rows.
+        compact = json.dumps(output, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        if len(compact) <= 1024:
+            texts[original] = compact
     return output
 
 def project_fixture_identity(row, *, kickoff_for):

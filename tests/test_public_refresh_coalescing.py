@@ -148,3 +148,253 @@ def test_eight_actual_gets_share_800_subject_build_without_artificial_wait(owned
     print('OWNED_800_NO_HOLD',dict(subjects=800,paths=paths,statuses=statuses,bytes=sizes,base_builders=len(calls)))
     assert statuses==[200]*8 and calls==[True]
     assert business_state(path)==initial
+
+
+# Directo's polling GET shares the agenda owner, not the legacy API cache.
+_DIRECT_POLL = '/api/realtime/sports?scope=matches&consumer=directo-v2'
+
+
+def test_only_immutable_payload_tokens_are_reused_within_one_build(monkeypatch):
+    from engines import v935_launch_trust_engine as truth
+    from types import SimpleNamespace
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    raw = json.dumps({'fixture': {'status': {'short': '2H'}}, 'ignored': ['x'] * 1200})
+    other = json.dumps({'match_status': '2H'})
+    row = dict(id='own', kickoff_iso=(now-timedelta(minutes=55)).isoformat(),
+               last_synced_at=now.isoformat(), raw_json=raw, payload_json=other)
+    calls = []
+    def read(text):
+        calls.append(text)
+        return json.loads(text)
+    monkeypatch.setattr(truth, 'json', SimpleNamespace(loads=read))
+    with pytest.raises(RuntimeError, match='owner interrupted'):
+        with truth.reuse_agenda_payload_signals():
+            assert truth.match_status_truth(row, now+timedelta(seconds=119))['is_live']
+            assert truth.match_status_truth(row, now+timedelta(seconds=121))['is_stale']
+            row['status_info'] = {'is_finished': True}
+            assert truth.match_status_truth(row, now)['status_conflict']
+            assert calls == [raw, other]
+            outer = truth._payload_signals.get()
+            with truth.reuse_agenda_payload_signals():
+                assert truth._status_values(row)[-1] == ('payload_json.match_status', '2h')
+                assert truth._payload_signals.get() is not outer
+            assert calls == [raw, other] * 2
+            del row['status_info']
+            row['raw_json'] = json.dumps({'fixture': {'status': {'short': 'FT'}}})
+            assert truth.match_status_truth(row, now)['status_conflict']
+            row['raw_json'] = {'status': 'FT'}
+            assert truth.match_status_truth(row, now)['status_conflict']
+            row['raw_json']['status'] = '2H'
+            assert truth.match_status_truth(row, now)['is_live']
+            assert len(outer) == 2
+            raise RuntimeError('owner interrupted')
+    assert truth._payload_signals.get() is None and not outer
+
+
+def test_payload_shape_order_and_duplicates_match_without_reuse():
+    from engines import v935_launch_trust_engine as truth
+    for raw in ('{bad', '[]', 'null', 'x'*200001, '{"status":"FT","status":"LIVE"}',
+                json.dumps({'fixture': {'status': {'short': 'HT', 'long': 'Half time'}}}),
+                json.dumps({'status': {k: {n: 'live' for n in ('label','short','long','key','state','status')}
+                                      for k in ('label','short','long','key','state','status')}})):
+        row = dict(status='NS', raw_json=raw, payload_json=raw)
+        expected = truth._status_values(row)
+        with truth.reuse_agenda_payload_signals():
+            for _ in range(2):
+                assert truth._status_values(row) == expected
+            if len(expected) > 65 or raw in ('{bad','[]','null') or len(raw)>200000:
+                assert not truth._payload_signals.get()
+
+
+def test_directo_native_inputs_still_revalidate_budget_and_membership(app_module):
+    from engines import fixture_identity_read_model as identity
+    from engines.fixture_snapshot_read_model import prepare_fixture_snapshot
+    from test_v991_live_admission import _rows
+    a = app_module
+    row = _rows()[0][0]
+    native = json.loads(row['raw_json'])
+    native['statistics'] = ['unrelated'] * 500
+    native['league']['name'] = 'Liga de fútbol'
+    row['raw_json'] = json.dumps(native)
+    original = identity.project_fixture_identity(row, kickoff_for=a.match_kickoff_madrid_dt)
+    assert original is not None
+    with identity.compact_directo_inputs():
+        first = identity.project_fixture_identity(row, kickoff_for=a.match_kickoff_madrid_dt)
+        assert first == original
+        first[0]['raw_json']['teams']['home']['id'] = 9999
+        assert identity.project_fixture_identity(row, kickoff_for=a.match_kickoff_madrid_dt) == original
+        snapshot = prepare_fixture_snapshot({'current': [row]}, lambda keys: [],
+                                            kickoff_for=a.match_kickoff_madrid_dt)
+        assert snapshot.context_for(row).state != 'UNKNOWN_IDENTITY_CHANGED'
+        memo = identity._directo_inputs.get()
+        assert len(memo) == 1 and 'statistics' not in memo[row['raw_json']]
+        with pytest.raises(identity._IdentityLimit):
+            identity._identity_payload(row['raw_json'], [128], native=True)
+        assert 'teams' not in identity._identity_payload(row['raw_json'], [0], native=False)
+        row['home_team_id'] = '123'
+        assert snapshot.context_for(row).state == 'UNKNOWN_IDENTITY_CHANGED'
+        row['home_team_id'] = str(native['teams']['home']['id'])
+        native['teams']['home']['id'] = 123
+        row['raw_json'] = json.dumps(native)
+        assert snapshot.context_for(row).state == 'UNKNOWN_IDENTITY_CHANGED'
+        assert a._v991_owned_api_fixture(row, a.match_kickoff_madrid_dt) is None
+        row['raw_json'] = 'x' * 131073
+        assert snapshot.context_for(row).state == 'UNKNOWN_IDENTITY_LIMIT'
+    assert not memo and identity._directo_inputs.get() is None
+
+
+def test_directo_input_buffer_excludes_invalid_and_oversize_values():
+    from engines import fixture_identity_read_model as identity
+    def read(raw):
+        return identity._identity_payload(raw, [0], native=True)
+    with pytest.raises(RuntimeError, match='interrupted'):
+        with identity.compact_directo_inputs():
+            memo = identity._directo_inputs.get()
+            bad = 'invalid' * 1000
+            assert read(bad) == bad
+            assert read(json.dumps({'strHomeTeam': 'a'*1024, 'ignored': 'x'*5000}))['strHomeTeam']
+            assert not memo
+            for i in range(801):
+                text = json.dumps({'fixture': {'id': i}, 'discarded': 'x'*5000})
+                assert read(text) == {'fixture': {'id': i}}
+            assert len(memo) == 800
+            raise RuntimeError('interrupted')
+    assert identity._directo_inputs.get() is None and not memo
+
+
+def test_directo_display_fill_is_never_an_ownership_grant(app_module, monkeypatch):
+    from test_v991_live_admission import _rows
+    a = app_module
+    row = _rows()[0][0]
+    original = a._v991_own_realtime_source
+    calls = []
+    def fill(source, parser):
+        calls.append(source)
+        return original(source, parser)
+    monkeypatch.setattr(a, '_v991_own_realtime_source', fill)
+    for value in (row, dict(row, external_id='777'), dict(row, home_team_id=123),
+                  dict(row, raw_json='{bad')):
+        result = a._v991_frame_source(value)
+        assert result == original(value, a.match_kickoff_madrid_dt) and result is not value
+        if value is not row:
+            assert a._v991_owned_api_fixture(value, a.match_kickoff_madrid_dt) is None
+    assert not calls
+    for key in ('external_id','competition_id','home_team_id','away_team_id','season'):
+        for value in (None, '', '0', '01', '-1', '２', False, [], '2'*19):
+            source = dict(row, **{key: value})
+            expected = original(source, a.match_kickoff_madrid_dt)
+            assert a._v991_frame_source(source) == expected
+            assert calls.pop() is source
+
+
+@pytest.mark.parametrize('role', ['anonymous', 'ELITE'])
+def test_exact_directo_responses_and_c3_checks_on_detailed_rows(owned_directo, monkeypatch, role):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from engines import fixture_identity_read_model as identity
+    from engines import v935_launch_trust_engine as truth
+    from engines.fixture_snapshot_read_model import PreparedFixtureSnapshot
+    from test_realtime_request_read_efficiency import _cohort, _freeze
+    a, path, anchor = _cohort(owned_directo, count=18)
+    _freeze(a, monkeypatch, anchor)
+    client = client_for(owned_directo, role)
+    with sqlite3.connect(path) as db:
+        for mid, text in db.execute('SELECT id,raw_json FROM matches').fetchall():
+            raw = json.loads(text)
+            raw['statistics'] = [{'type': 'stat', 'value': i} for i in range(510)]
+            db.execute('UPDATE matches SET raw_json=? WHERE id=?', (json.dumps(raw), mid))
+    before = business_state(path)
+    original_check = PreparedFixtureSnapshot._checked_identity
+    def read(reuse):
+        seen, decoded, checked = [], [], []
+        def signals(text):
+            if a._v991_cache_acceptance.get() and len(text)>4096:
+                seen.append(text)
+            return json.loads(text)
+        def loads(text):
+            if len(text)>4096:
+                decoded.append(text)
+            return json.loads(text)
+        def check(self, row):
+            checked.append(row['id'])
+            return original_check(self, row)
+        cache.invalidate_realtime_cache()
+        with monkeypatch.context() as spy:
+            spy.setattr(truth, 'json', SimpleNamespace(loads=signals))
+            spy.setattr(identity, 'json', SimpleNamespace(loads=loads, dumps=json.dumps))
+            spy.setattr(PreparedFixtureSnapshot, '_checked_identity', check)
+            if not reuse:
+                spy.setattr(a, '_reuse_agenda_payload_signals', nullcontext)
+                spy.setattr(a, '_v991_compact_directo_inputs', nullcontext)
+                spy.setattr(a, '_v991_frame_source',
+                            lambda row: a._v991_own_realtime_source(row, a.match_kickoff_madrid_dt))
+            html = client.get('/directo')
+            data = client.get(_DIRECT_POLL)
+            assert html.status_code == data.status_code == 200
+            assert b'af-980000021' in html.data and b'af-980000021' in data.data
+            assert data.get_json()['no_external_calls'] is True
+            return html.data, data.get_json(), checked, seen, decoded
+    old = read(False)
+    new = read(True)
+    assert new[:3] == old[:3] and len(set(new[2])) == 20
+    assert set(new[3]) == set(old[3]) and len(new[3]) < len(old[3]) / 2
+    assert set(new[4]) == set(old[4]) and len(new[4]) < len(old[4]) / 2
+    assert before == business_state(path)
+
+
+@pytest.mark.parametrize('condition', ['current', 'invalidated', 'stalled'])
+def test_directo_poll_racing_elite_home_after_invalidation(owned_directo, monkeypatch, condition):
+    a, path, _, _ = owned_directo
+    client = client_for(owned_directo, 'ELITE')
+    before = business_state(path)
+    key = a._public_sports_cache_key()
+    cache.invalidate_realtime_cache()
+    entered, competing, release = threading.Event(), threading.Event(), threading.Event()
+    real, read = a._v991_validated_base_summary, a.cached_v934_realtime_snapshot
+    calls = []
+    def build():
+        calls.append(a.request.path)
+        entered.set()
+        assert release.wait(8)
+        return real()
+    def observe(cache_key, *args, **kwargs):
+        if a.request.path == '/api/realtime/sports':
+            assert cache_key == key and kwargs['wait_for_build'] is False
+            assert 0 < kwargs['coalesce_seconds'] <= 2
+        return read(cache_key, *args, **kwargs)
+    from contextlib import contextmanager
+    admission = cache._snapshot_build_admission
+    @contextmanager
+    def observed_admission(lock, wait_for_build):
+        with admission(lock, wait_for_build) as acquired:
+            if a.request.path == '/api/realtime/sports':
+                assert not acquired
+                competing.set()
+            yield acquired
+    monkeypatch.setattr(cache, '_snapshot_build_admission', observed_admission)
+    monkeypatch.setattr(a, '_v991_validated_base_summary', build)
+    monkeypatch.setattr(a, 'cached_v934_realtime_snapshot', observe)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        owner = pool.submit(client.get, '/app')
+        try:
+            assert entered.wait(5)
+            request = pool.submit(a.app.test_client().get, _DIRECT_POLL)
+            assert competing.wait(5)
+            if condition == 'invalidated':
+                cache.invalidate_realtime_cache(key)
+            if condition != 'stalled':
+                release.set()
+            response = request.result(timeout=5)
+            if condition == 'current':
+                assert response.status_code == 200 and b'af-980000021' in response.data
+                assert response.get_json()['no_external_calls'] is True
+            else:
+                assert response.status_code == 503 and response.headers['Cache-Control'] == 'no-store'
+                assert response.get_json()['error'] == 'sports_refresh_in_progress'
+                assert 'matches' not in response.get_json()
+                if condition == 'stalled':
+                    assert not owner.done()
+        finally:
+            release.set()
+        assert owner.result(timeout=8).status_code == 200
+    assert calls == ['/app'] and before == business_state(path)
