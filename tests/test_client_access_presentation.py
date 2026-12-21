@@ -65,3 +65,41 @@ def test_client_login_without_script(auth_server,browser):
         assert not responses
     finally:
         context.close()
+
+
+def test_landscape_login_tab_targets_clear_fixed_navigation(auth_server, browser):
+    _, _, origin, _, _, submissions = auth_server
+    context = browser.new_context(viewport={'width': 844, 'height': 390},
+                                  locale='es-ES', reduced_motion='reduce', service_workers='block')
+    blocked = []
+
+    def local_get(route):
+        if route.request.url.startswith(origin + '/') and route.request.method == 'GET':
+            return route.continue_()
+        blocked.append(route.request.resource_type)
+        return route.abort()
+
+    context.route('**/*', local_get)
+    try:
+        page = context.new_page()
+        assert page.goto(origin + '/cliente-login', wait_until='networkidle').status == 200
+        assert page.evaluate('document.documentElement.scrollWidth <= document.documentElement.clientWidth')
+        assert page.locator('.v933-mobile-bottom-nav').is_visible()
+        order = ['#client-login-user', '#client-login-password', '.ns-login-eye',
+                 '#client-remember-device', 'button[type=submit]', 'a[href="/forgot-password"]',
+                 'a[href="/registro"]', 'a[href="/membresias"]']
+        page.locator(order[0]).focus()
+        for i, selector in enumerate(order + order[-2::-1]):
+            if i:
+                page.keyboard.press('Tab' if i < len(order) else 'Shift+Tab')
+            # Observe the native focus scroll. Do not repair it from the test.
+            page.evaluate('() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
+            target = page.locator('form.auth-card ' + selector)
+            assert target.evaluate("""el => {
+                const r = el.getBoundingClientRect();
+                const at = document.elementFromPoint(r.left+r.width/2, r.top+r.height/2);
+                return document.activeElement===el && !el.disabled && at && el.contains(at);
+            }"""), (i, selector, target.bounding_box())
+        assert not blocked and not submissions
+    finally:
+        context.close()
