@@ -10895,7 +10895,27 @@ def _cached_api_fixture_identity(match):
     if not identifiers:
         return {}
     placeholders = ",".join(["?"] * len(identifiers))
-    return one(
+    # Only the match page asks the same mapping for lineups, H2H and
+    # standings. Keep one result on this request, on the same read connection.
+    # An external commit changes data_version. Statistics use their own rules.
+    key = None
+    if has_request_context() and request.method == "GET" and request.endpoint == "match_detail_page":
+        conn = getattr(g, "nemesis_request_read_db", None)
+        if conn is not None and not conn.in_transaction:
+            try:
+                version = conn.execute("PRAGMA main.data_version").fetchone()
+            except sqlite3.DatabaseError as exc:
+                # The optional version check may be unavailable on restricted
+                # readers. Do not mask an interrupt, a lock or a read failure.
+                if getattr(exc, "sqlite_errorcode", None) != sqlite3.SQLITE_AUTH:
+                    raise
+                version = None
+            if version is not None and type(version[0]) is int:
+                key = (conn, conn.total_changes, version[0], tuple(identifiers))
+                saved = getattr(request, "_match_fixture_mapping", None)
+                if saved is not None and saved[0] == key:
+                    return saved[1].copy()
+    identity = one(
         f"""SELECT * FROM api_football_fixture_index
             WHERE COALESCE(fixture_id,'') IN ({placeholders})
                OR COALESCE(internal_match_id,'') IN ({placeholders})
@@ -10903,6 +10923,9 @@ def _cached_api_fixture_identity(match):
             LIMIT 1""",
         tuple(identifiers + identifiers),
     ) or {}
+    if key is not None and identity:
+        request._match_fixture_mapping = (key, identity.copy())
+    return identity
 
 
 def _cached_fixture_identifiers(match):
