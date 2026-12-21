@@ -8,12 +8,13 @@ from __future__ import annotations
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from math import isfinite
-import json
 import re
 from typing import Any, Iterable
 
 from engines.v935_launch_trust_engine import (
     LIVE_STALE_SECONDS,
+    OBSERVATION_FIELDS,
+    read_observation_fields,
     get_match_source,
     madrid_now,
     match_kickoff_madrid,
@@ -288,13 +289,12 @@ def build_realtime_match_evidence(
     # Persisted provider evidence may carry independent clocks/coverage in the
     # existing raw payload. Never promote them from the final lifecycle itself.
     try:
-        evidence = json.loads(source.get('raw_json') or '{}')
+        evidence = read_observation_fields(source.get('raw_json') or '{}', remember=True)
     except (ValueError, TypeError):
         evidence = {}
     if not isinstance(evidence, dict):
         evidence = {}
-    for field in ('coverage', 'lifecycle_observed_at', 'score_observed_at',
-                  'minute_observed_at', 'events_observed_at', 'stats_observed_at'):
+    for field in OBSERVATION_FIELDS:
         if field not in source and field in evidence:
             source[field] = evidence[field]
     evaluated_at = madrid_now(now)

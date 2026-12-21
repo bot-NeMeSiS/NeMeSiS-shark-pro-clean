@@ -183,11 +183,11 @@ if _owned_supervisor:
         elapsed=math.ceil(time.perf_counter()-started)+1
         windows=(window,old_window)
         # All rendered metrics, definitions and identity coverage remain exact.
-        # Directo now deliberately omits only the unrendered Home diagnostic;
+        # Directo and Picks omit only the unrendered Home diagnostic;
         # the complete HTTP markup is still compared below, so rendering that
         # field later cannot silently weaken the public response contract.
         metric_left,metric_right=deepcopy(data['sports_metrics']),deepcopy(prior['sports_metrics'])
-        if route == '/directo':
+        if route in ('/directo', '/picks'):
             assert metric_left.pop('sports_quality') == {}
             full_quality = metric_right.pop('sports_quality')
             assert set(full_quality) == {'live_real','live_conflicts','tier_sa_available',
@@ -223,9 +223,9 @@ if _owned_supervisor:
         for protected in ('provider_observed_at','live_valid_until_madrid','score_home','fixture_id'):
             changed=deepcopy(original_state);changed[protected]='MUTATED_QA_OWN_EVIDENCE'
             with pytest.raises(AssertionError):same_state(original_state,changed,(window,window),elapsed)
-        # Only Directo no longer consumes the Home-only derivation.
+        # SHARK still consumes Home. Directo and Picks retain preparation only.
         assert old_calls['build_sports_home_sections'] == 1
-        assert calls['build_sports_home_sections'] == (0 if route == '/directo' else 1)
+        assert calls['build_sports_home_sections'] == (0 if route in ('/directo', '/picks') else 1)
         assert calls['build_sports_metrics_contract']<old_calls['build_sports_metrics_contract']
         assert calls['_v991_prepare_summary_operation']==old_calls['_v991_prepare_summary_operation']==1
         assert calls['_v991_realtime_projection']==old_calls['_v991_realtime_projection']
