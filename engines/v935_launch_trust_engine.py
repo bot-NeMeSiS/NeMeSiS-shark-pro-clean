@@ -9,6 +9,8 @@ import json
 import os
 import re
 import unicodedata
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timedelta
 from functools import lru_cache
 from typing import Any, Iterable
@@ -190,6 +192,25 @@ def _normalized_status_text(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+_payload_signals = ContextVar("agenda_payload_signals", default=None)
+
+
+@contextmanager
+def reuse_agenda_payload_signals():
+    """Only during one agenda build, keep the last immutable text per field.
+
+    Retain no decoded graph, subject, clock, lifecycle or freshness decision.
+    Each call still reads all explicit and mutable signals and evaluates time.
+    """
+    recent = {}
+    token = _payload_signals.set(recent)
+    try:
+        yield
+    finally:
+        recent.clear()
+        _payload_signals.reset(token)
+
+
 def _status_values(item: dict[str, Any]) -> list[tuple[str, str]]:
     """Collect only status-shaped fields; minute, score and kickoff are not status."""
     values: list[tuple[str, str]] = []
@@ -235,8 +256,16 @@ def _status_values(item: dict[str, Any]) -> list[tuple[str, str]]:
         if value is not None:
             add("fixture.status", value)
 
+    recent = _payload_signals.get()
     for payload_field in ("raw_json", "payload_json"):
         raw = item.get(payload_field)
+        reuse = recent is not None and type(raw) is str and 1 < len(raw) <= 200_000
+        if reuse:
+            previous = recent.get(payload_field)
+            if previous is not None and previous[0] is raw:
+                values.extend(previous[1])
+                continue
+        start = len(values)
         payload = raw if isinstance(raw, dict) else None
         if payload is None and isinstance(raw, str) and 1 < len(raw) <= 200_000:
             try:
@@ -254,6 +283,9 @@ def _status_values(item: dict[str, Any]) -> list[tuple[str, str]]:
             value = nested_fixture.get("status")
             if value is not None:
                 add(f"{payload_field}.fixture.status", value)
+        if reuse and len(values) - start <= 32:
+            # Cache only successful extraction, before the usual full dedupe.
+            recent[payload_field] = (raw, tuple(values[start:]))
 
     deduped: list[tuple[str, str]] = []
     seen: set[tuple[str, str]] = set()
