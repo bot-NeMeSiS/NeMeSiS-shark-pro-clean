@@ -21263,6 +21263,20 @@ def _latest_sports_update_at(*row_groups):
     return max(candidates).isoformat() if candidates else ""
 
 
+def _v935_refresh_coalesce_seconds():
+    """One finite allowance across nested GET cache reads, never a new timeout."""
+    if not has_request_context() or request.method != "GET":
+        return 0.0
+    try:
+        elapsed = time.perf_counter() - float(getattr(g, "v935_route_started", None))
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+    # Coalescing is capped at2s; all route latency gates (including Home1s)
+    # and HTTP/provider deadlines stay unchanged. Earlier work consumes this
+    # allowance; a second cache cannot renew it or launch another builder.
+    return 2.0 - elapsed if 0.0 <= elapsed < 2.0 else 0.0
+
+
 def get_public_home_sports_summary(selected_date=None, *, _prepare_only=False, _home_only=False):
     if selected_date is None and has_request_context() and request.path in _V991_CALENDAR_PATHS:
         selected = _v940_calendar_filters(request.args.get("lane") or "today", request.args.get("date"))["date"]
@@ -21288,7 +21302,8 @@ def get_public_home_sports_summary(selected_date=None, *, _prepare_only=False, _
             return existing
     result, cache_status = cached_v934_realtime_snapshot(
         _public_sports_cache_key(), _v991_validated_base_summary, ttl_seconds=300,
-        wait_for_build=not (has_request_context() and request.method in {"GET", "HEAD"}))
+        wait_for_build=not (has_request_context() and request.method in {"GET", "HEAD"}),
+        coalesce_seconds=_v935_refresh_coalesce_seconds())
     if _prepare_only is True:
         result, operation = _v991_finish_summary(result, selected_date=selected, _prepare_only=True)
     else:
@@ -31263,6 +31278,7 @@ def _v991_legacy_get_v934_realtime_context(summary=None, force=False) -> dict:
         ttl_seconds=15,
         force=bool(force),
         wait_for_build=not (has_request_context() and request.method in {"GET", "HEAD"}),
+        coalesce_seconds=_v935_refresh_coalesce_seconds(),
     )
     snapshot["cache_state"] = cache_state
     snapshot["endpoint"] = "/api/realtime/sports"

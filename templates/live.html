@@ -31,6 +31,7 @@
 
   <p class="v934-realtime-meta" role="status" aria-live="polite" aria-atomic="true" data-directo-notice{% if not delayed %} hidden{% endif %}>{% if source_unavailable %}{{ ui('No se ha podido leer la información de partidos. Vuelve a intentarlo más tarde.') }}{% elif delayed %}{{ ui('Algunas lecturas ya no confirman un directo vigente. No se inventan minutos ni resultados.') }}{% endif %}</p>
   <a class="v933-action" href="{{ request.full_path.rstrip('?') }}" data-directo-refresh-list hidden>{{ ui('Actualizar lista manteniendo filtros') }}</a>
+  <noscript><p>{{ ui('Sin JavaScript, esta página conserva la lectura y la hora originales.') }} <a href="{{ request.full_path.rstrip('?') }}">{{ ui('Actualizar lista manteniendo filtros') }}</a></p></noscript>
   {% set retained = live.get('retained_observations') or [] %}
   {% if ns.matches %}
   <section class="ns16-section" id="v936-live-board">
