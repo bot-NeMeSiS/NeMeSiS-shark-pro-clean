@@ -342,7 +342,11 @@ def _forecast_quote_targets(conn, now):
         records = [row for row in records if (
             row.get('market') == '1X2' and row.get('selection') in {'1','X','2'}
             or row.get('market') == 'DOUBLE_CHANCE' and row.get('selection') in {'1X','X2','12'})]
-        groups = {kind: [row for row in records if renewal.get(row['fixture_id'],False) is kind]
+        # A second receipt for one native fixture cannot spend another turn.
+        unique = {}
+        for record in records:
+            unique.setdefault(record['fixture_id'], record)
+        groups = {kind: [row for row in unique.values() if renewal.get(row['fixture_id'],False) is kind]
                   for kind in (True,False)}
         # The six hints must use the same bounded order as their claim group.
         # Keep renewal urgency/age before rank; discovery uses rank then kickoff.

@@ -71,7 +71,7 @@ def test_filtered_own_app_keeps_matches_before_twelve_receipts(customer_cohort, 
 
 def test_unfiltered_path_stays_the_original_six_of_twelve(customer_cohort, monkeypatch):
     p = customer_cohort
-    newest = noise(p)
+    newest = _newer_unquoted_receipts(p, count=12)
     before = persisted(p)
     def forbidden(*args, **kwargs):
         pytest.fail('An unfiltered read must not scan filter metadata')
@@ -286,3 +286,112 @@ def test_actual_filtered_document_is_usable_without_javascript(browser, customer
         assert persisted(p) == original and not p.get('unexpected_browser_requests')
     finally:
         context.close()
+
+
+@pytest.mark.parametrize("customer_cohort", [{"same_day": True}], indirect=True)
+def test_equal_league_earlier_kickoff_never_evicts_three_offers_and_two_proposals(customer_cohort):
+    import hashlib
+    p=customer_cohort
+    other=_newer_unquoted_receipts(p,count=12)
+    at=p['current'][0]
+    wanted={'af-'+str(fid) for fid in p['fids']}
+    with closing(sqlite3.connect(p['db'])) as db,db:
+        db.row_factory=sqlite3.Row
+        for i,mid in enumerate(other):
+            kickoff=(at+timedelta(minutes=30+i)).isoformat()
+            original=json.loads(db.execute('SELECT raw_json FROM matches WHERE id=?',(mid,)).fetchone()[0])
+            assert original['league']['id']==140
+            original['fixture']['date']=kickoff
+            db.execute('UPDATE matches SET kickoff_iso=?,raw_json=? WHERE id=?',(kickoff,json.dumps(original),mid))
+            row=dict(db.execute('SELECT * FROM matches WHERE id=?',(mid,)).fetchone())
+            subject=prediction.native_match(row,at)
+            assert subject is not None
+            previous=json.loads(db.execute('SELECT forecast_json FROM '+prediction.TABLE+' WHERE match_id=?',(mid,)).fetchone()[0])
+            previous['identity']=subject
+            payload=prediction.packed(previous)
+            db.execute('UPDATE '+prediction.TABLE+' SET identity_json=?,forecast_json=?,payload_hash=? WHERE match_id=?',(prediction.packed(subject),payload,hashlib.sha256(payload.encode()).hexdigest(),mid))
+            if i>=6:
+                db.execute('UPDATE '+prediction.TABLE+' SET received_at=? WHERE match_id=?',((at-timedelta(minutes=20+i)).isoformat(),mid))
+    before=persisted(p)
+    with closing(sqlite3.connect(p['db'])) as db:
+        ids=[r[0] for r in db.execute('SELECT match_id FROM '+prediction.TABLE+' ORDER BY received_at DESC')]
+    assert len(set(ids))==15 and set(ids[6:9])==wanted
+    # The discarded six-newest plus six-earliest experiment loses all three.
+    assert not (set(ids[:6]+other[6:]) & wanted)
+    result=store.read_provider_service(p['db'],p['identities']['elite']['id'],now=at)
+    assert len(result['provider_predictions'])==6
+    assert {item['forecast']['match_id'] for item in result['provider_opportunities'] if item['quotes']}==wanted
+    assert len(result['provider_proposals'])==2
+    assert persisted(p)==before
+
+
+@pytest.mark.parametrize('bad', ['old', 'unrelated', 'valid', 'older45', 'no_index', 'existing_offer'])
+def test_unfiltered_uses_existing_original_prices_not_receipt_time(customer_cohort,bad):
+    p=customer_cohort
+    expected={'af-'+str(fid) for fid in p['fids']}
+    noise(p, count={'older45':45, 'existing_offer':10}.get(bad,12))
+    at=p['current'][0]
+    with closing(sqlite3.connect(p['db'])) as db,db:
+        if bad=='old':
+            for sid,body in db.execute('SELECT id,payload_json FROM odds_snapshots').fetchall():
+                data=json.loads(body)
+                data['odds_updated_at']=data['last_update']=(at-timedelta(hours=6)).isoformat()
+                db.execute('UPDATE odds_snapshots SET payload_json=?,created_at=? WHERE id=?',(json.dumps(data),at.isoformat(),sid))
+        if bad=='no_index':
+            db.execute('DROP INDEX idx_odds_snapshots_match')
+        if bad=='unrelated':
+            db.execute("UPDATE odds_snapshots SET external_id='99999999999'")
+    before=persisted(p)
+    calls=(len(p['odds_attempts']),len(p['prediction_attempts']))
+    with store.connection(p['db']) as db:
+        user=store.actor(db,p['identities']['elite']['id'],at)
+        sql=[]
+        db.set_trace_callback(sql.append)
+        service=store._provider_service(db,user,at)
+        assert db.in_transaction
+    reads=[stmt for stmt in sql if 'forecast_json' in stmt and 'FROM '+prediction.TABLE in stmt]
+    assert len(reads)==1 and 'LIMIT 12' in reads[0]
+    priced={o['forecast']['match_id'] for o in service['provider_opportunities'] if o['quotes']}
+    if bad=='existing_offer':
+        assert priced=={'af-'+str(fid) for fid in p['fids'][1:]}
+        assert len(service['provider_proposals'])==1
+        return
+    valid=bad in ('valid','older45')
+    assert priced==(expected if valid else set())
+    assert len(service['provider_proposals'])==(2 if valid else 0)
+    if valid:
+        for route in ('/app','/picks'):
+            doc=p['clients']['elite'].get(route)
+            assert doc.status_code==200
+            assert all(('data-provider-match="'+mid+'"') in doc.get_data(as_text=True) for mid in expected)
+            assert doc.data.count(b'data-provider-proposal=')==2
+    assert before==persisted(p) and calls==(len(p['odds_attempts']),len(p['prediction_attempts']))
+
+
+def test_front_page_hint_cannot_continue_after_losing_snapshot(customer_cohort, monkeypatch):
+    p = customer_cohort
+    at = p['current'][0]
+    with store.connection(p['db']) as db:
+        user = store.actor(db, p['identities']['elite']['id'], at)
+        def lost(conn, now):
+            conn.rollback()
+            return None
+        monkeypatch.setattr(store, '_front_page_receipts', lost)
+        with pytest.raises(sqlite3.OperationalError, match='Lost forecast read snapshot'):
+            store._provider_service(db, user, at)
+
+
+def test_front_page_hints_stop_at_sixty_and_keep_receipt_ties(customer_cohort):
+    p = customer_cohort
+    mids = noise(p, count=60)
+    with closing(sqlite3.connect(p['db'])) as db, db:
+        db.execute('UPDATE '+prediction.TABLE+' SET received_at=? WHERE match_id IN ('+
+                   ','.join('?' for _ in mids)+')', [p['current'][0].isoformat(), *mids])
+    with store.connection(p['db']) as db:
+        expected = prediction._read_predictions_from_connection(db, now=p['current'][0],limit=6)
+        user = store.actor(db, p['identities']['elite']['id'], p['current'][0])
+        assert store._front_page_receipts(db,p['current'][0]) is None
+        result = store._provider_service(db,user,p['current'][0])
+        assert len(expected)==6 and result['provider_predictions']==expected
+        assert not result['provider_proposals']
+        assert db.in_transaction
