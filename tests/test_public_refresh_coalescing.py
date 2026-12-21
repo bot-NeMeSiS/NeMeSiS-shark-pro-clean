@@ -603,3 +603,84 @@ def test_directo_conditions_expire_and_recover_with_own_new_score(owned_directo,
     assert refreshed != fresh and len(rows) == 1 and rows[0]['is_live'] and rows[0]['score_home'] == 2
     assert datetime.fromisoformat(rows[0]['provider_observed_at']) == datetime.fromisoformat(updated)
     assert business_state(path) == updated_state
+
+
+@pytest.mark.parametrize("role", ["anonymous", "ELITE"])
+def test_plain_refresh_decodes_native_inputs_once_per_consumer(owned_directo, monkeypatch, role):
+    from collections import Counter
+    from contextlib import nullcontext
+    from engines import fixture_identity_read_model as identity
+    from engines import v935_launch_trust_engine as truth
+    from engines.fixture_snapshot_read_model import PreparedFixtureSnapshot
+    a, path = _seed_details(owned_directo, monkeypatch)
+    client = client_for(owned_directo, role)
+    before = business_state(path)
+    real, check = json.loads, PreparedFixtureSnapshot._checked_identity
+
+    def trace(compact):
+        reads, checked = Counter(), []
+        def decode(raw, *args, **kwargs):
+            if type(raw) is str and '"statistics": [' in raw and len(raw) >= 4096:
+                reads[raw] += 1
+            return real(raw, *args, **kwargs)
+        def record(self, row):
+            checked.append(row["id"])
+            return check(self, row)
+        cache.invalidate_realtime_cache()
+        with monkeypatch.context() as m:
+            if not compact:
+                m.setattr(a, "_v991_compact_directo_inputs", nullcontext)
+                m.setattr(a, "_reuse_observation_inputs", nullcontext)
+            m.setattr(json, "loads", decode)
+            m.setattr(PreparedFixtureSnapshot, "_checked_identity", record)
+            response = client.get("/api/realtime/sports")
+            assert response.status_code == 200 and response.get_json()["no_external_calls"]
+            first = (response.data, response.headers["ETag"])
+            warmed = client.get("/api/realtime/sports", headers={"If-None-Match": first[1]})
+            assert warmed.status_code == 304 and not warmed.data
+            assert truth._observation_inputs.get() is identity._directo_inputs.get() is None
+        return first, checked, reads
+    old, checks, baseline = trace(False)
+    new, current, reduced = trace(True)
+    assert old == new and current == checks and len(set(checks)) == 12
+    assert len(baseline) == 12 and reduced.keys() == baseline.keys()
+    assert sum(reduced.values()) < sum(baseline.values()) // 2
+    assert business_state(path) == before
+
+
+def test_directo_preflight_checks_lock_without_sorting_schedule(owned_directo, monkeypatch, tmp_path):
+    from engines import bounded_fixture_read
+    a, path = _seed_details(owned_directo, monkeypatch)
+    client = client_for(owned_directo, "ELITE")
+    calls = []
+    read = bounded_fixture_read.read_match_rows
+    def trace(conn, order, params):
+        calls.append(params[-1])
+        return read(conn, order, params)
+    monkeypatch.setattr(bounded_fixture_read, "read_match_rows", trace)
+    cache.invalidate_realtime_cache()
+    first = client.get("/directo")
+    second = client.get("/directo")
+    assert first.status_code == second.status_code == 200
+    assert b'af-980000021' in first.data and b'af-980000021' in second.data
+    assert calls == [800]
+    with a.app.test_request_context("/directo"):
+        from flask import session, request
+        session["user_id"] = owned_directo[2]["client"]["id"]
+        assert a.v932_authenticated_request_preflight() == "ok"
+        # The app DB uses WAL. A writer there does not block readers. Use
+        # a separate rollback-journal DB to exercise a real blocked reader.
+        locked = tmp_path / "locked.sqlite"
+        monkeypatch.setattr(a, "DB_PATH", str(locked))
+        recorded = []
+        monkeypatch.setattr(a, "v932_record_authenticated_issue", lambda *args: recorded.append(args))
+        with sqlite3.connect(locked) as db:
+            db.execute("CREATE TABLE matches(id TEXT PRIMARY KEY)")
+            db.commit()
+            db.execute("BEGIN EXCLUSIVE")
+            try:
+                assert a.v932_authenticated_request_preflight() == "database_locked"
+                assert len(recorded) == 1
+                assert request.environ["nemesis.v932.database_locked"] is True
+            finally:
+                db.rollback()

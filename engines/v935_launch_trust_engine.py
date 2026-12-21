@@ -317,7 +317,9 @@ def _status_values(item: dict[str, Any]) -> list[tuple[str, str]]:
         payload = raw if isinstance(raw, dict) else None
         if payload is None and isinstance(raw, str) and 1 < len(raw) <= 200_000:
             try:
-                payload = (read_observation_fields(raw) if payload_field == "raw_json"
+                # Seed only inside a bounded agenda build. Repeated status
+                # calls outside a build retain their ordinary read path.
+                payload = (read_observation_fields(raw, remember=recent is not None) if payload_field == "raw_json"
                            else json.loads(raw))
             except (TypeError, ValueError, RecursionError):
                 payload = None
