@@ -74,5 +74,22 @@ body.ns-app .ns-jornada-jump {
   text-decoration: underline;
   text-underline-offset: 3px;
 }
+/* Keep the fragment link in the same header row as its sibling filter on wide screens. */
+@media (min-width: 1001px) {
+  body.ns-app .ns-jornada:has(.ns-jornada-jump) {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+  }
+  body.ns-app .ns-jornada:has(.ns-jornada-jump) > [data-combi-options],
+  body.ns-app .ns-jornada [data-provider-opportunities]:has(.ns-jornada-jump) {
+    display: contents;
+  }
+  body.ns-app .ns-jornada [data-provider-opportunities]:has(.ns-jornada-jump) > :not(.ns-jornada-jump) {
+    grid-column: 1 / -1;
+  }
+  body.ns-app .ns-jornada .ns-jornada-jump {
+    grid-area: 1 / 3;
+    align-self: center;
+  }
+}
 body.ns-app #ns-jornada-combinadas { scroll-margin-block-start: 24px; }
 body.ns-app [data-provider-opportunities]:not(:has([data-provider-proposal] a[href])) .ns-jornada-jump { display: none; }

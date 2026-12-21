@@ -110,8 +110,11 @@ def customer_cohort(app_module, monkeypatch, request):
     # of accumulating its simulated reservations into another scenario's day.
     # Every original budget, pacing check and stored reservation stays intact.
     scenario=getattr(request,'param',{})
-    final_at=(datetime.now(timezone.utc).replace(hour=12,minute=0,second=0,microsecond=0)
-              +timedelta(days=next(_OWNED_COHORT_DAYS)))
+    # Anchor the first journey to the Madrid calendar day, including the hour
+    # after local midnight when UTC would still seed yesterday's featured match.
+    day = datetime.now(madrid_time_engine.MADRID_TZ).date()
+    final_at = (datetime.combine(day, datetime.min.time(), tzinfo=timezone.utc).replace(hour=12)
+                + timedelta(days=next(_OWNED_COHORT_DAYS)))
     current=[final_at-timedelta(minutes=10)]
     native=datetime
     class ClockMeta(type):
@@ -752,6 +755,17 @@ def test_authenticated_app_short_viewport_keeps_first_action_usable(browser,cust
             action=page.locator('[data-home-featured] .v933-match-card-actions a').first
         else:
             assert page.locator('[data-provider-match]').count()==3
+            if width == 1345:
+                jump = page.locator('.ns-jornada-jump')
+                assert jump.is_visible()
+                title = page.locator('#jornada-provider-title').bounding_box()
+                filters = page.locator('.ns-jornada-filter-panel > summary').bounding_box()
+                link = jump.bounding_box()
+                assert title['x'] + title['width'] <= filters['x']
+                assert filters['x'] + filters['width'] <= link['x']
+                assert abs(filters['y'] - link['y']) < 10
+                for target in (jump, page.locator('.ns-jornada-filter-panel > summary')):
+                    assert target.evaluate('e=>{const r=e.getBoundingClientRect();return e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))}')
             action=page.locator('[data-provider-match] [data-provider-valid-until]').first
         rect=action.bounding_box();assert rect
         bottom=page.locator('.v933-mobile-bottom-nav')
