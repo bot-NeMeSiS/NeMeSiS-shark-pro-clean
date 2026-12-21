@@ -22258,10 +22258,10 @@ def _v991_frame_source(row):
 
 
 def _v991_realtime_projection(summary, *, lane=None, query=None, _include_recovery_poll=True):
-    direct = has_request_context() and (request.endpoint == "live_page" or (
-        request.endpoint == "api_v934_realtime_sports"
-        and request.args.get("consumer") == "directo-v2" and request.args.get("scope") == "matches"))
-    if direct:
+    if has_request_context() and request.endpoint == "live_page":
+        return _v991_project_frames(summary, lane, query, _include_recovery_poll, _v991_frame_source)
+    if (has_request_context() and request.endpoint == "api_v934_realtime_sports"
+            and request.args.get("consumer") == "directo-v2" and request.args.get("scope") == "matches"):
         with _v991_compact_directo_inputs():
             return _v991_project_frames(summary, lane, query, _include_recovery_poll, _v991_frame_source)
     return _v991_project_frames(summary, lane, query, _include_recovery_poll,
@@ -25115,19 +25115,22 @@ def sports_hub_page():
 @app.route("/en-directo")
 def live_page():
     scope=_v991_directo_scope()
-    with _reuse_observation_inputs():
-        data,summary=v931_safe_dashboard_data(request.path,'today',request.args.get('date') or today_iso(),compact=True,_directo_minimal=True)
-        data['v932_authenticated_scope']='client'
-        projection=_v991_realtime_projection(summary,lane=scope['lane'],query=scope['query'])
-    experience=v931_live_context(summary,lane=scope['lane'],query=scope['query'],fixture_projection=projection)
-    sources=g.v991_realtime_projection_sources[id(projection)]
-    frame_by_object={id(row):frame for row,frame in sources[4]}
-    view_objects={id(row) for row in sources[3]}
-    saved=_v991_saved_statistics([frame for row,frame in sources[4] if id(row) in view_objects],live_only=False)
-    # Cards retain the selected original; state/statistics are attached only
-    # through its own frame-object correspondence, never a dict keyed by ID.
-    selected=_v991_selected(summary,sources[3],fixture_operation=sources[2] or False,
-        rank_for=lambda row:(provider_family(row.get('source'))=='api-football',match_quality_score(row)))
+    # Only immutable native JSON is compacted. Keep identity validation
+    # at each use, then release the request's inputs before presentation.
+    with _v991_compact_directo_inputs():
+        with _reuse_observation_inputs():
+            data,summary=v931_safe_dashboard_data(request.path,'today',request.args.get('date') or today_iso(),compact=True,_directo_minimal=True)
+            data['v932_authenticated_scope']='client'
+            projection=_v991_realtime_projection(summary,lane=scope['lane'],query=scope['query'])
+        experience=v931_live_context(summary,lane=scope['lane'],query=scope['query'],fixture_projection=projection)
+        sources=g.v991_realtime_projection_sources[id(projection)]
+        frame_by_object={id(row):frame for row,frame in sources[4]}
+        view_objects={id(row) for row in sources[3]}
+        saved=_v991_saved_statistics([frame for row,frame in sources[4] if id(row) in view_objects],live_only=False)
+        # Cards retain the selected original; state/statistics are attached only
+        # through its own frame-object correspondence, never a dict keyed by ID.
+        selected=_v991_selected(summary,sources[3],fixture_operation=sources[2] or False,
+            rank_for=lambda row:(provider_family(row.get('source'))=='api-football',match_quality_score(row)))
     presented=[]
     for original in sorted(selected.rows,key=lambda value:sports_relevance_sort_tuple(value,'live' if scope['lane'] in {'live','break'} else 'home')):
         item=dict(original);frame=frame_by_object.get(id(original));known=saved.get(id(frame)) if frame else None
