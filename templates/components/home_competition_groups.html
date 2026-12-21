@@ -29,8 +29,28 @@
 </nav>
 {% endif %}
 <div class="home-competition-list" data-home-league-agenda="{{ section }}">
+{% set primary_section = namespace(key='') %}
+{% for group in primary %}
+{% set section_key = group.date ~ '|' ~ (group.presentation_group_key or group.country or 'unknown-country') %}
+{% if section_key != primary_section.key %}
+{% if primary_section.key %}</div></section>{% endif %}
+{% set primary_section.key = section_key %}
+<section class="home-presentation-section home-presentation-section--{{ group.presentation_group_kind or 'country' }}" data-home-competition-section data-home-group-key="{{ section_key }}">
+  <h3 class="home-presentation-section-heading">{% if group.presentation_group_kind == 'international' %}{{ ui('Torneos internacionales') }}{% elif group.presentation_group_kind == 'unknown' %}{{ ui('País sin confirmar') }}{% else %}{{ ui_country(group.presentation_group_label or group.display_country or group.country) }}{% endif %}</h3>
+  <div class="home-presentation-section-items">
+{% endif %}
+{% set name = group.competition or ui('Competición pendiente') %}
+{% set country_label = ui_country(group.display_country if group.display_country and group.display_country != group.country else group.country) %}
+<section class="home-competition-group home-league-tone-{{ group.tone }}" id="home-{{ section }}-{{ group.date }}-{{ group.anchor }}" aria-label="{{ name }}{% if country_label %} · {{ country_label }}{% endif %}" tabindex="-1" data-home-competition="{{ group.key }}" data-home-importance="primary">
+  <header class="home-competition-header">
+    {{ league_identity(group, show_date) }}
+    <div class="home-league-summary"><span class="home-league-count">{{ ui('{count} partido' if group.shown == 1 else '{count} partidos', count=group.shown) }}{% if group.total > group.shown %} / {{ group.total }}{% endif %}</span><a href="{{ sports_entity_href('competition', group.route_id, name) }}">{{ ui('Ver liga') }} <span aria-hidden="true">→</span></a></div>
+  </header>
+  {{ league_matches(group) }}
+</section>
+{% endfor %}
+{% if primary_section.key %}</div></section>{% endif %}
 {% if secondary %}
-{% if not primary %}<p class="home-league-empty-primary">{{ ui('Sin ligas principales en esta selección. Consulta las otras competiciones.') }}</p>{% endif %}
 <details class="home-leagues-more" data-home-more-leagues>
   <summary class="home-more-summary"><span><strong>{{ ui('Más competiciones') }}</strong><small>{{ ui('Elige una liga para ver sus partidos') }}</small></span><span class="home-more-count">{{ ui('{count} partido' if secondary|sum(attribute='shown') == 1 else '{count} partidos', count=secondary|sum(attribute='shown')) }}</span><span class="home-disclosure-chevron" aria-hidden="true">⌄</span></summary>
   <div class="home-more-content">
@@ -65,27 +85,6 @@
   </div>
 </details>
 {% endif %}
-{% set primary_section = namespace(key='') %}
-{% for group in primary %}
-{% set section_key = group.date ~ '|' ~ (group.presentation_group_key or group.country or 'unknown-country') %}
-{% if section_key != primary_section.key %}
-{% if primary_section.key %}</div></section>{% endif %}
-{% set primary_section.key = section_key %}
-<section class="home-presentation-section home-presentation-section--{{ group.presentation_group_kind or 'country' }}" data-home-competition-section data-home-group-key="{{ section_key }}">
-  <h3 class="home-presentation-section-heading">{% if group.presentation_group_kind == 'international' %}{{ ui('Torneos internacionales') }}{% elif group.presentation_group_kind == 'unknown' %}{{ ui('País sin confirmar') }}{% else %}{{ ui_country(group.presentation_group_label or group.display_country or group.country) }}{% endif %}</h3>
-  <div class="home-presentation-section-items">
-{% endif %}
-{% set name = group.competition or ui('Competición pendiente') %}
-{% set country_label = ui_country(group.display_country if group.display_country and group.display_country != group.country else group.country) %}
-<section class="home-competition-group home-league-tone-{{ group.tone }}" id="home-{{ section }}-{{ group.date }}-{{ group.anchor }}" aria-label="{{ name }}{% if country_label %} · {{ country_label }}{% endif %}" tabindex="-1" data-home-competition="{{ group.key }}" data-home-importance="primary">
-  <header class="home-competition-header">
-    {{ league_identity(group, show_date) }}
-    <div class="home-league-summary"><span class="home-league-count">{{ ui('{count} partido' if group.shown == 1 else '{count} partidos', count=group.shown) }}{% if group.total > group.shown %} / {{ group.total }}{% endif %}</span><a href="{{ sports_entity_href('competition', group.route_id, name) }}">{{ ui('Ver liga') }} <span aria-hidden="true">→</span></a></div>
-  </header>
-  {{ league_matches(group) }}
-</section>
-{% endfor %}
-{% if primary_section.key %}</div></section>{% endif %}
 
 </div>
 </div>

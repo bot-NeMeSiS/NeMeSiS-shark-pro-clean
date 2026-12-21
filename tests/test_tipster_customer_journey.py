@@ -952,3 +952,58 @@ def test_realtime_updater_loads_only_where_needed_on_client_journey(customer_coh
             assert any(s.path == '/static/platform-motion.js' for s in page.sources)
     assert start == (len(p['odds_attempts']), len(p['prediction_attempts']))
     assert not failures, failures
+
+
+@pytest.mark.parametrize("width,height", [(390,844), (1366,768)])
+def test_fixture_early_provider_and_one_editorial_state(browser,customer_cohort,width,height):
+    p=customer_cohort
+    url='/match/af-'+str(p['fids'][0])
+    before=(len(p['odds_attempts']),len(p['prediction_attempts']))
+    context,page,requests,errors=open_owned_page(browser,p,url=url,width=width,height=height,
+                                                assets_from_app=True,javascript=False)
+    try:
+        panel=page.locator('[data-api-football-prediction]')
+        assert panel.count()==1
+        box=panel.bounding_box()
+        editorial=page.locator('#match-section-pick')
+        print('OWNED_FIXTURE', width, box, editorial.inner_text()[:250])
+        assert box['y']<height and box['y']<page.locator('[data-match-component=StatsPanel]').bounding_box()['y']
+        assert 'API-Football' in panel.inner_text() and 'editorial' in editorial.locator('h2').inner_text()
+        assert 'SHARK' in page.locator('#match-section-shark h2').inner_text()
+        assert editorial.inner_text().count('No hay pronóstico publicado') == 1
+        assert 'Owned synthetic HTTP acceptance' in panel.text_content()
+        assert page.locator('body').inner_text().count('No hay pronóstico publicado')<=1
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        assert not errors and not p.get('unexpected_browser_requests')
+    finally:
+        context.close()
+    assert before==(len(p['odds_attempts']),len(p['prediction_attempts']))
+
+
+@pytest.mark.parametrize('customer_cohort',[{'same_day':True},{}],indirect=True)
+def test_current_quote_loses_highlight_and_action_on_its_boundary(browser,customer_cohort):
+    p=customer_cohort
+    ctx,page,requests,errors=open_owned_page(browser,p,url='/picks',assets_from_app=True,width=390,height=844)
+    try:
+        box=page.locator('.ns-jornada-quote').first
+        link=box.locator('a')
+        assert link.get_attribute('href')
+        until=datetime.fromisoformat(link.get_attribute('data-provider-valid-until'))
+        start=datetime.fromisoformat(box.locator('xpath=ancestor::article[1]').locator('header time').get_attribute('datetime'))
+        original=box.locator('time').get_attribute('datetime')
+        color=box.locator('strong').evaluate('(e)=>getComputedStyle(e).color')
+        before=list(requests)
+        page.clock.set_system_time(until-timedelta(seconds=2))
+        page.clock.run_for(1000)
+        assert link.get_attribute('href')
+        page.clock.run_for(1001)
+        assert link.get_attribute('href') is None and link.get_attribute('aria-disabled')=='true'
+        after=box.locator('strong').evaluate('(e)=>getComputedStyle(e).color')
+        print('OWNED_BOUNDARY',until==start,color,after,link.inner_text())
+        assert color!=after
+        assert ('inicio' if until==start else 'vencida') in link.inner_text().lower()
+        assert box.locator('time').get_attribute('datetime')==original
+        assert not link.evaluate('(e)=>e.classList.contains("is-primary")')
+        assert requests==before and not errors
+    finally:
+        ctx.close()

@@ -55,6 +55,7 @@
     </details>
   </nav>
 
+{% with provider_predictions = match_context.get('provider_predictions') %}{% include 'components/api_football_prediction.html' %}{% endwith %}
   {% set field_availability = match_context.get('field_availability') or {} %}
   {% if field_availability.get('fields') %}
   <section class="v944-match-panel" data-match-field-availability aria-label="{{ ui('Datos de esta ficha') }}">
@@ -140,7 +141,6 @@
     </section>
 
     <aside class="v944-match-rail" aria-label="{{ ui("Contexto y continuidad del partido") }}">
-      {% with provider_predictions = match_context.get('provider_predictions') %}{% include 'components/api_football_prediction.html' %}{% endwith %}
       {{ shark_panel(match_context) }}
       {{ pick_panel(match_context) }}
       {{ quick_actions(match_context) }}
