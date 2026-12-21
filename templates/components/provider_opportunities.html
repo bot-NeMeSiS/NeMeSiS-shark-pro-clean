@@ -3,6 +3,7 @@
 {% set opportunities = service.get('provider_opportunities') or [] %}
 {% if service.get('provider_read_state') == 'READ_UNAVAILABLE' %}<p role="status">No hemos podido confirmar la lectura actual de cuotas. Vuelve a revisar antes de preparar un borrador.</p>{% endif %}
 {% if opportunities %}
+  {% if service.get('provider_proposals') %}<a class="ns-jornada-jump" href="#ns-jornada-combinadas">Ver combinadas <span aria-hidden="true">↓</span></a>{% endif %}
   <div class="ns-jornada-grid">
   {% for item in opportunities %}{% set forecast = item.forecast %}
     <article class="v933-panel ns-jornada-card" data-provider-match="{{ forecast.match_id }}" data-api-football-prediction>
@@ -13,11 +14,11 @@
       <p class="ns-jornada-selection"><strong>{{ 'Doble oportunidad' if forecast.market == 'DOUBLE_CHANCE' else 'Resultado final · 1X2' }}: {{ forecast.selection }}</strong></p>
       {% if item.quotes %}{% set leg = item.quotes[0] %}
         <div class="ns-jornada-quote"><strong>{{ leg.odds }} · {{ leg.bookmaker }}</strong>
-          <a class="v933-action is-primary is-blue" href="{{ leg.handoff_url }}" data-provider-valid-until="{{ leg.valid_until }}">Añadir al borrador</a>
+          <a class="v933-action is-primary is-blue" href="{{ leg.handoff_url }}" data-provider-valid-until="{{ leg.valid_until }}" data-provider-start="{{ leg.kickoff }}">Añadir al borrador</a>
           <small>{{ quote_clock_label(leg) }} · {{ leg.odds_source }}</small>
         </div>
         {% if item.quotes|length > 1 %}<details><summary>Otras casas ({{ item.quotes|length - 1 }}{% if item.books_truncated %}+{% endif %})</summary>
-        {% for other in item.quotes[1:] %}<p>{{ other.bookmaker }} · {{ other.odds }}<br><small>{{ quote_clock_label(other) }} · {{ other.odds_source }}</small><br><a href="{{ other.handoff_url }}" data-provider-valid-until="{{ other.valid_until }}">Elegir {{ other.bookmaker }}</a></p>{% endfor %}</details>{% endif %}
+        {% for other in item.quotes[1:] %}<p>{{ other.bookmaker }} · {{ other.odds }}<br><small>{{ quote_clock_label(other) }} · {{ other.odds_source }}</small><br><a href="{{ other.handoff_url }}" data-provider-valid-until="{{ other.valid_until }}" data-provider-start="{{ other.kickoff }}">Elegir {{ other.bookmaker }}</a></p>{% endfor %}</details>{% endif %}
       {% else %}<p class="v933-safe-copy">Sin cuota vigente confirmada para esta selección. Puedes consultar el partido; todavía no se puede añadir al borrador.</p><a href="{{ item.match_url }}">Ver partido</a>{% endif %}
       <details data-provider-original-advice><summary>Fundamento y límites del proveedor</summary>
         <dl class="ns-match-odds" aria-label="Porcentajes originales de API-Football">

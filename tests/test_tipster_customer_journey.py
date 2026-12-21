@@ -110,8 +110,11 @@ def customer_cohort(app_module, monkeypatch, request):
     # of accumulating its simulated reservations into another scenario's day.
     # Every original budget, pacing check and stored reservation stays intact.
     scenario=getattr(request,'param',{})
-    final_at=(datetime.now(timezone.utc).replace(hour=12,minute=0,second=0,microsecond=0)
-              +timedelta(days=next(_OWNED_COHORT_DAYS)))
+    # Anchor the first journey to the Madrid calendar day, including the hour
+    # after local midnight when UTC would still seed yesterday's featured match.
+    day = datetime.now(madrid_time_engine.MADRID_TZ).date()
+    final_at = (datetime.combine(day, datetime.min.time(), tzinfo=timezone.utc).replace(hour=12)
+                + timedelta(days=next(_OWNED_COHORT_DAYS)))
     current=[final_at-timedelta(minutes=10)]
     native=datetime
     class ClockMeta(type):
@@ -752,6 +755,17 @@ def test_authenticated_app_short_viewport_keeps_first_action_usable(browser,cust
             action=page.locator('[data-home-featured] .v933-match-card-actions a').first
         else:
             assert page.locator('[data-provider-match]').count()==3
+            if width == 1345:
+                jump = page.locator('.ns-jornada-jump')
+                assert jump.is_visible()
+                title = page.locator('#jornada-provider-title').bounding_box()
+                filters = page.locator('.ns-jornada-filter-panel > summary').bounding_box()
+                link = jump.bounding_box()
+                assert title['x'] + title['width'] <= filters['x']
+                assert filters['x'] + filters['width'] <= link['x']
+                assert abs(filters['y'] - link['y']) < 10
+                for target in (jump, page.locator('.ns-jornada-filter-panel > summary')):
+                    assert target.evaluate('e=>{const r=e.getBoundingClientRect();return e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))}')
             action=page.locator('[data-provider-match] [data-provider-valid-until]').first
         rect=action.bounding_box();assert rect
         bottom=page.locator('.v933-mobile-bottom-nav')
@@ -952,3 +966,58 @@ def test_realtime_updater_loads_only_where_needed_on_client_journey(customer_coh
             assert any(s.path == '/static/platform-motion.js' for s in page.sources)
     assert start == (len(p['odds_attempts']), len(p['prediction_attempts']))
     assert not failures, failures
+
+
+@pytest.mark.parametrize("width,height", [(390,844), (1366,768)])
+def test_fixture_early_provider_and_one_editorial_state(browser,customer_cohort,width,height):
+    p=customer_cohort
+    url='/match/af-'+str(p['fids'][0])
+    before=(len(p['odds_attempts']),len(p['prediction_attempts']))
+    context,page,requests,errors=open_owned_page(browser,p,url=url,width=width,height=height,
+                                                assets_from_app=True,javascript=False)
+    try:
+        panel=page.locator('[data-api-football-prediction]')
+        assert panel.count()==1
+        box=panel.bounding_box()
+        editorial=page.locator('#match-section-pick')
+        print('OWNED_FIXTURE', width, box, editorial.inner_text()[:250])
+        assert box['y']<height and box['y']<page.locator('[data-match-component=StatsPanel]').bounding_box()['y']
+        assert 'API-Football' in panel.inner_text() and 'editorial' in editorial.locator('h2').inner_text()
+        assert 'SHARK' in page.locator('#match-section-shark h2').inner_text()
+        assert editorial.inner_text().count('No hay pronóstico publicado') == 1
+        assert 'Owned synthetic HTTP acceptance' in panel.text_content()
+        assert page.locator('body').inner_text().count('No hay pronóstico publicado')<=1
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        assert not errors and not p.get('unexpected_browser_requests')
+    finally:
+        context.close()
+    assert before==(len(p['odds_attempts']),len(p['prediction_attempts']))
+
+
+@pytest.mark.parametrize('customer_cohort',[{'same_day':True},{}],indirect=True)
+def test_current_quote_loses_highlight_and_action_on_its_boundary(browser,customer_cohort):
+    p=customer_cohort
+    ctx,page,requests,errors=open_owned_page(browser,p,url='/picks',assets_from_app=True,width=390,height=844)
+    try:
+        box=page.locator('.ns-jornada-quote').first
+        link=box.locator('a')
+        assert link.get_attribute('href')
+        until=datetime.fromisoformat(link.get_attribute('data-provider-valid-until'))
+        start=datetime.fromisoformat(box.locator('xpath=ancestor::article[1]').locator('header time').get_attribute('datetime'))
+        original=box.locator('time').get_attribute('datetime')
+        color=box.locator('strong').evaluate('(e)=>getComputedStyle(e).color')
+        before=list(requests)
+        page.clock.set_system_time(until-timedelta(seconds=2))
+        page.clock.run_for(1000)
+        assert link.get_attribute('href')
+        page.clock.run_for(1001)
+        assert link.get_attribute('href') is None and link.get_attribute('aria-disabled')=='true'
+        after=box.locator('strong').evaluate('(e)=>getComputedStyle(e).color')
+        print('OWNED_BOUNDARY',until==start,color,after,link.inner_text())
+        assert color!=after
+        assert ('inicio' if until==start else 'vencida') in link.inner_text().lower()
+        assert box.locator('time').get_attribute('datetime')==original
+        assert not link.evaluate('(e)=>e.classList.contains("is-primary")')
+        assert requests==before and not errors
+    finally:
+        ctx.close()

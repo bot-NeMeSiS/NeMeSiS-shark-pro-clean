@@ -199,7 +199,12 @@ def test_temporary_read_failure_keeps_labelled_history_until_new_server_read(bro
         p['current'][0] += timedelta(minutes=5)
         page.clock.run_for(300001)
         expect(root.locator('[data-combi-refresh-status]')).to_contain_text('Lectura histórica conservada')
-        assert root.locator('[data-provider-match]').all_inner_texts() == before
+        # The historical price, clock and forecast stay identical. Only the
+        # defunct action changes to an explicit unconfirmed state until recovery.
+        assert any('Añadir al borrador' in item for item in before)
+        assert root.locator('[data-provider-match]').all_inner_texts() == [
+            item.replace('Añadir al borrador', 'Vigencia sin confirmar · vuelve a revisar')
+            for item in before]
         expect(root.locator('a[data-provider-valid-until][href]')).to_have_count(0)
         monkeypatch.setattr(catalogue, 'provider_opportunities', original)
         # The asynchronous failure records its deadline after the first timer

@@ -24439,7 +24439,8 @@ body.ns-app .ns-jornada:not(:has([data-provider-match])) [data-provider-opportun
 .ns-jornada a { display:inline-flex; align-items:center; }
 .ns-jornada details summary { cursor:pointer; padding:10px 0; }
 .ns-jornada-quote { border-top:1px solid var(--v933-border); padding-top:8px; display:grid; gap:8px; }
-.ns-jornada-quote > strong { color:var(--v933-green,var(--v933-cyan)); font-size:1.2rem; }
+.ns-jornada-quote > strong { font-size:1.2rem; }
+.ns-jornada-quote > strong:has(+ a[href]) { color:var(--v933-green,var(--v933-cyan)); }
 .ns-jornada small { display:block; line-height:1.5; color:var(--v933-text-soft); }
 .ns-jornada-selection { color:var(--v933-text); }
 .ns-jornada-filters { display:grid; grid-template-columns:2fr 1fr 1fr auto; align-items:end; gap:12px; margin:10px 0 16px; }

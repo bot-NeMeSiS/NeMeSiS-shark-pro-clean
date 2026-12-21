@@ -83,6 +83,12 @@
     node.textContent = 'Las condiciones requieren una nueva revisión. Se conservan los precios originales; vuelve a pulsar Revisar combinada.';
     if (wasFocused) { node.setAttribute('tabindex','-1'); node.focus({preventScroll:true}); }
   }
+  function retireOffer(link, reason) {
+    link.removeAttribute('href');
+    link.setAttribute('aria-disabled','true');
+    link.classList.remove('is-primary','is-blue');
+    if (link.textContent !== reason) link.textContent = reason;
+  }
   function expire() {
     // A cached document or clock rollback must not mint another quote lifetime.
     // Wall time is an additional conservative veto, never an admission clock.
@@ -90,8 +96,11 @@
     root.querySelectorAll('a[data-provider-valid-until]').forEach((link) => {
       const deadline = aware(link.dataset.providerValidUntil);
       if (!Number.isFinite(now) || !Number.isFinite(deadline) || now >= deadline) {
-        link.removeAttribute('href'); link.setAttribute('aria-disabled','true');
-        link.textContent = 'Cuota vencida · vuelve a revisar';
+        const start = (link.dataset.providerStart || '').split('|').some(value => aware(value) === deadline);
+        const reason = !Number.isFinite(now) || !Number.isFinite(deadline)
+          ? 'Vigencia sin confirmar'
+          : start ? 'Hora de inicio alcanzada' : 'Cuota vencida';
+        retireOffer(link, reason + ' · vuelve a revisar');
       }
     });
     form.querySelectorAll('input[name="pick_ids"][data-combi-valid-until]').forEach((input) => {
@@ -99,7 +108,10 @@
       if (!Number.isFinite(now) || !Number.isFinite(deadline) || now >= deadline) {
         if (input.checked) {
           input.dataset.combiExpired = 'true';
-          notice(input, 'Ya no se confirma vigente. Puedes retirarla; no se ha sustituido tu selección.');
+          const cause = !Number.isFinite(now) || !Number.isFinite(deadline)
+            ? 'Vigencia sin confirmar' : aware(input.dataset.combiStart) === deadline
+              ? 'Hora de inicio alcanzada' : 'Cuota vencida';
+          notice(input, cause + '. Puedes retirarla. Se conserva tu selección original.');
           requireReview();
         } else input.disabled = true;
       }
@@ -122,7 +134,7 @@
   function unavailable(message) {
     status.textContent = message;
     root.querySelectorAll('a[data-provider-valid-until]').forEach((link) => {
-      link.removeAttribute('href'); link.setAttribute('aria-disabled','true');
+      retireOffer(link, 'Vigencia sin confirmar · vuelve a revisar');
     });
     root.querySelectorAll('[data-combi-suggest]').forEach((button) => { button.disabled = true; });
     form.querySelectorAll('input[name="pick_ids"]').forEach((input) => {

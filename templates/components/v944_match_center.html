@@ -546,7 +546,7 @@
 {% macro shark_panel(context) -%}
 {% set component = context.get('components', {}).get('SharkPanel') or {} %}
 {% set shark = ui_shark_copy(context) %}
-{{ panel_start('SharkPanel', component, 'Inteligencia', 'Análisis disponible según la evidencia del partido.', 'shark') }}
+{{ panel_start('SharkPanel', component, 'Análisis SHARK', 'Análisis disponible según la evidencia del partido.', 'shark') }}
   {% if shark.get('available') %}
   <div class="v944-shark-context"
        data-shark-evidence="confirmed"
@@ -577,7 +577,7 @@
 {% set picks = context.get('picks') or {} %}
 {% set primary = picks.get('primary') or {} %}
 {% set lifecycle = context.get('lifecycle') or {} %}
-{{ panel_start('PickPanel', component, 'Pick del partido', 'Pronóstico disponible para este partido.' if picks.get('available') else 'No hay pronóstico publicado para este partido.', 'pick') }}
+{{ panel_start('PickPanel', component, 'Pronóstico editorial', 'Pronóstico disponible para este partido.' if picks.get('available') else '', 'pick') }}
   {% if picks.get('available') %}
   <div class="v944-experience-grid"
        data-match-pick-contract="{{ picks.get('contract') or '' }}"
