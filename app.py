@@ -19537,7 +19537,12 @@ def v932_authenticated_request_preflight():
         return "not_authenticated"
     if request.path not in V932_AUTH_CLIENT_PATHS | V932_AUTH_ADMIN_PATHS:
         return "not_target_route"
-    _records, meta = _v932_read_table_rows("matches", 1)
+    if request.endpoint == "live_page":
+        # Directo needs only lock availability here. Its real agenda reader
+        # still orders and validates every admitted fixture on a cache miss.
+        _records, meta = _v932_read_table_rows("matches", 1, _probe_only=True)
+    else:
+        _records, meta = _v932_read_table_rows("matches", 1)
     status = str(meta.get("status") or "read_unavailable")
     request.environ["nemesis.v932.database_status"] = status
     if status == "database_locked":
@@ -19661,7 +19666,7 @@ def v932_record_authenticated_issue(route, error, scope="client", cause=""):
         return False
 
 
-def _v931_read_table_rows(table, limit=600):
+def _v931_read_table_rows(table, limit=600, *, _probe_only=False):
     """Read optional production data without migrations, writes or long lock waits."""
     if table not in V931_SAFE_TABLES:
         return [], {"status": "blocked_table", "error_type": "unsafe_table"}
@@ -19682,6 +19687,9 @@ def _v931_read_table_rows(table, limit=600):
         ).fetchone()
         if not exists:
             return [], {"status": "missing_table", "error_type": f"missing_{table}_table"}
+        if _probe_only and table == "matches" and limit == 1:
+            conn.execute('SELECT 1 FROM "matches" LIMIT 1').fetchone()
+            return [], {"status": "ok", "error_type": ""}
         columns = {
             str(row[1])
             for row in conn.execute(f'PRAGMA table_info("{table}")').fetchall()
@@ -19834,14 +19842,15 @@ def _v931_read_table_rows(table, limit=600):
                 pass
 
 
-def _v932_read_table_rows(table, limit=600):
+def _v932_read_table_rows(table, limit=600, *, _probe_only=False):
     """Retry one short read on transient locks; never migrate or write on render."""
-    result, meta = _v931_read_table_rows(table, limit)
+    options = {"_probe_only": True} if _probe_only else {}
+    result, meta = _v931_read_table_rows(table, limit, **options)
     if meta.get("status") != "database_locked":
         meta["attempts"] = 1
         return result, meta
     threading.Event().wait(0.05)
-    result, meta = _v931_read_table_rows(table, limit)
+    result, meta = _v931_read_table_rows(table, limit, **options)
     meta["attempts"] = 2
     return result, meta
 
@@ -31537,6 +31546,11 @@ def api_v934_realtime_sports():
         scope = "all"
     if request.method == 'GET' and request.args.get('scope') == 'matches' and request.args.get('consumer') == 'directo-v2':
         with _reuse_observation_inputs():
+            snapshot = get_v934_realtime_context()
+    elif request.method == 'GET' and 'consumer' not in request.args and scope == 'all':
+        # Reparse bounded native inputs only during this GET. No decision,
+        # fixture authority, clock or response is shared between requests.
+        with _reuse_observation_inputs(), _v991_compact_directo_inputs():
             snapshot = get_v934_realtime_context()
     else:
         snapshot = get_v934_realtime_context()
