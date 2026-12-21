@@ -232,3 +232,32 @@ def test_actual_app_runner_rescues_seventh_without_inventing_quote_authority(cus
     assert (len(p["odds_attempts"]),len(p["prediction_attempts"]))==before_calls
     with closing(sqlite3.connect(p["db"])) as conn:
         assert list(conn.execute("SELECT fixture_id,payload_hash,received_at FROM "+prediction.TABLE+" ORDER BY fixture_id"))==receipts
+
+
+def test_duplicate_discovery_cannot_take_a_second_turn():
+    conn, rows = window(total=7)
+    try:
+        # Legacy table with two genuine copies of one valid cached receipt.
+        table = prediction.TABLE
+        conn.execute("ALTER TABLE "+table+" RENAME TO owned_receipts")
+        conn.execute("CREATE TABLE "+table+" AS SELECT * FROM owned_receipts")
+        for index,row in enumerate(rows[1:5]):
+            conn.execute("INSERT INTO "+odds.STATE_TABLE+
+                         "(fixture_id,status,last_attempt_at,next_due_at) VALUES(?,'NO_DATA',?,?)",
+                         (row['external_id'],odds._stamp(NOW-timedelta(hours=4-index)),odds._stamp(NOW)))
+        conn.execute("INSERT INTO "+table+" SELECT * FROM owned_receipts WHERE match_id=?", (rows[0]['id'],))
+        conn.commit()
+        original = list(conn.execute('SELECT * FROM '+table))
+        raw = prediction._read_predictions_from_connection(conn,now=NOW,limit=12,
+            native_reader=prediction.canonical,_composition_window=True)
+        assert len(raw)==8 and sum(r['fixture_id']==rows[0]['external_id'] for r in raw)==2
+        changes=conn.total_changes
+        targets=odds._forecast_quote_targets(conn,NOW)
+        renewed={row['external_id'] for row in rows[1:5]}
+        assert len(targets)==6 and len(set(targets)&renewed)==3
+        assert len(set(targets)-renewed)==3
+        assert original==list(conn.execute('SELECT * FROM '+table)) and conn.total_changes==changes
+        chosen,denied,reserved,_,_=claim(conn,limit=2)
+        assert denied is None and reserved==2 and len(set(ids(chosen)))==2
+    finally:
+        conn.close()

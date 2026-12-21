@@ -550,6 +550,66 @@ def read_center(path, user_id='', *, now=None, catalogue_filters=None, selected=
                 **provider}
 
 
+def _front_page_receipts(conn, now):
+    """Offer better leagues a place only when the original window has no odds.
+
+    Indexed presence is a hint, never a price. Keep the six newest receipts
+    and leave all twelve unchanged if even one could already supply a quote.
+    """
+    from engines.api_football_prediction_engine import TABLE, RECEIPT_TTL
+    from engines.client_competition_order import competition_display_rank_sql
+    if not conn.in_transaction or not _table(conn, TABLE):
+        return None
+    index = conn.execute('PRAGMA index_info(idx_odds_snapshots_match)').fetchone()
+    if not index or index[2] != 'match_id':
+        return None
+    columns = {r[1] for r in conn.execute('PRAGMA table_info(matches)')}
+    rank = competition_display_rank_sql(conn, columns, name='ns_offer_competition_rank')
+    # Preserve the reader's actual cutoff even for tied timestamps. A plan
+    # change between the two bounded projections must never evict a prior offer.
+    order = " FROM "+TABLE+" WHERE status='AVAILABLE' ORDER BY received_at DESC"
+    original = [row[0] for row in conn.execute('SELECT rowid'+order+' LIMIT 12')]
+    if len(original) < 12:
+        return None
+    rows = conn.execute("""
+        SELECT r.rid,r.mid,r.stamp,
+          CASE WHEN typeof(m.kickoff_iso)='text' AND length(CAST(m.kickoff_iso AS BLOB))<=64
+               THEN m.kickoff_iso END AS kickoff,
+          EXISTS(SELECT 1 FROM odds_snapshots AS os INDEXED BY idx_odds_snapshots_match
+                 WHERE os.match_id=r.mid) AS has_history,
+          """+rank+""" AS league_rank
+        FROM (SELECT rowid AS rid,
+            CASE WHEN typeof(match_id)='text' AND length(CAST(match_id AS BLOB))<=27 THEN match_id END AS mid,
+            CASE WHEN typeof(received_at)='text' AND length(CAST(received_at AS BLOB))<=64 THEN received_at END AS stamp
+            """+order+""" LIMIT 60) r
+        LEFT JOIN matches m ON m.id=r.mid
+        ORDER BY r.stamp DESC,r.rid ASC""").fetchall()
+    head = rows[:12]
+    if (len(rows) <= 12 or [row['rid'] for row in head] != original
+            or any(row['has_history'] for row in head)
+            or any(not row['mid'] or not row['stamp'] for row in rows)):
+        return None
+    candidates = []
+    for row in rows[12:]:
+        if not row['has_history'] or row['league_rank'] >= 95:
+            continue
+        received, kickoff = clock(row['stamp']), clock(row['kickoff'])
+        if (received and 0 <= (now-received).total_seconds() < RECEIPT_TTL.total_seconds()
+                and kickoff and 0 < (kickoff-now).total_seconds() <= 3*86400):
+            candidates.append((row['league_rank'], kickoff, row['rid']))
+    by_id = {row['rid']:row for row in rows}
+    slots = sorted(range(6,12), key=lambda i:(head[i]['league_rank'], i), reverse=True)
+    seen = set()
+    for priority, _, rid in sorted(candidates):
+        if not slots or priority >= head[slots[0]]['league_rank']:
+            break
+        row = by_id[rid]
+        if row['mid'] not in seen:
+            head[slots.pop(0)] = row
+            seen.add(row['mid'])
+    return tuple(row['rid'] for row in head) if seen else None
+
+
 def _filtered_prediction_rows(conn, *, day, q, league):
     """Filter bounded native metadata, never forecast bodies or native proofs."""
     from engines.api_football_prediction_engine import TABLE, MAX_ROWS
@@ -629,9 +689,15 @@ def _provider_service(conn, user, now, *, filters=None):
         return subject
     owned_transaction=conn.in_transaction
     try:
-        # Directed queries select matching metadata before the same top12 body
-        # read. Unfiltered calls retain the identical existing reader path.
-        window = {'_receipt_rows': _filtered_prediction_rows(conn, day=day, q=q, league=league)} if day or q or league else {}
+        window = {}
+        if day or q or league:
+            window['_receipt_rows'] = _filtered_prediction_rows(conn, day=day, q=q, league=league)
+        elif owned_transaction:
+            front = _front_page_receipts(conn, now)
+            if not conn.in_transaction:
+                raise sqlite3.OperationalError('Lost forecast read snapshot')
+            if front is not None:
+                window['_receipt_rows'] = front
         forecasts=_read_predictions_from_connection(conn,now=now,limit=12,
             native_reader=scoped_native,_composition_window=True, **window)
     except (sqlite3.Error,ValueError,TypeError,KeyError,AttributeError,RecursionError):
