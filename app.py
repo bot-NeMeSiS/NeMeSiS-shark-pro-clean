@@ -118,6 +118,7 @@ from engines.v935_launch_trust_engine import (
     is_pick_publishable as v935_is_pick_publishable,
     match_status_truth as v935_match_status_truth,
     reuse_agenda_payload_signals as _reuse_agenda_payload_signals,
+    reuse_observation_inputs as _reuse_observation_inputs,
     normalize_match_lifecycle as v935_normalize_match_lifecycle,
     normalize_pick_lifecycle as v935_normalize_pick_lifecycle,
 )
@@ -21726,7 +21727,7 @@ def v931_safe_dashboard_data(route, lane="today", date_value=None, compact=False
     calendar_view = compact and _calendar_view is True and _directo_minimal is not True and _shark_view is not True
     picks_view = compact and _picks_view is True and not calendar_view and _directo_minimal is not True and _shark_view is not True
     shark_view = compact and _shark_view is True and _directo_minimal is not True
-    home_only_view = compact and (_directo_minimal is True or _shark_view is True or picks_view)
+    prepare_only = (compact and _directo_minimal is True) or picks_view
     summary = (
         _v932_locked_sports_summary()
         if has_request_context() and request.environ.get("nemesis.v932.database_locked")
@@ -21737,8 +21738,8 @@ def v931_safe_dashboard_data(route, lane="today", date_value=None, compact=False
                 get_public_home_sports_summary(
                     selected_date=_v940_calendar_filters(lane, date_value)["date"], _prepare_only=True,
                 ) if calendar_view else (
-                    get_public_home_sports_summary(_prepare_only=True) if compact and _directo_minimal is True else (
-                        get_public_home_sports_summary(_home_only=True) if home_only_view else get_public_home_sports_summary()
+                    get_public_home_sports_summary(_prepare_only=True) if prepare_only else (
+                        get_public_home_sports_summary(_home_only=True) if shark_view else get_public_home_sports_summary()
                     )
                 )
             )
@@ -25028,9 +25029,10 @@ def sports_hub_page():
 @app.route("/en-directo")
 def live_page():
     scope=_v991_directo_scope()
-    data,summary=v931_safe_dashboard_data(request.path,'today',request.args.get('date') or today_iso(),compact=True,_directo_minimal=True)
-    data['v932_authenticated_scope']='client'
-    projection=_v991_realtime_projection(summary,lane=scope['lane'],query=scope['query'])
+    with _reuse_observation_inputs():
+        data,summary=v931_safe_dashboard_data(request.path,'today',request.args.get('date') or today_iso(),compact=True,_directo_minimal=True)
+        data['v932_authenticated_scope']='client'
+        projection=_v991_realtime_projection(summary,lane=scope['lane'],query=scope['query'])
     experience=v931_live_context(summary,lane=scope['lane'],query=scope['query'],fixture_projection=projection)
     sources=g.v991_realtime_projection_sources[id(projection)]
     frame_by_object={id(row):frame for row,frame in sources[4]}
@@ -28531,7 +28533,10 @@ def picks_page():
     legacy_filter = (request.args.get("filtro") or request.args.get("filter") or "").strip().casefold()
     if legacy_filter == "closed":
         return redirect("/historico")
-    data, summary = v932_safe_dashboard_data(request.path, compact=True, _picks_view=True)
+    # Re-read identity and sports metrics for this request, without deriving
+    # a discarded Home layout or retaining any status decision.
+    with _reuse_observation_inputs(), _v991_compact_directo_inputs():
+        data, summary = v932_safe_dashboard_data(request.path, compact=True, _picks_view=True)
     user = current_session_user() or {"membership": "FREE", "role": "FREE"}
     membership = normalize_role(user.get("membership") or user.get("role") or "FREE")
     all_current_picks = list(summary.get("valid_active_picks") or [])
@@ -31507,7 +31512,11 @@ def api_v934_realtime_sports():
     scope = str(request.args.get("scope") or "all").strip().lower()
     if scope not in {"all", "matches", "live", "picks", "odds"}:
         scope = "all"
-    snapshot = get_v934_realtime_context()
+    if request.method == 'GET' and request.args.get('scope') == 'matches' and request.args.get('consumer') == 'directo-v2':
+        with _reuse_observation_inputs():
+            snapshot = get_v934_realtime_context()
+    else:
+        snapshot = get_v934_realtime_context()
     payload = {
         "ok": True,
         "version": APP_VERSION,

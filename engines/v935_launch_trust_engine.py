@@ -211,6 +211,54 @@ def reuse_agenda_payload_signals():
         _payload_signals.reset(token)
 
 
+# Only these closed JSON fields are consumed by _status_values and the
+# independent observation clocks in build_realtime_match_evidence.
+_PAYLOAD_STATUS_FIELDS = ("status", "strStatus", "strProgress", "progress", "match_status", "fixture_status")
+OBSERVATION_FIELDS = ("coverage", "lifecycle_observed_at", "score_observed_at",
+                      "minute_observed_at", "events_observed_at", "stats_observed_at")
+_observation_inputs = ContextVar("agenda_observation_inputs", default=None)
+
+
+@contextmanager
+def reuse_observation_inputs():
+    """Limit input reduction to a single read. Never retain a row or decision."""
+    texts = {}
+    token = _observation_inputs.set(texts)
+    try:
+        yield
+    finally:
+        texts.clear()
+        _observation_inputs.reset(token)
+
+
+def read_observation_fields(raw, *, remember=False):
+    """Decode the raw status and clock inputs, preserving both callers' errors.
+
+    Full JSON first. Subsequent reads of that exact immutable text decode a
+    fresh copy of the consumed fields. No provider record is replaced and the
+    identity, price and statistics readers never use this projection.
+    """
+    texts = _observation_inputs.get()
+    if texts is None or type(raw) is not str or not 4096 <= len(raw) <= 131072:
+        return json.loads(raw)
+    reduced = texts.get(raw)
+    if reduced is not None:
+        return json.loads(reduced)
+    source = json.loads(raw)
+    if remember and isinstance(source, dict) and len(texts) < 800:
+        inputs = {key: source[key] for key in (*_PAYLOAD_STATUS_FIELDS, *OBSERVATION_FIELDS) if key in source}
+        fixture = source.get("fixture")
+        if isinstance(fixture, dict) and "status" in fixture:
+            inputs["fixture"] = {"status": fixture["status"]}
+        try:
+            reduced = json.dumps(inputs, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        except (ValueError, RecursionError, OverflowError):
+            return source
+        if len(reduced) <= 1024:
+            texts[raw] = reduced
+    return source
+
+
 def _status_values(item: dict[str, Any]) -> list[tuple[str, str]]:
     """Collect only status-shaped fields; minute, score and kickoff are not status."""
     values: list[tuple[str, str]] = []
@@ -269,12 +317,13 @@ def _status_values(item: dict[str, Any]) -> list[tuple[str, str]]:
         payload = raw if isinstance(raw, dict) else None
         if payload is None and isinstance(raw, str) and 1 < len(raw) <= 200_000:
             try:
-                payload = json.loads(raw)
+                payload = (read_observation_fields(raw) if payload_field == "raw_json"
+                           else json.loads(raw))
             except (TypeError, ValueError, RecursionError):
                 payload = None
         if not isinstance(payload, dict):
             continue
-        for key in ("status", "strStatus", "strProgress", "progress", "match_status", "fixture_status"):
+        for key in _PAYLOAD_STATUS_FIELDS:
             value = payload.get(key)
             if value is not None:
                 add(f"{payload_field}.{key}", value)

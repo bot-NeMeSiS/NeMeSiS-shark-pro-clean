@@ -320,7 +320,7 @@ def test_exact_directo_responses_and_c3_checks_on_detailed_rows(owned_directo, m
             return original_check(self, row)
         cache.invalidate_realtime_cache()
         with monkeypatch.context() as spy:
-            spy.setattr(truth, 'json', SimpleNamespace(loads=signals))
+            spy.setattr(truth, 'json', SimpleNamespace(loads=signals, dumps=json.dumps))
             spy.setattr(identity, 'json', SimpleNamespace(loads=loads, dumps=json.dumps))
             spy.setattr(PreparedFixtureSnapshot, '_checked_identity', check)
             if not reuse:
@@ -398,3 +398,208 @@ def test_directo_poll_racing_elite_home_after_invalidation(owned_directo, monkey
             release.set()
         assert owner.result(timeout=8).status_code == 200
     assert calls == ['/app'] and before == business_state(path)
+
+
+def _seed_details(owned_directo, monkeypatch):
+    from test_realtime_request_read_efficiency import _cohort, _freeze
+    a, path, anchor = _cohort(owned_directo, count=10)
+    _freeze(a, monkeypatch, anchor)
+    with sqlite3.connect(path) as db:
+        for mid, text in db.execute('SELECT id,raw_json FROM matches').fetchall():
+            raw = json.loads(text)
+            raw['statistics'] = [{'type': 'stat', 'value': i} for i in range(260)]
+            raw.update(coverage={'odds': True, 'events': False}, stats_observed_at=anchor.isoformat())
+            db.execute('UPDATE matches SET raw_json=? WHERE id=?', (json.dumps(raw), mid))
+    return a, path
+
+
+def test_picks_skips_unused_home_without_skipping_private_validation(owned_directo, monkeypatch):
+    a, path = _seed_details(owned_directo, monkeypatch)
+    from test_directo_prepare_only_read import observed
+    client = a.app.test_client()
+    before = business_state(path)
+    cache.invalidate_realtime_cache()
+    with observed(a, monkeypatch) as calls:
+        response = client.get('/picks')
+    assert response.status_code == 200 and business_state(path) == before
+    assert calls['build_sports_home_sections:cache_acceptance']['calls'] == 1
+    assert calls['get_sports_metrics_contract']['calls'] == 1
+    assert calls['build_sports_home_sections:request']['calls'] == 0
+
+
+def test_directo_conditional_get_does_not_decode_large_observations_per_consumer(owned_directo, monkeypatch):
+    from collections import Counter
+    a, path = _seed_details(owned_directo, monkeypatch)
+    client = client_for(owned_directo, 'ELITE')
+    before = business_state(path)
+    cache.invalidate_realtime_cache()
+    first = client.get(_DIRECT_POLL)
+    assert first.status_code == 200 and len(first.get_json()['matches']) == 12
+    loads, seen = json.loads, Counter()
+    def read(raw, *args, **kwargs):
+        if type(raw) is str and '"statistics": [' in raw and len(raw) >= 4096:
+            seen[raw] += 1
+        return loads(raw, *args, **kwargs)
+    with monkeypatch.context() as spy:
+        spy.setattr(json, 'loads', read)
+        same = client.get(_DIRECT_POLL, headers={'If-None-Match': first.headers['ETag']})
+    assert same.status_code == 304 and same.data == b''
+    assert same.headers['ETag'] == first.headers['ETag']
+    assert business_state(path) == before
+    # Each original keeps both identity passes. The LIVE frame alone has
+    # a fourth pass for its independent saved-statistics ownership check.
+    counts = {loads(text)['fixture']['id']: n for text, n in seen.items()}
+    assert len(seen) == len(counts) == 12
+    assert counts.pop(980000021) == 4
+    assert set(counts.values()) == {3}
+
+
+def test_observation_inputs_retain_clocks_not_authority():
+    from engines import v935_launch_trust_engine as truth
+    from engines.realtime_state_engine import build_realtime_match_evidence as evidence
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    raw = {'fixture': {'status': {'short': '2H', 'elapsed': 62}},
+           'coverage': {'events': True, 'stats': False}, 'statistics': ['unused'] * 640}
+    for index, key in enumerate(truth.OBSERVATION_FIELDS[1:]):
+        raw[key] = (now - timedelta(seconds=10 + index)).isoformat()
+    row = dict(id='af-987', kickoff_iso=(now - timedelta(minutes=62)).isoformat(),
+               source='api_football_live', last_synced_at=now.isoformat(),
+               raw_json=json.dumps(raw), home_score=1, away_score=0, minute=62)
+    initial = evidence(row, now)
+    later = evidence(row, now + timedelta(seconds=121))
+    with pytest.raises(RuntimeError, match='interrupted'):
+        with truth.reuse_observation_inputs():
+            first = evidence(row, now)
+            assert first == initial and first[0]['is_live']
+            store = truth._observation_inputs.get()
+            assert len(store) == 1 and 'statistics' not in store[row['raw_json']]
+            first[0]['coverage'].clear()
+            assert evidence(row, now) == initial
+            with truth.reuse_observation_inputs():
+                assert not truth._observation_inputs.get()
+                assert evidence(row, now + timedelta(seconds=119))[0]['is_live']
+            assert truth._observation_inputs.get() is store
+            assert evidence(row, now + timedelta(seconds=121)) == later and later[0]['is_stale']
+            row.update(status='FT', stats_observed_at='bad', coverage={'events': False})
+            changed = evidence(row, now)[0]
+            assert changed['status_conflict'] and changed['stats_observed_at'] is None
+            assert changed['coverage'] != initial[0]['coverage']
+            raw['fixture']['status'] = {'short': 'FT'}
+            row['raw_json'] = json.dumps(raw)
+            assert evidence(row, now)[0]['is_finished'] and len(store) == 2
+            raise RuntimeError('interrupted')
+    assert not store and truth._observation_inputs.get() is None
+
+
+def test_observation_inputs_keep_all_signals_and_obey_limits():
+    from engines import v935_launch_trust_engine as truth
+    from engines.realtime_state_engine import build_realtime_match_evidence as evidence
+    now = datetime.now(timezone.utc)
+    payload = {'status': 'FT', 'strStatus': '2H', 'strProgress': 'HT', 'progress': 'NS',
+               'match_status': {'state': 'SUSP'}, 'fixture_status': '1H',
+               'fixture': {'status': {'long': 'LIVE'}}, 'extra': 'x' * 5000}
+    row = {'raw_json': json.dumps(payload), 'payload_json': {'status': 'FT'}}
+    for mutable in ('FT', 'HT'):
+        row['payload_json']['status'] = mutable
+        expected = truth._status_values(row)
+        with truth.reuse_observation_inputs():
+            evidence(row, now)
+            assert truth._status_values(row) == expected
+            row['payload_json']['status'] = 'PST'
+            assert truth._status_values(row) != expected
+    # Invalid, oversized, mutable and oversized projections use the ordinary path.
+    cases = ['{' * 2 + 'x' * 4500, '[]' + ' ' * 5000, json.dumps(payload) + ' ' * 131072,
+             json.dumps(dict(payload, coverage={'extra': 'a' * 1025})),
+             json.dumps(dict(payload, stats_observed_at=float('nan'))), bytearray(json.dumps(payload), 'utf8')]
+    for raw in cases:
+        row = dict(raw_json=raw)
+        expected = evidence(row, now)
+        with truth.reuse_observation_inputs():
+            assert evidence(row, now) == evidence(row, now) == expected
+            assert not truth._observation_inputs.get()
+    with truth.reuse_observation_inputs():
+        for number in range(801):
+            raw = json.dumps({'status': 'NS', 'extra': 'x' * 4100, 'number': number})
+            assert truth.read_observation_fields(raw, remember=True)['status'] == 'NS'
+        assert len(truth._observation_inputs.get()) == 800
+
+
+@pytest.mark.parametrize('role', ('anonymous', 'FREE', 'PRO', 'ELITE'))
+def test_picks_detailed_filtered_response_same_as_home_derivation(owned_directo, monkeypatch, role):
+    from contextlib import nullcontext
+    from test_picks_read_path_efficiency import capture, same_provider_read_cutoff
+    from engines import client_combi_store as service
+    a, path = _seed_details(owned_directo, monkeypatch)
+    client = client_for(owned_directo, role)
+    same_provider_read_cutoff(monkeypatch)
+    calls = []
+    actual = service.read_provider_service
+    def read(*args, **kwargs):
+        calls.append(kwargs['filters'])
+        return actual(*args, **kwargs)
+    monkeypatch.setattr(service, 'read_provider_service', read)
+    before = business_state(path)
+    getter = a.get_public_home_sports_summary
+    def legacy(*args, **kwargs):
+        if kwargs.pop('_prepare_only', False):
+            kwargs['_home_only'] = True
+        return getter(*args, **kwargs)
+    result = []
+    for proposed in (False, True):
+        cache.invalidate_realtime_cache()
+        with monkeypatch.context() as m, capture(a) as captures:
+            if not proposed:
+                m.setattr(a, '_reuse_observation_inputs', nullcontext)
+                m.setattr(a, '_v991_compact_directo_inputs', nullcontext)
+                m.setattr(a, 'get_public_home_sports_summary', legacy)
+            page = client.get('/picks?q=Madrid&league=140&date_mode=today')
+            assert page.status_code == 200 and len(captures) == 1
+            data = captures[0]
+            metrics = data['sports_metrics']
+            quality = metrics.pop('sports_quality')
+            assert bool(quality) is (not proposed)
+            assert metrics['identity_coverage']['state'] == 'PREPARED'
+            assert data['pick_readiness']['upcoming_count'] == 10
+            result.append((page.data, metrics, data['pick_watchlist'], data['pick_readiness'],
+                           data['v925_picks'], data['v925_odds'], data.get('provider_opportunities')))
+    assert result[0] == result[1]
+    expected = {'q': 'Madrid', 'league': '140', 'day': '', 'date_mode': 'today'}
+    assert calls == ([expected, expected] if role in ('PRO', 'ELITE') else [])
+    assert before == business_state(path)
+
+
+def test_directo_conditions_expire_and_recover_with_own_new_score(owned_directo, monkeypatch):
+    from test_realtime_request_read_efficiency import _freeze
+    a, path, _, _ = owned_directo
+    client = client_for(owned_directo, 'ELITE')
+    mid = 'af-980000021'
+    with sqlite3.connect(path) as db:
+        raw, observed = db.execute('SELECT raw_json,last_synced_at FROM matches WHERE id=?', (mid,)).fetchone()
+        payload = json.loads(raw)
+        payload['statistics'] = ['padding'] * 620
+        db.execute('UPDATE matches SET raw_json=? WHERE id=?', (json.dumps(payload), mid))
+    clock = datetime.fromisoformat(observed)
+    def poll(age, etag=None):
+        with monkeypatch.context() as m:
+            _freeze(a, m, clock + timedelta(seconds=age))
+            response = client.get(_DIRECT_POLL, headers={'If-None-Match': etag} if etag else {})
+            assert response.status_code == 200 and response.headers['ETag'] != etag
+            frames = [x['realtime_state'] for x in response.get_json()['matches'] if x['id'] == mid]
+            return response.headers['ETag'], frames
+    cache.invalidate_realtime_cache()
+    initial = business_state(path)
+    fresh, rows = poll(119)
+    assert len(rows) == 1 and rows[0]['is_live'] and rows[0]['score_home'] == 1
+    expired, rows = poll(121, fresh)
+    assert not rows and business_state(path) == initial
+    with sqlite3.connect(path) as db:
+        payload['goals']['home'] = 2
+        updated = (clock + timedelta(seconds=125)).isoformat()
+        db.execute('UPDATE matches SET raw_json=?,last_synced_at=?,updated_at=?,home_score=2 WHERE id=?',
+                   (json.dumps(payload), updated, updated, mid))
+    cache.invalidate_realtime_cache()
+    updated_state = business_state(path)
+    refreshed, rows = poll(126, expired)
+    assert refreshed != fresh and len(rows) == 1 and rows[0]['is_live'] and rows[0]['score_home'] == 2
+    assert datetime.fromisoformat(rows[0]['provider_observed_at']) == datetime.fromisoformat(updated)
+    assert business_state(path) == updated_state
