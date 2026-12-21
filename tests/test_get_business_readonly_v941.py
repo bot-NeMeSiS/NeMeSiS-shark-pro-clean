@@ -253,15 +253,19 @@ def test_canonical_client_gets_do_not_mutate_business_tables(app_module,monkeypa
                      (plan,plan,"2030-01-01T00:00:00+00:00","qa-read-client"))
     calendar_reads=[]
     directo_reads=[]
+    picks_reads=[]
     home_only_reads=[]
     def read_summary(*, selected_date=None, _prepare_only=False, _home_only=False):
-        # Both server-selected compact consumers omit the unused Home view.
+        # Calendar, Directo and Picks omit the unused Home view.
         # Keep exact endpoint/date checks and all snapshots/DML observers.
         if _prepare_only:
             assert _home_only is False
             if a.request.endpoint == "calendar_page":
                 assert selected_date == a.today_iso()
                 calendar_reads.append(selected_date)
+            elif a.request.endpoint == "picks_page":
+                assert a.request.path == "/picks" and selected_date is None
+                picks_reads.append(a.request.path)
             else:
                 assert a.request.endpoint == "live_page"
                 assert a.request.path == "/live" and selected_date is None
@@ -270,7 +274,7 @@ def test_canonical_client_gets_do_not_mutate_business_tables(app_module,monkeypa
             assert selected_date is None
         if _home_only:
             assert not _prepare_only
-            assert a.request.path in {"/picks", "/shark"}
+            assert a.request.endpoint == "shark_page" and a.request.path == "/shark"
             home_only_reads.append(a.request.path)
         return {
             "storage_status":"ok","valid_matches_today_count":0,"valid_matches_today":[],
@@ -289,7 +293,8 @@ def test_canonical_client_gets_do_not_mutate_business_tables(app_module,monkeypa
         assert not writes, (plan,route,writes)
     assert calendar_reads == [a.today_iso()]
     assert directo_reads == ["/live"]
-    assert set(home_only_reads) == {"/picks", "/shark"}
+    assert picks_reads == ["/picks"]
+    assert home_only_reads == ["/shark"]
 
 def test_canonical_admin_gets_do_not_mutate_business_tables(app_module,monkeypatch,tmp_path):
     a,db=isolated(app_module,monkeypatch,tmp_path)
