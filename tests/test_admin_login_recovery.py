@@ -189,8 +189,12 @@ def test_client_recovery_keeps_json_api_and_other_forms(auth_server):
         assert 'Abrir un nuevo formulario' not in response.get_data(as_text=True)
 
 
-@pytest.mark.parametrize('width,height,js',[(320,640,False),(390,844,True),(1360,638,True)])
-def test_client_recovery_keyboard_single_fresh_get(auth_server, tmp_path, width,height,js):
+@pytest.mark.parametrize('width,height,js,locale,label', [
+    (320, 640, False, 'es-ES', 'Abrir un nuevo formulario'),
+    (390, 844, True, 'en-US', 'Open a new form'),
+    (1360, 638, True, 'fr-FR', 'Ouvrir un nouveau formulaire'),
+])
+def test_client_recovery_keyboard_single_fresh_get(auth_server, tmp_path, width, height, js, locale, label):
     import os
     from urllib.parse import urlsplit
     from playwright.sync_api import sync_playwright
@@ -199,7 +203,7 @@ def test_client_recovery_keyboard_single_fresh_get(auth_server, tmp_path, width,
     with sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.environ.get('NEMESIS_QA_CHROMIUM') or pw.chromium.executable_path)
         context = browser.new_context(viewport={'width': width, 'height': height},
-                                      java_script_enabled=js, reduced_motion='reduce', service_workers='block')
+                                      locale=locale, java_script_enabled=js, reduced_motion='reduce', service_workers='block')
         def boundary(route):
             request = route.request
             if request.url.startswith(origin + '/'):
@@ -219,7 +223,8 @@ def test_client_recovery_keyboard_single_fresh_get(auth_server, tmp_path, width,
             with page.expect_navigation() as denied:
                 form.locator('button[type=submit]').click()
             assert denied.value.status == 403
-            link = page.get_by_role('link', name='Abrir un nuevo formulario')
+            assert denied.value.headers['content-language'] == locale[:2]
+            link = page.get_by_role('link', name=label, exact=True)
             link.focus()
             assert link.evaluate('el=>el===document.activeElement')
             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
