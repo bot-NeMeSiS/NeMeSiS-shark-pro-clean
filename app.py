@@ -1711,6 +1711,14 @@ def sports_sync_window_state(*, minute_profile=False):
         except Exception:
             pass
 
+    # Both minute gates require an aware kickoff within the three-hour
+    # window. Old LIVE flags and date-only fallback rows must not fill all
+    # 600 places ahead of a current subject the queries already returned.
+    prefer_clock = minute_profile is True and len(candidates) > 600
+    if prefer_clock:
+        from engines.live_refresh_priority import _aware_iso, _WINDOW
+        now_utc = now_madrid.astimezone(timezone.utc)
+    deferred = []
     matches = []
     seen = set()
     for match in candidates:
@@ -1725,9 +1733,20 @@ def sports_sync_window_state(*, minute_profile=False):
         if identity in seen:
             continue
         seen.add(identity)
+        if prefer_clock:
+            # Keep first-observation ownership before ranking. This is
+            # only an admission hint, never permission to refresh or go LIVE.
+            kickoff = _aware_iso(match.get("kickoff_iso"))
+            if kickoff is None or abs(now_utc - kickoff) > _WINDOW:
+                if len(deferred) < 600:
+                    deferred.append(match)
+                continue
         matches.append(match)
         if len(matches) >= 600:
             break
+
+    if deferred:
+        matches.extend(deferred[:600 - len(matches)])
 
     live_count = 0
     near_kickoff_count = 0
