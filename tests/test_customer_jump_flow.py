@@ -64,3 +64,58 @@ def test_combi_jump_opens_original_proposals(customer_cohort,browser,tmp_path,wi
         assert not errors and not p.get('unexpected_browser_requests')
     finally:
         context.close()
+
+
+@pytest.mark.parametrize("customer_cohort", [{"same_day": True}], indirect=True)
+@pytest.mark.parametrize("width, js", [(305, True), (320, False), (320, True)])
+def test_compact_first_pick_clears_dock(customer_cohort, browser, tmp_path, width, js):
+    p = customer_cohort
+    before = persisted(p)
+    calls = len(p["odds_attempts"]), len(p["prediction_attempts"])
+    context, page, reqs, errors = open_owned_page(
+        browser, p, width=width, height=640, javascript=js, assets_from_app=True)
+    try:
+        # 305 CSS pixels model a 320px browser with a 15px desktop scrollbar.
+        card = page.locator(".ns-jornada-card").first
+        action = card.locator(".ns-jornada-quote > a[href]")
+        jump = page.locator(".ns-jornada-jump")
+        filters = page.locator(".ns-jornada-filter-panel > summary")
+        dock = page.locator(".v933-mobile-bottom-nav").bounding_box()["y"]
+        assert page.evaluate("scrollY === 0 && document.documentElement.scrollWidth <= document.documentElement.clientWidth")
+        assert card.locator("time[datetime]").first.is_visible()
+        assert "API-Football" in card.locator("header").text_content()
+        assert card.locator(".ns-jornada-selection").is_visible()
+        clock = card.locator(".ns-jornada-quote > small")
+        assert "API-Football" in clock.inner_text()
+        assert card.locator(".ns-jornada-quote > strong").is_visible()
+        assert page.locator("[data-combi-refresh-status]").is_visible() == js
+        tabs = page.locator("[data-picks-workspace-nav] a")
+        assert tabs.count() == 4
+        page.screenshot(path=str(tmp_path / f"picks-first-{width}-{js}.png"))
+        for control in [action, filters, jump, *tabs.all()]:
+            box = control.bounding_box()
+            assert box and box["y"] > 0 and box["height"] >= 44
+            assert box["y"] + box["height"] <= dock, (box, dock)
+            assert control.evaluate("""e => {
+              const r=e.getBoundingClientRect();
+              return e.scrollWidth<=e.clientWidth+1 &&
+                e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
+            }""")
+        label = clock.bounding_box()
+        print("PICKS_FOLD", width, js, action.bounding_box(), label, dock)
+        assert label["y"] + label["height"] <= dock, (label, dock)
+        original = action.get_attribute("href")
+        filters.focus()
+        page.keyboard.press("Enter")
+        assert page.locator("[data-provider-service-form]").is_visible()
+        assert page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth")
+        page.keyboard.press("Enter")
+        assert not page.locator("[data-provider-service-form]").is_visible()
+        page.keyboard.press("Tab")
+        assert jump.evaluate("el => el === document.activeElement")
+        assert action.get_attribute("href") == original
+        assert calls == (len(p["odds_attempts"]), len(p["prediction_attempts"]))
+        assert before == persisted(p)
+        assert not errors and not p.get("unexpected_browser_requests")
+    finally:
+        context.close()

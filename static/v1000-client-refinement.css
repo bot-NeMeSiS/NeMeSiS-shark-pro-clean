@@ -93,3 +93,53 @@ body.ns-app .ns-jornada-jump {
 }
 body.ns-app #ns-jornada-combinadas { scroll-margin-block-start: 24px; }
 body.ns-app [data-provider-opportunities]:not(:has([data-provider-proposal] a[href])) .ns-jornada-jump { display: none; }
+
+
+/* Compact Picks keeps the filter, jump and original selection above the dock. */
+@media (max-width: 380px) {
+  body.ns-app .v933-picks-board:has(.ns-jornada-card) > .v933-page-header {
+    min-height: 34px !important;
+    padding-block: 2px !important;
+  }
+  body.ns-app .v933-picks-board:has(.ns-jornada-card) > [data-picks-workspace-nav] {
+    display: grid;
+    grid-template-columns: 1.08fr 1.12fr 1fr .8fr;
+    gap: 3px;
+    margin-bottom: 0;
+  }
+  body.ns-app .v933-picks-board:has(.ns-jornada-card) > [data-picks-workspace-nav] a {
+    padding: 3px 1px;
+    font-size: .75rem;
+    min-width: 0;
+    min-height: 44px;
+    text-align: center;
+    line-height: 1.2;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  body.ns-app .v933-picks-board .ns-jornada:has(.ns-jornada-card) { padding: 8px !important; }
+  body.ns-app .v933-picks-board .ns-jornada:has(.ns-jornada-jump):not(:has(details.ns-jornada-filter-panel[open])) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 6px;
+    row-gap: 0;
+  }
+  body.ns-app .v933-picks-board .ns-jornada:not(:has(.ns-jornada-filter-panel[open])) :is([data-combi-options], [data-provider-opportunities]):has(.ns-jornada-jump) {
+    display: contents;
+  }
+  body.ns-app .v933-picks-board .ns-jornada > :is(.ns-jornada-heading, [data-combi-refresh-status], [data-combi-session-selection]),
+  body.ns-app .v933-picks-board [data-provider-opportunities] > :not(.ns-jornada-jump) { grid-column: 1 / -1; }
+  body.ns-app .v933-picks-board .ns-jornada-filter-panel:not([open]),
+  body.ns-app .v933-picks-board .ns-jornada-jump { grid-row: 2; font-size: .875rem; }
+  body.ns-app .v933-picks-board .ns-jornada-jump { grid-column: 2; }
+  body.ns-app .v933-picks-board .ns-jornada > [data-combi-refresh-status] {
+    font-size: .875rem;
+    line-height: 1.4;
+    margin: 0 0 5px;
+  }
+  body.ns-app .v933-picks-board .ns-jornada-card { padding: 9px !important; }
+  body.ns-app .v933-picks-board .ns-jornada-card :is(h3, p) { margin-block: 3px; }
+  body.ns-app .v933-picks-board .ns-jornada-quote { padding-top: 5px; gap: 5px; }
+  body.ns-app .v933-picks-board .ns-jornada-card .ns-jornada-quote > small { line-height: 1.28; }
+  body.ns-app .v933-picks-board .ns-jornada-quote > a.v933-action { margin-inline-end: 0 !important; min-height: 44px; }
+}
