@@ -88,13 +88,17 @@
     {% if context.get('favorite') %}{{ status_chip('Favorito', 'gold') }}{% endif %}
   </div>
   <div class="v944-match-header__identity">
-    <a class="v944-match-team v944-entity-link" href="{{ home.get('href') or '/calendar' }}" data-entity-contract="team" data-match-side="home">
+    {% if home.get('href') %}
+    <a class="v944-match-team v944-entity-link" href="{{ home.get('href') }}" data-entity-contract="team" data-match-side="home">
+    {% else %}
+    <div class="v944-match-team" data-match-side="home">
+    {% endif %}
       <span class="v1000-match-team__identity">
         {{ team_logo(home.get('name'), home.get('logo'), 'lg') }}
         <strong dir="auto">{{ home.get('name') or ui('No disponible') }}</strong>
       </span>
       <small>{% if home.get('flag') %}<span aria-hidden="true">{{ home.get('flag') }}</span>{% endif %} {{ ui("Local") }}</small>
-    </a>
+    {% if home.get('href') %}</a>{% else %}</div>{% endif %}
     <div class="v944-match-header__status">
       <span>{{ ui(lifecycle.get('label') or ui('No disponible')) }}</span>
       {{ score_widget(context) }}
@@ -102,13 +106,17 @@
         {{ ui_match_datetime(context.get('match') or {}, true) }}
       </time>
     </div>
-    <a class="v944-match-team v944-match-team--away is-away v944-entity-link" href="{{ away.get('href') or '/calendar' }}" data-entity-contract="team" data-match-side="away">
+    {% if away.get('href') %}
+    <a class="v944-match-team v944-match-team--away is-away v944-entity-link" href="{{ away.get('href') }}" data-entity-contract="team" data-match-side="away">
+    {% else %}
+    <div class="v944-match-team v944-match-team--away is-away" data-match-side="away">
+    {% endif %}
       <span class="v1000-match-team__identity">
         {{ team_logo(away.get('name'), away.get('logo'), 'lg') }}
         <strong dir="auto">{{ away.get('name') or ui('No disponible') }}</strong>
       </span>
       <small>{% if away.get('flag') %}<span aria-hidden="true">{{ away.get('flag') }}</span>{% endif %} {{ ui("Visitante") }}</small>
-    </a>
+    {% if away.get('href') %}</a>{% else %}</div>{% endif %}
   </div>
   {{ state_notice(component, 'La identidad del partido no está disponible.') }}
 </header>{%- endmacro %}
@@ -679,8 +687,14 @@
   {{ transparency_meta(context, 'data_quality') }}
   <div class="v944-related-teams" data-match-region="related-teams">
     <span>{{ ui("Equipos relacionados") }}</span>
-    <a href="{{ teams.get('home', {}).get('href') or '/calendar' }}" data-entity-contract="team">{{ teams.get('home', {}).get('name') or ui('No disponible') }}</a>
-    <a href="{{ teams.get('away', {}).get('href') or '/calendar' }}" data-entity-contract="team">{{ teams.get('away', {}).get('name') or ui('No disponible') }}</a>
+    {% for side in ('home', 'away') %}
+    {% set team = teams.get(side) or {} %}
+    {% if team.get('href') %}
+    <a href="{{ team.get('href') }}" data-entity-contract="team">{{ team.get('name') or ui('No disponible') }}</a>
+    {% else %}
+    <strong>{{ team.get('name') or ui('No disponible') }}</strong>
+    {% endif %}
+    {% endfor %}
   </div>
   {{ state_notice(component) }}
 </section>{%- endmacro %}
