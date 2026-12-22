@@ -7,26 +7,50 @@
   <div class="ns-jornada-grid">
   {% for item in opportunities %}{% set forecast = item.forecast %}
     <article class="v933-panel ns-jornada-card" data-provider-match="{{ forecast.match_id }}" data-api-football-prediction>
-      <header><span class="v933-eyebrow">Predicción de API-Football · {{ item.competition or 'Competición no identificada' }}{% if item.country %} · {{ item.country }}{% endif %}</span>
-        <h3><a href="{{ item.match_url }}">{{ forecast.home }} <span>vs</span> {{ forecast.away }}</a></h3>
-        <p><time datetime="{{ forecast.kickoff }}">{{ forecast.kickoff|madrid_datetime_label }}</time></p>
+      <header>
+        <div class="ns-fixture-meta">
+          <span>{{ item.competition or 'Competición no identificada' }}{% if item.country %} · {{ item.country }}{% endif %}</span>
+          <time datetime="{{ forecast.kickoff }}">{{ forecast.kickoff|madrid_datetime_label }}</time>
+        </div>
+        <h3>
+          {% if item.quotes %}<a href="{{ item.match_url }}">{% endif %}
+          <span class="ns-fixture-team"><b aria-hidden="true">1</b><span>{{ forecast.home }}</span></span>
+          <span class="ns-fixture-team"><b aria-hidden="true">2</b><span>{{ forecast.away }}</span></span>
+          {% if item.quotes %}</a>{% endif %}
+        </h3>
+        <span class="ns-prediction-source">Predicción de API-Football</span>
       </header>
-      <p class="ns-jornada-selection"><strong>{{ 'Doble oportunidad' if forecast.market == 'DOUBLE_CHANCE' else 'Resultado final · 1X2' }}: {{ forecast.selection }}</strong></p>
+      {% set choice = forecast.selection %}
+      {% set dc = forecast.market == 'DOUBLE_CHANCE' %}
+      {% set meaning = {'1X': forecast.home ~ ' o empate', 'X2': 'Empate o ' ~ forecast.away,
+                         '12': 'Gana ' ~ forecast.home ~ ' o ' ~ forecast.away ~ ' (sin empate)'} if dc
+                 else {'1': 'Gana ' ~ forecast.home, 'X': 'Empate', '2': 'Gana ' ~ forecast.away} %}
+      <p class="ns-jornada-selection">
+        <span>{{ 'Doble oportunidad' if dc else 'Resultado final · 1X2' }}: {{ choice }}</span>
+        {% if choice in meaning %}<strong>{{ meaning[choice] }}</strong>{% endif %}
+      </p>
       {% if item.quotes %}{% set leg = item.quotes[0] %}
-        <div class="ns-jornada-quote"><strong>{{ leg.odds }} · {{ leg.bookmaker }}</strong>
+        <div class="ns-jornada-quote">
+          <strong><b>{{ leg.odds }}</b> <span class="ns-quote-current">Vigente</span><span class="ns-quote-book">{{ leg.bookmaker }}</span></strong>
           <a class="v933-action is-primary is-blue" href="{{ leg.handoff_url }}" data-provider-valid-until="{{ leg.valid_until }}" data-provider-start="{{ leg.kickoff }}">Añadir al borrador</a>
-          <small>{{ quote_clock_label(leg) }} · {{ leg.odds_source }}</small>
+          <small>{% if leg.observed_at and leg.quote_clock_scope == 'PROVIDER_QUOTE_TIME' %}Cuota de {{ leg.odds_source }} · <time datetime="{{ leg.observed_at }}">{{ leg.observed_at|madrid_datetime_label }}</time>{% else %}{{ quote_clock_label(leg) }} · {{ leg.odds_source }}{% endif %}</small>
         </div>
         {% if item.quotes|length > 1 %}<details><summary>Otras casas ({{ item.quotes|length - 1 }}{% if item.books_truncated %}+{% endif %})</summary>
         {% for other in item.quotes[1:] %}<p>{{ other.bookmaker }} · {{ other.odds }}<br><small>{{ quote_clock_label(other) }} · {{ other.odds_source }}</small><br><a href="{{ other.handoff_url }}" data-provider-valid-until="{{ other.valid_until }}" data-provider-start="{{ other.kickoff }}">Elegir {{ other.bookmaker }}</a></p>{% endfor %}</details>{% endif %}
-      {% else %}<p class="v933-safe-copy">Sin cuota vigente confirmada para esta selección. Puedes consultar el partido; todavía no se puede añadir al borrador.</p><a href="{{ item.match_url }}">Ver partido</a>{% endif %}
-      <details data-provider-original-advice><summary>Fundamento y límites del proveedor</summary>
+      {% else %}
+        <div class="ns-quote-pending"><span>Sin cuota vigente confirmada</span><a href="{{ item.match_url }}">Ver partido</a></div>
+      {% endif %}
+      <details data-provider-original-advice><summary>Datos y consejo del proveedor</summary>
         <dl class="ns-match-odds" aria-label="Porcentajes originales de API-Football">
         {% for side, label in [('home','1 · Local'),('draw','X · Empate'),('away','2 · Visitante')] %}<div><dt>{{ label }}</dt><dd>{{ forecast.percent.get(side) if forecast.percent.get(side) is not none else 'No disponible' }}</dd></div>{% endfor %}
         </dl>
-        {% if forecast.advice %}<p>Consejo original de API-Football (sin traducir): {{ forecast.advice }}</p>{% endif %}
-        <p>Recibida (Madrid): <time datetime="{{ forecast.received_at }}">{{ forecast.received_at|madrid_datetime_label }}</time>. Hora de generación no facilitada.</p>
-        <p>Análisis del proveedor; no es una probabilidad calibrada de SHARK ni un pronóstico editorial aprobado. Las selecciones de doble oportunidad se solapan. Una cuota vigente no acredita ventaja ni garantiza el resultado. Sólo +18.</p>
+        {% if forecast.advice %}
+          <p>Consejo original de API-Football (sin traducir)</p>
+          <blockquote dir="auto">{{ forecast.advice }}</blockquote>
+          <p>La selección {{ choice }} cubre solo el resultado. No incluye goles ni otras condiciones del consejo.</p>
+        {% endif %}
+        <p>Recepción · <time datetime="{{ forecast.received_at }}">{{ forecast.received_at|madrid_datetime_label }}</time>. Hora de generación no facilitada.</p>
+        <p>La predicción del proveedor no es una probabilidad calibrada de SHARK ni un pronóstico editorial aprobado.{% if dc %} Las selecciones de doble oportunidad se solapan.{% endif %} Una cuota vigente no acredita ventaja ni garantiza el resultado. Sólo +18.</p>
       </details>
     </article>
   {% endfor %}

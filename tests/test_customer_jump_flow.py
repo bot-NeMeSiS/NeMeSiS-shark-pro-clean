@@ -322,3 +322,187 @@ def test_confirmed_message_retires_when_tab_outlives_quote(customer_cohort, brow
         assert not errors and not p.get('unexpected_browser_requests')
     finally:
         ctx.close()
+
+@pytest.mark.parametrize('case', ['price', 'closed', 'recover', 'replacement', 'offline', 'expired'])
+def test_proposal_unconfirmed_after_refresh(customer_cohort, browser, case):
+    from contextlib import closing
+    from test_tipster_customer_journey import store, payload, odds
+    import sqlite3
+    import json
+    p = customer_cohort
+    at = p['current'][0]
+    proposal = store.read_provider_service(
+        p['db'], p['identities']['elite']['id'], now=at)['provider_proposals'][-1]
+    ctx, page, requests, errors = open_owned_page(browser, p, url=proposal['handoff_url'], assets_from_app=True)
+    try:
+        # Choose the original home/result quote, and another outcome for this event.
+        box = page.locator('[data-combi-proposed][value*=":2:"]')
+        assert box.count() == 1
+        value = box.get_attribute('value')
+        event = box.get_attribute('data-market-event')
+        original = box.get_attribute('data-combi-evidence')
+        form = page.locator('#combi-manual-builder')
+        stake = form.locator('[name=stake]')
+        stake.fill('1,21')
+        def change(seconds):
+            p['current'][0] += timedelta(seconds=seconds)
+            page.clock.fast_forward(seconds*1000)
+        def alter(mode):
+            with closing(sqlite3.connect(p['db'])) as db, db:
+                db.row_factory = sqlite3.Row
+                sid = value.split(':')[1]
+                row = db.execute('SELECT * FROM odds_snapshots WHERE id=?', (sid,)).fetchone()
+                raw = json.loads(row['payload_json'])
+                if mode == 'replacement':
+                    mid = row['match_id']
+                    match = dict(db.execute('SELECT * FROM matches WHERE id=?', (mid,)).fetchone())
+                    match['fixture_id'] = mid[3:]
+                    feed = payload(fixture_id=int(mid[3:]),update=at.isoformat())['response'][0]
+                    feed['bookmakers'][0]['bets'][0]['values'][2]['odd'] = '4.00'
+                    assert odds._persist_fixture(db, match, feed, at)['inserted'] == 1
+                    return
+                raw['suspended'] = mode == 'closed'
+                price = 4.0 if mode in ('price','recover') else 3.8
+                raw['away'] = raw['outcomes'][2]['price'] = price
+                db.execute('UPDATE odds_snapshots SET payload_json=?,away_price=? WHERE id=?',
+                           (json.dumps(raw),str(price),sid))
+        rest = form.locator('[data-combi-proposed]:checked').evaluate_all('ns=>ns.map(n=>n.value)')
+        rest.remove(value)
+        if case == 'offline':
+            page.evaluate("window.dispatchEvent(new Event('offline'))")
+        elif case == 'expired':
+            # Only the selected leg crosses its clock. A later selection
+            # from the same match is tested separately after the refresh.
+            from datetime import datetime
+            until = datetime.fromisoformat(box.get_attribute('data-combi-valid-until'))
+            page.clock.set_system_time(until)
+            page.clock.run_for(1001)
+            assert box.get_attribute('data-combi-expired') == 'true'
+        else:
+            alter(case)
+            change(301)
+            expect(form.locator('[data-combi-refresh-status]')).to_contain_text('Revisa las condiciones')
+        assert box.is_checked() and box.get_attribute('data-combi-evidence') == original
+        if case != 'expired':
+            assert box.get_attribute('data-combi-unconfirmed') == 'true'
+        if case == 'recover':
+            alter('original')
+            change(301)
+            expect(form.locator('[data-combi-refresh-status]')).to_contain_text('no se han sustituido')
+            assert box.get_attribute('data-combi-unconfirmed') is None
+            assert box.is_checked() and box.get_attribute('data-combi-evidence') == original
+            assert 'condiciones nuevas' not in box.locator('..').inner_text()
+        else:
+            if case == 'replacement':
+                other = form.locator('[data-combi-options] input[data-market-event="'+event+'"][value*=":2:"]:not(:disabled)').first
+                assert other.get_attribute('value') != value
+                other.check()
+                assert other.is_checked()
+            else:
+                box.focus()
+                page.keyboard.press('Space')
+                assert stake.evaluate('n=>document.activeElement===n')
+            assert box.count() == 0
+            assert form.locator('[data-combi-proposed]:checked').evaluate_all('ns=>ns.map(n=>n.value)') == rest
+            if case == 'price':
+                fresh = form.locator('input[value="'+value+'"]')
+                assert fresh.count() == 1 and fresh.is_enabled() and not fresh.is_checked()
+                assert fresh.get_attribute('data-combi-evidence') != original
+        assert stake.input_value() == '1,21' and not p.get('owned_preview_posts')
+        assert not errors and not p.get('unexpected_browser_requests')
+    finally:
+        ctx.close()
+
+@pytest.mark.parametrize('customer_cohort', [{'long_names': True}], indirect=True)
+@pytest.mark.parametrize('width,height,js', [(320,640,False),(390,844,True),(1360,638,True)])
+def test_card_team_market_and_original_price(browser, customer_cohort, tmp_path, width, height, js):
+    from contextlib import closing
+    from datetime import datetime
+    import sqlite3
+    from test_tipster_customer_journey import odds, payload
+    p = customer_cohort
+    calls = len(p['odds_attempts']), len(p['prediction_attempts'])
+    ctx, page, requests, errors = open_owned_page(
+        browser, p, width=width, height=height, javascript=js, assets_from_app=True)
+    try:
+        cards = page.locator('[data-provider-match]')
+        assert cards.count() == 3
+        assert page.locator('[data-picks-workspace-nav] a').evaluate_all(
+            'ns=>new Set(ns.map(n=>Math.round(n.getBoundingClientRect().top))).size') == 1
+        for card, code in zip(cards.all(), ['1X','2','X2']):
+            names = card.locator('.ns-fixture-team > span')
+            home, away = names.all_inner_texts()
+            assert 'Club Atlético' in home and 'Deportiva' in away
+            assert names.last.bounding_box()['y'] > names.first.bounding_box()['y']
+            assert card.locator('a[href^="/match/"]').count() == 1
+            assert not card.locator('img').count()
+            assert 'Madrid' in card.locator('header time').inner_text()
+            assert 'LaLiga' in card.locator('.ns-fixture-meta').inner_text()
+            selection = card.locator('.ns-jornada-selection')
+            assert selection.locator('span').inner_text().endswith(': '+code)
+            assert selection.locator('strong').inner_text() == {
+                '1X': home+' o empate', '2': 'Gana '+away, 'X2': 'Empate o '+away}[code]
+        fid = str(p['fids'][0])
+        mid = 'af-'+fid
+        first = page.locator('[data-provider-match="'+mid+'"]')
+        price = first.locator('.ns-jornada-quote')
+        original = price.locator('time').get_attribute('datetime')
+        link = price.locator('a')
+        initial = link.get_attribute('href')
+        assert initial and 'Vigente' in price.inner_text()
+        assert 'Casa verificada' in price.inner_text() and 'API-Football' in price.inner_text()
+        basis = first.locator('[data-provider-original-advice]')
+        basis.locator('summary').focus()
+        page.keyboard.press('Enter')
+        assert basis.locator('blockquote').inner_text() == 'Owned synthetic HTTP acceptance'
+        assert 'No incluye goles' in basis.inner_text() and 'SHARK' in basis.inner_text()
+        assert basis.locator('dd').all_inner_texts() == ['45%', '45%', '10%']
+        assert basis.locator('dt').last.inner_text().endswith('Visitante')
+        assert basis.locator('dt').evaluate_all("""ns => ns.every(n => {
+            const r = document.createRange(), t = n.firstChild;
+            r.setStart(t, t.data.indexOf('·')+2);
+            r.setEnd(t, t.length);
+            return r.getClientRects().length === 1 && n.scrollWidth <= n.clientWidth+1;
+        })""")
+        assert page.evaluate('document.documentElement.scrollWidth <= document.documentElement.clientWidth')
+        page.screenshot(path=str(tmp_path/f'prediction-{width}.png'))
+        if js:
+            # One new authoritative, timestamped market in the disposable fixture.
+            p['current'][0] += timedelta(seconds=301)
+            at = p['current'][0]
+            with closing(sqlite3.connect(p['db'])) as db, db:
+                db.row_factory = sqlite3.Row
+                match = dict(db.execute('SELECT * FROM matches WHERE id=?',(mid,)).fetchone())
+                match['fixture_id'] = fid
+                feed = payload(fixture_id=int(fid), update=at.isoformat())['response'][0]
+                feed['bookmakers'][0]['bets'].append({'id':9912, 'name':'Double Chance', 'values':[
+                    {'value':'Home/Draw','odd':'1.41'}, {'value':'Draw/Away','odd':'2.00'},
+                    {'value':'Home/Away','odd':'1.25'}]})
+                assert odds._persist_fixture(db, match, feed, at)['inserted'] == 2
+            page.clock.fast_forward(301000)
+            expect(price.locator('strong')).to_contain_text('1.41')
+            updated = price.locator('time').get_attribute('datetime')
+            assert updated != original and datetime.fromisoformat(updated) == at
+            assert initial != link.get_attribute('href')
+            assert basis.locator('summary').evaluate('n=>document.activeElement===n && n.parentElement.open')
+            end = datetime.fromisoformat(link.get_attribute('data-provider-valid-until'))
+            page.clock.set_system_time(end)
+            page.clock.run_for(1001)
+            assert link.get_attribute('href') is None and 'vencida' in link.inner_text()
+            assert not price.locator('.ns-quote-current').is_visible()
+            assert price.locator('time').get_attribute('datetime') == updated
+            page.screenshot(path=str(tmp_path/f'expired-{width}.png'))
+            p['current'][0] = end + timedelta(seconds=301)
+            page.clock.fast_forward(301000)
+        else:
+            p['current'][0] += timedelta(hours=4)
+            assert page.goto('http://jornada-owned.test/picks').status == 200
+        expect(first.locator('.ns-quote-pending')).to_be_visible()
+        assert first.locator('a').count() == 1
+        assert first.locator('a').get_attribute('href') == '/match/'+mid
+        assert not first.locator('a[data-provider-valid-until]').count()
+        page.screenshot(path=str(tmp_path/f'unquoted-{width}.png'))
+        assert calls == (len(p['odds_attempts']), len(p['prediction_attempts']))
+        assert not p.get('unexpected_browser_requests') and not errors
+    finally:
+        ctx.close()

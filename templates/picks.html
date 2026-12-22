@@ -16,7 +16,7 @@
 {% set readiness = data.get('pick_readiness') or {} %}
 
 <div class="v933-page v933-sports-board v933-picks-board" data-v933-template="picks" data-v933-reference="official-ref-11" data-top100-improvement="8" {{ sports_contract_attributes(sports_metrics) }}>
-  {{ page_header('Pronósticos de tu jornada', 'Partido, mercado, origen y cuota propia, cuando está disponible.', 'target', [{'label':'Combinadas','href':'/combinadas','primary':true,'icon':'target'},{'label':'Historial','href':'/historico','icon':'history'}]) }}
+  {{ page_header('Pronósticos de tu jornada', 'Partido, mercado, origen y cuota propia, cuando está disponible.', 'target') }}
 
   {% include 'components/picks_workspace_nav.html' %}
   {% include 'components/provider_jornada.html' %}

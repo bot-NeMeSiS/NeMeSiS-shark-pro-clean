@@ -59,10 +59,26 @@
   let day = madridDay(base);
   const field = (name) => form.elements.namedItem(name);
   const selected = () => [...form.querySelectorAll('input[name="pick_ids"]:checked')];
+  // A changed but still eligible choice may reuse its ID. Keep the new
+  // server label out of the form until the original is explicitly removed.
+  let replacements = new WeakMap();
   function pruneRetained(replacing = false) {
     retained.querySelectorAll('input[name="pick_ids"]:not(:checked)').forEach((input) => {
-      if (!replacing && input.hasAttribute('data-combi-proposed') && !input.disabled) return;
-      const label = input.closest('label'); if (label) label.remove();
+      if (!replacing && input.hasAttribute('data-combi-proposed') && !input.disabled
+          && !input.dataset.combiUnconfirmed && !input.dataset.combiExpired) return;
+      const label = input.closest('label');
+      const replacement = replacements.get(input);
+      replacements.delete(input);
+      const focused = document.activeElement === input;
+      if (label) label.remove();
+      if (!replacing && replacement && replacement.slot.isConnected && navigator.onLine
+          && Math.max(serverNow(), Date.now()) < replacement.deadline) {
+        replacement.slot.replaceWith(replacement.label);
+      }
+      if (focused && !replacing) {
+        const stake = form.elements.namedItem('stake');
+        if (stake) stake.focus();
+      }
     });
     retained.hidden = !retained.querySelector('input[name="pick_ids"]');
   }
@@ -138,6 +154,7 @@
     });
   }
   function unavailable(message) {
+    replacements = new WeakMap();
     status.textContent = message;
     root.querySelectorAll('a[data-provider-valid-until]').forEach((link) => {
       retireOffer(link, 'Vigencia sin confirmar · vuelve a revisar');
@@ -222,6 +239,7 @@
       if (proposalFragment.querySelector('script,form,iframe')) throw new Error('invalid proposals');
     }
     const active = document.activeElement;
+    replacements = new WeakMap();
     pruneRetained(true);
     const activeKey = active && active.name ? {name:active.name,value:active.value} : null;
     const activeDetails = active && active.tagName === 'SUMMARY' ? detailsKey(active.parentElement) : '';
@@ -243,7 +261,16 @@
         }
       }
       fragment.querySelectorAll('input[name="pick_ids"]').forEach((other) => {
-        if (other.value === input.value && other.closest('label')) other.closest('label').remove();
+        const freshLabel = other.closest('label');
+        if (other.value !== input.value || !freshLabel) return;
+        if (!same && !other.disabled && state && state.eligible === true && state.evidence
+            && state.evidence === other.dataset.combiEvidence) {
+          const slot = document.createComment('current choice');
+          other.checked = false;
+          other.defaultChecked = false;
+          freshLabel.replaceWith(slot);
+          replacements.set(input, {slot, label:freshLabel, deadline:aware(other.dataset.combiValidUntil)});
+        } else freshLabel.remove();
       });
       if (!input.dataset.combiOriginalShown) {
         const note = document.createElement('small');
@@ -252,7 +279,11 @@
       }
       if (!retained.contains(label)) retained.append(label);
       retained.hidden = false;
-      if (!same) { changed = true; notice(input, 'Hay condiciones nuevas o esta selección ya no está disponible. El precio original se conserva hasta que la revises.'); }
+      if (!same) {
+        changed = true;
+        input.dataset.combiUnconfirmed = 'true';
+        notice(input, 'Hay condiciones nuevas o esta selección ya no está disponible. El precio original se conserva hasta que la revises.');
+      }
       // Never extend a chosen price's original lifetime from a later receipt.
     });
     options.replaceChildren(...fragment.childNodes);
@@ -364,7 +395,7 @@
   document.addEventListener('change', (event) => {
     if (!form.contains(event.target)) return;
     const input = event.target;
-    if (input.matches('input[name="pick_ids"]') && !input.checked
+    if (!retained.contains(input) && input.matches('input[name="pick_ids"]') && !input.checked
         && (input.dataset.combiExpired || input.dataset.combiUnconfirmed)) input.disabled = true;
     // Bubbling reaches document after the existing form's one-market listener.
     pruneRetained();
