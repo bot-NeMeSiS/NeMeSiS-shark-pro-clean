@@ -1991,6 +1991,17 @@ def build_match_context(
     picks = _picks_context(related_picks, lifecycle)
 
     teams = _teams_from_domain(canonical_match)
+    # A missing side can carry a localized label and inherit the match ID.
+    # Neither is a team destination. Resolve only the inputs that belong to
+    # this side, using the existing team navigation policy for name-only rows.
+    for side, team in teams.items():
+        raw_name = match.get(f"_raw_{side}_team", match.get(f"{side}_team"))
+        has_name = _text(raw_name) or _text(match.get(f"{side}_team_name"))
+        explicit = match.get(f"{side}_team_id") or match.get("canonical_team_id")
+        if not explicit:
+            team["href"] = _entity_href("team", None, team["name"]) if has_name else ""
+        elif not has_name and team.get("href") != _entity_href("team", team.get("id")):
+            team["href"] = ""
     facts = _match_facts(match)
     competition = _competition_from_domain(canonical_match)
     madrid_time = {

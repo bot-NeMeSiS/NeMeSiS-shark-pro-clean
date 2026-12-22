@@ -130,3 +130,79 @@ def test_commit_between_lineups_and_standings_real_route(owned_directo,monkeypat
     assert client.get('/partido/af-980000021').status_code==200
     assert calls==['140','88','88']
 
+
+@pytest.mark.parametrize('missing,width', [('home',320),('away',1360)])
+def test_missing_team_never_takes_customer_to_calendar_or_placeholder(owned_directo, missing, width):
+    from flask import template_rendered
+    from test_picks_read_path_efficiency import business_state
+    from playwright.sync_api import sync_playwright
+    from browser_http_server import owned_http_server
+    import os
+    from urllib.parse import urlsplit
+
+    app, path, *_ = owned_directo
+    known = 'away' if missing == 'home' else 'home'
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute(f"UPDATE matches SET {missing}_team='', {missing}_team_id=NULL, raw_json='{{}}' WHERE id=?",
+                   (MATCH['id'],))
+    before = business_state(path)
+    rendered = []
+    def observe(sender, template, context, **kw):
+        if template.name == 'match_detail.html':
+            rendered.append(context['match_context'])
+    with template_rendered.connected_to(observe,app.app):
+        response = app.app.test_client().get('/match/'+MATCH['id'])
+    assert response.status_code == 200 and len(rendered) == 1
+    teams = rendered[0]['teams']
+    assert teams[known]['href'] == ('/team/Barcelona' if known == 'away' else '/team/Real%20Madrid')
+    assert teams[missing]['name'] and not teams[missing]['href'], (teams[missing], rendered[0]['match'].get('_raw_'+missing+'_team'))
+    assert b'data-entity-contract="team"' in response.data
+    with owned_http_server(app.app) as server, sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=True, executable_path=os.environ.get('NEMESIS_QA_CHROMIUM'))
+        origin = 'http://127.0.0.1:'+str(server.server_port)
+        try:
+            page = browser.new_page(viewport={'width':width,'height':844},java_script_enabled=False)
+            blocked = []
+            def restrict(route):
+                if urlsplit(route.request.url).netloc != urlsplit(origin).netloc:
+                    blocked.append(route.request.resource_type)
+                    return route.abort()
+                return route.continue_()
+            page.route('**/*',restrict)
+            assert page.goto(origin+'/partido/'+MATCH['id']).status == 200
+            unknown = page.locator('[data-match-side="'+missing+'"]')
+            assert unknown.count() == 1 and unknown.locator('strong').inner_text() == teams[missing]['name']
+            assert unknown.evaluate("node=>node.tabIndex===-1 && !node.closest('a') && !node.hasAttribute('data-entity-contract')")
+            other = page.locator('[data-match-side="'+known+'"]')
+            assert other.get_attribute('href') == teams[known]['href']
+            assert other.get_attribute('data-entity-contract') == 'team'
+            related = page.locator('[data-match-region="related-teams"]')
+            assert related.locator('a').count() == 1
+            assert related.locator('a').get_attribute('href') == teams[known]['href']
+            assert teams[missing]['name'] in related.inner_text()
+            assert page.locator('.v944-back-link').get_attribute('href') == '/calendar'
+            page.locator('.v944-back-link').focus()
+            for _ in range(3):
+                page.keyboard.press('Tab')
+                if other.evaluate('node=>document.activeElement===node'):
+                    break
+            assert other.evaluate('node=>document.activeElement===node')
+            assert page.evaluate('document.documentElement.scrollWidth <= document.documentElement.clientWidth')
+            assert not blocked
+        finally:
+            browser.close()
+    assert before == business_state(path)
+
+
+@pytest.mark.parametrize('team_id, name, target', [
+    ('541', '', '/team/api_football:team:541'),
+    (None, '', ''),
+    (None, 'Real Madrid', '/team/Real%20Madrid'),
+])
+def test_match_team_destination_requires_own_name_or_scoped_id(team_id, name, target):
+    from engines.match_context_engine import build_match_context
+    match = dict(MATCH, source='api_football', home_team_id=team_id, away_team_id='529',
+                 home_team=name or 'Equipo local', _raw_home_team=name, away_team='Barcelona')
+    context = build_match_context({'match': match})
+    assert context['teams']['home']['href'] == target
+    assert context['teams']['away']['href'] == '/team/api_football:team:529'
