@@ -446,12 +446,12 @@ def test_directo_conditional_get_does_not_decode_large_observations_per_consumer
     assert same.status_code == 304 and same.data == b''
     assert same.headers['ETag'] == first.headers['ETag']
     assert business_state(path) == before
-    # Each original keeps both identity passes. The LIVE frame alone has
-    # a fourth pass for its independent saved-statistics ownership check.
+    # Identity and observation inputs each decode once. The LIVE frame
+    # retains its independent saved-statistics ownership check.
     counts = {loads(text)['fixture']['id']: n for text, n in seen.items()}
     assert len(seen) == len(counts) == 12
-    assert counts.pop(980000021) == 4
-    assert set(counts.values()) == {3}
+    assert counts.pop(980000021) == 3
+    assert set(counts.values()) == {2}
 
 
 def test_observation_inputs_retain_clocks_not_authority():
@@ -756,5 +756,109 @@ def test_directo_page_rechecks_changed_subject_and_discards_on_failure(owned_dir
     with a.app.test_request_context("/directo"):
         with pytest.raises(RuntimeError, match="interrupted during live read"):
             a.live_page()
+        assert captured == [{}] and identity._directo_inputs.get() is None
+    assert business_state(path) == before
+
+@pytest.mark.parametrize('role', ['anonymous', 'ELITE'])
+def test_poll_preparation_and_frames_share_only_native_input_text(owned_directo, monkeypatch, role):
+    from collections import Counter
+    from types import SimpleNamespace
+    from engines import fixture_identity_read_model as identity
+    from engines import live_recovery_poll as recovery
+    from engines.fixture_snapshot_read_model import PreparedFixtureSnapshot
+
+    a, path = _seed_details(owned_directo, monkeypatch)
+    client = client_for(owned_directo, role)
+    before = business_state(path)
+    reads, ownership, checked = Counter(), [], []
+    original_owner = recovery.verify_native_fixture_owner
+    original_check = PreparedFixtureSnapshot._checked_identity
+
+    def decode(text):
+        if type(text) is str and len(text) >= 4096 and '"statistics": [' in text:
+            reads[text] += 1
+        return json.loads(text)
+
+    def verify(row, **kwargs):
+        ownership.append(row['id'])
+        return original_owner(row, **kwargs)
+
+    def check(self, row):
+        checked.append(row['id'])
+        return original_check(self, row)
+
+    cache.invalidate_realtime_cache()
+    warm = client.get(_DIRECT_POLL)
+    assert warm.status_code == 200 and len(warm.get_json()['matches']) == 12
+    monkeypatch.setattr(identity, 'json', SimpleNamespace(loads=decode, dumps=json.dumps))
+    monkeypatch.setattr(recovery, 'verify_native_fixture_owner', verify)
+    monkeypatch.setattr(PreparedFixtureSnapshot, '_checked_identity', check)
+    for conditional in (False, True):
+        reads.clear()
+        ownership.clear()
+        checked.clear()
+        result = client.get(_DIRECT_POLL, headers={'If-None-Match': warm.headers['ETag']} if conditional else {})
+        assert result.status_code == (304 if conditional else 200)
+        assert result.data == (b'' if conditional else warm.data)
+        assert result.headers['ETag'] == warm.headers['ETag']
+        assert identity._directo_inputs.get() is None
+        assert len(set(checked)) == 12
+        decoded = {json.loads(raw)['fixture']['id']: n for raw, n in reads.items()}
+        assert len(decoded) == 12 and decoded.pop(980000021) == 2  # saved statistics
+        assert set(decoded.values()) == {1}
+        assert not any(mid.startswith('af-981') for mid in ownership)
+    assert business_state(path) == before
+
+
+def test_recovery_excludes_future_owner_work_only_after_full_selection(monkeypatch):
+    from engines import live_recovery_poll as recovery
+    from engines.fixture_snapshot_read_model import PreparedFixtureSnapshot
+    from test_local_recovery_identity_owned import row, NOW, prepared
+
+    fixtures = [row()]
+    for idx, delta in enumerate([1, 0, -10800, -10801], 708):
+        kickoff = NOW + timedelta(seconds=delta)
+        other = row(id='af-'+str(idx), external_id=str(idx), kickoff_iso=kickoff.isoformat(),
+                    kickoff_time=kickoff.strftime('%H:%M'), match_date=kickoff.date().isoformat())
+        other['raw_json']['fixture'].update(id=idx, date=kickoff.isoformat())
+        fixtures.append(other)
+    snapshot = prepared(fixtures)
+    owners, checked = [], []
+    original_owner = recovery.verify_native_fixture_owner
+    original_check = PreparedFixtureSnapshot._checked_identity
+    def verify(subject, **kwargs):
+        owners.append(subject['id'])
+        return original_owner(subject, **kwargs)
+    def check(self, subject):
+        checked.append(subject['id'])
+        return original_check(self, subject)
+    monkeypatch.setattr(recovery, 'verify_native_fixture_owner', verify)
+    monkeypatch.setattr(PreparedFixtureSnapshot, '_checked_identity', check)
+    actual = recovery.local_recovery_poll_rows(fixtures, now=NOW, fixture_snapshot=snapshot)
+    assert fixtures[0] in actual
+    assert set(checked) == {f['id'] for f in fixtures}
+    assert set(owners) == {'af-707','af-709','af-710'}
+
+def test_poll_input_scope_fails_closed_and_resets_on_interruption(owned_directo, monkeypatch):
+    from engines import fixture_identity_read_model as identity
+    a, path = _seed_details(owned_directo, monkeypatch)
+    before = business_state(path)
+    captured = []
+    def interrupt(summary, *args, **kwargs):
+        store = identity._directo_inputs.get()
+        assert store and len(store) == 12
+        captured.append(store)
+        operation = a._v991_operation_for(summary)
+        row = a._v991_current_rows(summary, operation)[0]
+        payload = json.loads(row['raw_json'])
+        payload['teams']['away']['id'] = 999998
+        row['raw_json'] = json.dumps(payload)
+        assert operation.snapshot.context_for(row).state == 'UNKNOWN_IDENTITY_CHANGED'
+        raise RuntimeError('interrupted during poll')
+    monkeypatch.setattr(a, '_v991_project_frames', interrupt)
+    cache.invalidate_realtime_cache()
+    with a.app.test_request_context(_DIRECT_POLL):
+        with pytest.raises(RuntimeError, match='interrupted during poll'):
+            a.api_v934_realtime_sports()
         assert captured == [{}] and identity._directo_inputs.get() is None
     assert business_state(path) == before
