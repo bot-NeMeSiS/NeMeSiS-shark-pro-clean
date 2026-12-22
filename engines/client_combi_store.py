@@ -560,8 +560,13 @@ def _front_page_receipts(conn, now):
     from engines.client_competition_order import competition_display_rank_sql
     if not conn.in_transaction or not _table(conn, TABLE):
         return None
-    index = conn.execute('PRAGMA index_info(idx_odds_snapshots_match)').fetchone()
-    if not index or index[2] != 'match_id':
+    # The optional hint needs a complete, binary match lookup on this table.
+    # A same-named index elsewhere or a partial predicate cannot serve it.
+    if not any(len(item) >= 5 and item[1] == 'idx_odds_snapshots_match' and item[4] == 0
+               for item in conn.execute('PRAGMA index_list(odds_snapshots)')):
+        return None
+    index = conn.execute('PRAGMA index_xinfo(idx_odds_snapshots_match)').fetchone()
+    if not index or len(index) < 6 or index[2] != 'match_id' or index[4] != 'BINARY' or index[5] != 1:
         return None
     columns = {r[1] for r in conn.execute('PRAGMA table_info(matches)')}
     rank = competition_display_rank_sql(conn, columns, name='ns_offer_competition_rank')

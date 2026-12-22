@@ -325,6 +325,21 @@ def test_equal_league_earlier_kickoff_never_evicts_three_offers_and_two_proposal
     assert persisted(p)==before
 
 
+@pytest.fixture
+def restore_owned_offer_index(customer_cohort):
+    # The supervisor keeps the App database across scenarios. Restore its
+    # original index even on an assertion failure or an early return.
+    path = customer_cohort['db']
+    try:
+        yield
+    finally:
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute('DROP INDEX IF EXISTS idx_odds_snapshots_match')
+            db.execute('DROP TABLE IF EXISTS other_owned')
+            db.execute('CREATE INDEX idx_odds_snapshots_match ON odds_snapshots(match_id, created_at)')
+
+
+@pytest.mark.usefixtures('restore_owned_offer_index')
 @pytest.mark.parametrize('bad', ['old', 'unrelated', 'valid', 'older45', 'no_index', 'existing_offer'])
 def test_unfiltered_uses_existing_original_prices_not_receipt_time(customer_cohort,bad):
     p=customer_cohort
@@ -395,3 +410,38 @@ def test_front_page_hints_stop_at_sixty_and_keep_receipt_ties(customer_cohort):
         assert len(expected)==6 and result['provider_predictions']==expected
         assert not result['provider_proposals']
         assert db.in_transaction
+
+@pytest.mark.usefixtures('restore_owned_offer_index')
+@pytest.mark.parametrize('layout', ['partial', 'other_table', 'nocase'])
+def test_unusable_hint_index_keeps_ordinary_forecasts_and_prices(customer_cohort, layout):
+    p = customer_cohort
+    noise(p, count=9)
+    now = p['current'][0]
+    user_id = p['identities']['elite']['id']
+    with closing(sqlite3.connect(p['db'])) as db, db:
+        db.execute('DROP INDEX IF EXISTS idx_odds_snapshots_match')
+    original = store.read_provider_service(p['db'], user_id, now=now)
+    assert len(original['provider_predictions']) == 6 and len(original['provider_proposals']) == 2
+    with closing(sqlite3.connect(p['db'])) as db, db:
+        if layout == 'partial':
+            db.execute("CREATE INDEX idx_odds_snapshots_match ON odds_snapshots(match_id) WHERE match_id='none'")
+        elif layout == 'other_table':
+            db.execute('CREATE TABLE other_owned(match_id TEXT)')
+            db.execute('CREATE INDEX idx_odds_snapshots_match ON other_owned(match_id)')
+        else:
+            db.execute('CREATE INDEX idx_odds_snapshots_match ON odds_snapshots(match_id COLLATE NOCASE)')
+    before = persisted(p)
+    calls = len(p['odds_attempts']), len(p['prediction_attempts'])
+    with store.connection(p['db']) as conn:
+        user = store.actor(conn, user_id, now)
+        sql = []
+        conn.set_trace_callback(sql.append)
+        changes = conn.total_changes
+        service = store._provider_service(conn, user, now)
+        assert conn.in_transaction and changes == conn.total_changes
+    assert service == original, service['provider_read_state']
+    assert not any('INDEXED BY idx_odds_snapshots_match' in q for q in sql)
+    assert len([q for q in sql if 'forecast_json' in q and 'FROM '+prediction.TABLE in q]) == 1
+    page = p['clients']['elite'].get('/picks')
+    assert page.status_code == 200 and page.data.count(b'data-provider-proposal=') == 2
+    assert persisted(p) == before and calls == (len(p['odds_attempts']), len(p['prediction_attempts']))
