@@ -684,3 +684,77 @@ def test_directo_preflight_checks_lock_without_sorting_schedule(owned_directo, m
                 assert request.environ["nemesis.v932.database_locked"] is True
             finally:
                 db.rollback()
+
+
+@pytest.mark.parametrize("role, route", [("anonymous", "/live"), ("ELITE", "/directo")])
+def test_directo_page_identity_inputs_shared_only_during_read(owned_directo, monkeypatch, role, route):
+    from collections import Counter
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from engines import fixture_identity_read_model as identity
+    from engines.fixture_snapshot_read_model import PreparedFixtureSnapshot
+
+    a, path = _seed_details(owned_directo, monkeypatch)
+    client = client_for(owned_directo, role)
+    before = business_state(path)
+    check = PreparedFixtureSnapshot._checked_identity
+
+    def trace(compact):
+        reads, checked = Counter(), []
+        def decode(raw, *args, **kwargs):
+            if type(raw) is str and '"statistics": [' in raw and len(raw) >= 4096:
+                reads[raw] += 1
+            return json.loads(raw, *args, **kwargs)
+        def record(self, row):
+            checked.append(row["id"])
+            return check(self, row)
+        cache.invalidate_realtime_cache()
+        with monkeypatch.context() as m:
+            if not compact:
+                m.setattr(a, "_v991_compact_directo_inputs", nullcontext)
+            m.setattr(identity, "json", SimpleNamespace(loads=decode, dumps=json.dumps))
+            m.setattr(PreparedFixtureSnapshot, "_checked_identity", record)
+            response = client.get(route)
+            assert response.status_code == 200 and b"af-980000021" in response.data
+            assert identity._directo_inputs.get() is None
+        return response.data, checked, reads
+
+    original, checks, baseline = trace(False)
+    actual, current, reduced = trace(True)
+    assert original == actual and current == checks and len(set(checks)) == 12
+    assert len(baseline) == 12 and reduced.keys() == baseline.keys()
+    assert sum(baseline.values()) > len(reduced) and sum(reduced.values()) == 12
+    assert business_state(path) == before
+
+
+def test_directo_page_rechecks_changed_subject_and_discards_on_failure(owned_directo, monkeypatch):
+    from engines import fixture_identity_read_model as identity
+    a, path = _seed_details(owned_directo, monkeypatch)
+    before = business_state(path)
+    captured = []
+    def interrupt(summary, **kwargs):
+        store = identity._directo_inputs.get()
+        assert store and len(store) == 12
+        captured.append(store)
+        operation = a._v991_operation_for(summary)
+        row = a._v991_current_rows(summary, operation)[0]
+        original = row["raw_json"]
+        assert original in store
+        prior = operation.snapshot.context_for(row).state
+        assert prior != "UNKNOWN_IDENTITY_CHANGED"
+        changed = json.loads(original)
+        changed["teams"]["home"]["id"] = 123456789
+        try:
+            row["raw_json"] = json.dumps(changed)
+            assert operation.snapshot.context_for(row).state == "UNKNOWN_IDENTITY_CHANGED"
+        finally:
+            row["raw_json"] = original
+        assert operation.snapshot.context_for(row).state == prior
+        raise RuntimeError("interrupted during live read")
+    monkeypatch.setattr(a, "v931_live_context", interrupt)
+    cache.invalidate_realtime_cache()
+    with a.app.test_request_context("/directo"):
+        with pytest.raises(RuntimeError, match="interrupted during live read"):
+            a.live_page()
+        assert captured == [{}] and identity._directo_inputs.get() is None
+    assert business_state(path) == before
