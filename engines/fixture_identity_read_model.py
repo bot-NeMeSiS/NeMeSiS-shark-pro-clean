@@ -422,7 +422,9 @@ class _IdentityLimit(ValueError):
 
 def _identity_scalar(value, limit=256, *, identifier=False):
     kind = type(value)
-    if kind is str:
+    # Only the built-in pair has no type admission or flag hooks. For all
+    # other inputs preserve membership, flag evaluation and length in order.
+    if kind is str and type(identifier) is bool:
         if len(value) > limit:
             raise _IdentityLimit("identity scalar too long")
         return value
@@ -430,6 +432,8 @@ def _identity_scalar(value, limit=256, *, identifier=False):
         raise _IdentityLimit("unsupported identity scalar")
     if identifier and kind is bool:
         raise _IdentityLimit("unsupported identity identifier")
+    if isinstance(value, str) and len(value) > limit:
+        raise _IdentityLimit("identity scalar too long")
     if kind is int and value.bit_length() > 850:
         raise _IdentityLimit("identity integer too long")
     if kind is float and not isfinite(value):
