@@ -516,13 +516,13 @@ def test_forecast_quotes_are_actionable_in_the_current_customer_journey(customer
 
 def open_owned_page(browser,p,*,width=390,height=900,javascript=True,url='/picks',
                     assets_from_app=False,brand_fault=None,delay_product_client=False,allow_preview_post=False,
-                    reduced_motion='reduce',initial_script=None):
+                    reduced_motion='reduce',initial_script=None,native_clock=False):
     context=browser.new_context(viewport={'width':width,'height':height},
         java_script_enabled=javascript,reduced_motion=reduced_motion)
     if initial_script:
         context.add_init_script(initial_script)
     page=context.new_page();requests=[];errors=[]
-    if javascript:
+    if javascript and not native_clock:
         page.clock.install(time=p['current'][0]-timedelta(seconds=1))
         page.clock.pause_at(p['current'][0])
     root=Path(__file__).resolve().parents[1]

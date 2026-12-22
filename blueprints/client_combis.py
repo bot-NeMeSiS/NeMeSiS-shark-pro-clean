@@ -89,6 +89,7 @@ def create_client_combi_blueprint(db_path, current_user_resolver=None):
             selected = [p['id'] for p in result['legs']]
         entry_message = ''
         target_ids = set()
+        proposal_legs = []
         if not submitted and not result:
             raw_pick = request.args.get('pick', '')
             raw_match = request.args.get('match_id', '')
@@ -98,6 +99,7 @@ def create_client_combi_blueprint(db_path, current_user_resolver=None):
             if raw_proposal:
                 proposal=next((p for p in center.get('provider_proposals',[]) if p['id']==raw_proposal),None)
                 targeted=proposal['legs'] if proposal else []
+                proposal_legs = targeted
                 selected=[p['id'] for p in targeted]
                 known={p['id'] for p in center['candidates']}
                 center['candidates'].extend(p for p in targeted if p['id'] not in known)
@@ -125,6 +127,15 @@ def create_client_combi_blueprint(db_path, current_user_resolver=None):
                 if direct:
                     usable = [p for group in direct['groups'] for p in group['choices'] if p['eligible']]
                     entry_message = ('Este partido tiene cuotas disponibles. Elige solo una selección.' if usable else 'El partido aparece primero; no tiene cuotas verificables para añadirlo ahora.')
+        # A browse POST can request the same layout, never supply prices or
+        # eligibility. Keep only the IDs this read resolved for this account.
+        if (not refresh and not result and status == 200 and selected
+                and submitted.get('selection_first') == '1'
+                and (submitted.get('action') == 'browse' or 'page' in submitted)):
+            resolved = {leg['id']: leg for leg in center['candidates']
+                        if leg['id'].startswith('market:') and leg.get('eligible') is True}
+            if all(pid in resolved for pid in selected):
+                proposal_legs = [resolved[pid] for pid in selected]
         # Keep the requested option visible. Never discard the other candidates or
         # perform a new provider lookup just to populate this entry point.
         first = set(selected) | target_ids
@@ -136,11 +147,12 @@ def create_client_combi_blueprint(db_path, current_user_resolver=None):
                  'date': str(submitted.get('date', ''))[:10],
                  'unavailable': [pid for pid in selected if pid not in known],
                  'entry_message': entry_message,
+                 'proposal_legs': proposal_legs,
                  'expand_more': any(p['id'] in first for p in center['candidates'][6:])}
         catalogue = center.get('catalogue') or {'state':'READ_UNAVAILABLE','matches':[],'total':0,'page':1,'pages':1, **filters}
         direct_visible = {leg['id'] for m in catalogue.get('matches',[]) for group in m['groups'] for leg in group['choices'] if leg['eligible']}
         center['catalogue'] = catalogue
-        state['market_retained'] = [p for p in center['candidates'] if p['id'] in selected and p['id'].startswith('market:') and p['id'] not in direct_visible]
+        state['market_retained'] = [p for p in center['candidates'] if not proposal_legs and p['id'] in selected and p['id'].startswith('market:') and p['id'] not in direct_visible]
         center['candidates'] = [p for p in center['candidates'] if not p['id'].startswith('market:')]
         if refresh:
             if status != 200:

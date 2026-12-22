@@ -143,3 +143,47 @@ def test_actual_elite_calendar_first_complete_fixture_above_fixed_navigation(
         assert not errors and not p.get('unexpected_browser_requests')
     finally:
         context.close()
+
+@pytest.mark.parametrize('width, js', [(320, False), (390, True), (1360, True)])
+def test_rendered_league_context_survives_back(customer_cohort, browser, width, js):
+    from playwright.sync_api import expect
+    p = customer_cohort
+    seed_calendar(p)
+    before = len(p['odds_attempts']), len(p['prediction_attempts'])
+    context, page, requests, errors = open_owned_page(
+        browser, p, url='/calendario?lane=today', width=width, height=680,
+        javascript=js, assets_from_app=True, native_clock=True)
+    try:
+        sections = page.locator('[data-v940-calendar-section=league]')
+        assert sections.count() == 5
+        labels = [node.get_attribute('data-v940-context-label') for node in sections.all()]
+        assert len(set(labels)) == 5
+        for node, label in zip(sections.all(), labels):
+            assert label and label != 'None'
+            assert label.split(' - ', 1)[-1] in node.locator('summary').first.inner_text()
+        if not js:
+            assert before == (len(p['odds_attempts']), len(p['prediction_attempts']))
+            return
+        position = page.locator('[data-v940-current-position]')
+        for i in [1, 2]:
+            target = sections.nth(i)
+            link = target.locator('summary').first
+            link.focus()
+            page.keyboard.press('Enter')
+            target.evaluate('e=>window.scrollBy({top:e.getBoundingClientRect().top-105,behavior:"instant"})')
+            expect(position).to_have_text(labels[i])
+        assert sections.nth(2).evaluate('n=>n.open')
+        page.goto('http://jornada-owned.test/picks', wait_until='networkidle')
+        page.go_back(wait_until='networkidle')
+        expect(position).to_have_text(labels[2])
+        assert sections.nth(2).evaluate('n=>n.open')
+        # Missing context must clear the previous league, including legacy sentinels.
+        sections.nth(1).evaluate("n=>n.setAttribute('data-v940-context-label','None')")
+        sections.nth(1).locator('summary').first.focus()
+        sections.nth(1).evaluate('e=>window.scrollBy({top:e.getBoundingClientRect().top-105,behavior:"instant"})')
+        expect(position).to_have_text('')
+        expect(page.locator('[data-v940-position]')).to_be_hidden()
+        assert not errors and not p.get('unexpected_browser_requests')
+    finally:
+        context.close()
+    assert before == (len(p['odds_attempts']), len(p['prediction_attempts']))

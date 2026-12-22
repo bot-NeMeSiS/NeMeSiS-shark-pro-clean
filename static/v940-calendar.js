@@ -87,6 +87,15 @@
     return entries.length ? entries[0].type : "";
   }
 
+  function showPosition(section) {
+    if (!currentPosition) return;
+    const value = (section?.getAttribute("data-v940-context-label") || "").trim();
+    const label = /^(none|null|undefined)$/i.test(value) ? "" : value;
+    currentPosition.textContent = label;
+    sectionId = label ? section.id : "";
+    if (positionRow) positionRow.hidden = !label || window.scrollY < 160;
+  }
+
   function restorePosition() {
     // Do not override a fresh visit, reload, explicit anchor, or the user's input.
     if (navigationType() !== "back_forward" || window.location.hash) return;
@@ -108,38 +117,51 @@
         }
         // Labels always come from this response, not a cached sports observation.
         const section = sections.find((element) => element.id === state.sectionId);
-        const label = section ? section.getAttribute("data-v940-context-label") : "";
-        if (currentPosition && label) {
-          currentPosition.textContent = label;
-          sectionId = section.id;
-        }
         const maximum = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
         window.scrollTo({top: Math.min(state.scrollY, maximum), left: 0, behavior: "instant"});
+        showPosition(section);
       }));
     } catch (_error) { /* Malformed local state does not alter server content. */ }
   }
 
-  const visibleSections = new Map();
+  const visibleSections = new Set();
+  let contextFrame = null;
+  function paintPosition() {
+    contextFrame = null;
+    // A fully visible folded summary must not outrank the open league at the top.
+    let target = null;
+    let distance = Infinity;
+    for (const section of visibleSections) {
+      const rect = section.getBoundingClientRect();
+      if (rect.bottom <= 110 || rect.top >= window.innerHeight) continue;
+      // Prefer actual content in the reading band below the fixed bar.
+      // An earlier group can have only its bottom border left in view.
+      const gap = Math.max(0, rect.top - 110) + Math.max(0, 170 - rect.bottom);
+      const priority = section.matches("details[open]") && section.contains(document.activeElement)
+        ? -1 : gap + (section.matches("details") ? 0 : window.innerHeight);
+      if (priority < distance || (priority === distance && section.id === sectionId)) { target = section; distance = priority; }
+    }
+    showPosition(target);
+  }
   function updateCurrentContext(entries) {
     if (!currentPosition) return;
     entries.forEach((entry) => {
-      if (entry.isIntersecting) visibleSections.set(entry.target, entry.intersectionRatio);
+      if (entry.isIntersecting) visibleSections.add(entry.target);
       else visibleSections.delete(entry.target);
     });
-    const visible = Array.from(visibleSections).sort((left, right) => right[1] - left[1]);
-    const target = visible.length ? visible[0][0] : null;
-    const label = target ? target.getAttribute("data-v940-context-label") : "";
-    if (label) { currentPosition.textContent = label; sectionId = target.id || ""; }
-    if (positionRow) positionRow.hidden = !label || window.scrollY < 160;
+    paintPosition();
   }
   if ("IntersectionObserver" in window && sections.length) {
     const observer = new IntersectionObserver(updateCurrentContext, {
-      root: null, rootMargin: "-92px 0px -62% 0px", threshold: [0, 0.2, 0.55, 1],
+      root: null, rootMargin: "-92px 0px 0px 0px", threshold: 0,
     });
     sections.forEach((section) => observer.observe(section));
+    root.addEventListener("focusin", paintPosition);
+    root.addEventListener("toggle", paintPosition, true);
   }
   window.addEventListener("scroll", () => {
     if (positionRow && window.scrollY < 160) positionRow.hidden = true;
+    if (visibleSections.size && contextFrame === null) contextFrame = window.requestAnimationFrame(paintPosition);
   }, {passive: true});
 
   ["pointerdown", "touchstart", "wheel"].forEach((name) => {

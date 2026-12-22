@@ -81,7 +81,7 @@ def _odds(conn, mids, *, _max_transfer_bytes=None):
     return rows, False
 
 
-def provider_opportunities(conn, user, forecasts, now, *, day='', _composition_window=False):
+def provider_opportunities(conn, user, forecasts, now, *, day='', _composition_window=False, _observations=None):
     """Compose existing native receipts with existing assessed market choices.
 
     A receipt is never an editorial pick. Quotes keep their own source, original
@@ -96,7 +96,13 @@ def provider_opportunities(conn, user, forecasts, now, *, day='', _composition_w
     mids=[f['match_id'] for f in forecasts]
     if not mids:
         return [], False
-    observations,truncated=_odds(conn,mids,_max_transfer_bytes=2000000)
+    if _observations is None:
+        observations,truncated=_odds(conn,mids,_max_transfer_bytes=2000000)
+    else:
+        # Only the current transaction's bounded lookup, intersected with the
+        # native subjects that passed receipt, identity and visibility checks.
+        observations = [row for row in _observations if row.get('match_id') in mids]
+        truncated = False
     matches={str(r['id']):dict(r) for r in conn.execute('SELECT * FROM matches WHERE id IN ('+
         ','.join('?' for _ in mids)+')',mids)}
     opportunities=[]

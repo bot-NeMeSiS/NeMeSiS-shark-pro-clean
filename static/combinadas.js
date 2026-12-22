@@ -59,11 +59,12 @@
   let day = madridDay(base);
   const field = (name) => form.elements.namedItem(name);
   const selected = () => [...form.querySelectorAll('input[name="pick_ids"]:checked')];
-  function pruneRetained() {
+  function pruneRetained(replacing = false) {
     retained.querySelectorAll('input[name="pick_ids"]:not(:checked)').forEach((input) => {
+      if (!replacing && input.hasAttribute('data-combi-proposed') && !input.disabled) return;
       const label = input.closest('label'); if (label) label.remove();
     });
-    retained.hidden = !retained.querySelector('input[name="pick_ids"]:checked');
+    retained.hidden = !retained.querySelector('input[name="pick_ids"]');
   }
   function notice(input, message) {
     const label = input.closest('label');
@@ -93,6 +94,7 @@
     // A cached document or clock rollback must not mint another quote lifetime.
     // Wall time is an additional conservative veto, never an admission clock.
     const now = Math.max(serverNow(), Date.now());
+    let retired = false;
     root.querySelectorAll('a[data-provider-valid-until]').forEach((link) => {
       const deadline = aware(link.dataset.providerValidUntil);
       if (!Number.isFinite(now) || !Number.isFinite(deadline) || now >= deadline) {
@@ -100,6 +102,7 @@
         const reason = !Number.isFinite(now) || !Number.isFinite(deadline)
           ? 'Vigencia sin confirmar'
           : start ? 'Hora de inicio alcanzada' : 'Cuota vencida';
+        if (link.hasAttribute('href')) retired = true;
         retireOffer(link, reason + ' · vuelve a revisar');
       }
     });
@@ -116,6 +119,9 @@
         } else input.disabled = true;
       }
     });
+    if (retired && !stopped && navigator.onLine) {
+      status.textContent = 'Algunas opciones han dejado de estar disponibles. Comprueba las condiciones antes de continuar.';
+    }
     options.querySelectorAll('[data-market-match]').forEach((card) => {
       const count = card.querySelectorAll('input[data-market-choice]:not(:disabled):not([data-combi-expired]):not([data-combi-unconfirmed])').length;
       const label = card.querySelector('[data-combi-usable-count]');
@@ -205,7 +211,6 @@
     // A user action while the request was in flight must not be overwritten.
     if (JSON.stringify(selected().map((input) => input.value)) !== JSON.stringify(submitted)
         || JSON.stringify(filters()) !== submittedFilters) return false;
-    pruneRetained();
     const fragment = document.createElement('div');
     fragment.innerHTML = payload.html;
     if (!fragment.querySelector('[data-combi-catalogue]') || fragment.querySelector('script,form,iframe')) throw new Error('invalid fragment');
@@ -217,6 +222,7 @@
       if (proposalFragment.querySelector('script,form,iframe')) throw new Error('invalid proposals');
     }
     const active = document.activeElement;
+    pruneRetained(true);
     const activeKey = active && active.name ? {name:active.name,value:active.value} : null;
     const activeDetails = active && active.tagName === 'SUMMARY' ? detailsKey(active.parentElement) : '';
     const activeHref = active && active.tagName === 'A' ? active.getAttribute('href') : '';
@@ -231,7 +237,10 @@
       if (same && input.dataset.combiUnconfirmed) {
         delete input.dataset.combiUnconfirmed;
         const oldNotice = label.querySelector('[data-combi-condition-notice]');
-        if (oldNotice && !input.dataset.combiExpired) oldNotice.remove();
+        if (oldNotice && !input.dataset.combiExpired) {
+          if (input.hasAttribute('data-combi-proposed')) oldNotice.textContent = 'Precio confirmado en la última lectura';
+          else oldNotice.remove();
+        }
       }
       fragment.querySelectorAll('input[name="pick_ids"]').forEach((other) => {
         if (other.value === input.value && other.closest('label')) other.closest('label').remove();
@@ -241,7 +250,8 @@
         note.textContent = input.dataset.combiOriginalLabel || 'Condiciones originales; hora no disponible.';
         label.append(note); input.dataset.combiOriginalShown = 'true';
       }
-      retained.append(label); retained.hidden = false;
+      if (!retained.contains(label)) retained.append(label);
+      retained.hidden = false;
       if (!same) { changed = true; notice(input, 'Hay condiciones nuevas o esta selección ya no está disponible. El precio original se conserva hasta que la revises.'); }
       // Never extend a chosen price's original lifetime from a later receipt.
     });

@@ -119,3 +119,206 @@ def test_compact_first_pick_clears_dock(customer_cohort, browser, tmp_path, widt
         assert not errors and not p.get("unexpected_browser_requests")
     finally:
         context.close()
+
+def _four_owned(p, *, another_page=False):
+    from test_tipster_customer_journey import _newer_unquoted_receipts, odds, ENV, store
+    _newer_unquoted_receipts(p, count=1)
+    p['current'][0] += timedelta(minutes=5)
+    result = odds.refresh_api_football_odds_if_due(
+        str(p['db']), env=ENV, transport=p['simulated_odds'])
+    assert result['snapshots_inserted'] and result['external_calls'] == 1
+    if another_page:
+        import sqlite3
+        from contextlib import closing
+        from test_tipster_customer_journey import fixture_payload, live
+        with closing(sqlite3.connect(p['db'])) as db, db:
+            for i in range(25):
+                native = fixture_payload(p['fids'][0] + 300+i, status='NS')
+                native['fixture'].update(date=(p['current'][0]+timedelta(hours=36, minutes=i)).isoformat(),
+                                         status={'short':'NS','elapsed':None})
+                native['league'].update(name='Owned regional', id=7000, country='Other', season=p['current'][0].year)
+                native['teams']['home'].update(id=30000+2*i, name='Local '+str(i))
+                native['teams']['away'].update(id=30001+2*i, name='Rival '+str(i))
+                assert live._upsert_fixture(db, native) == 1
+    proposals = store.read_provider_service(
+        p['db'], p['identities']['elite']['id'], now=p['current'][0])['provider_proposals']
+    assert [len(row['legs']) for row in proposals] == [2,3,4]
+    return proposals
+
+
+@pytest.mark.parametrize('width,height,js', [(320,680,False), (390,844,True), (1360,638,True)])
+def test_handoff_selection_precedes_catalogue(customer_cohort, browser, tmp_path, width, height, js):
+    p = customer_cohort
+    proposals = _four_owned(p, another_page=True)
+    before = persisted(p)
+    calls = len(p['odds_attempts']), len(p['prediction_attempts'])
+    context, page, requests, errors = open_owned_page(
+        browser, p, width=width, height=height, javascript=js, assets_from_app=True, allow_preview_post=True)
+    try:
+        for index, proposal in enumerate(proposals):
+            if index:
+                page.goto('http://jornada-owned.test/picks', wait_until='networkidle')
+            jump = page.locator('[data-provider-proposal] a').nth(index)
+            assert jump.get_attribute('href') == proposal['handoff_url']
+            jump.focus()
+            with page.expect_navigation(wait_until='networkidle'):
+                page.keyboard.press('Enter')
+            if index == 1:
+                assert page.goto(page.url+'&page=2', wait_until='networkidle').status == 200
+                assert page.locator('[data-combi-page]').get_attribute('data-combi-page') == '2'
+            form = page.locator('#combi-manual-builder')
+            checkboxes = form.locator('input[name=pick_ids]')
+            ids = checkboxes.evaluate_all('ns=>ns.map(n=>n.value)')
+            assert len(ids) == len(set(ids))
+            checked = form.locator('[data-combi-session-selection] input:checked')
+            expected = [leg['id'] for leg in proposal['legs']]
+            assert checked.evaluate_all('ns=>ns.map(n=>n.value)') == expected
+            assert form.locator('input:checked').count() == len(expected)
+            stake = form.locator('input[name=stake]')
+            review = form.locator('.ns-market-review-bar button')
+            floor = height if width >= 1024 else page.locator('.v933-mobile-bottom-nav').bounding_box()['y']
+            assert page.evaluate('scrollY===0 && document.documentElement.scrollWidth <= document.documentElement.clientWidth')
+            for control in (stake, review):
+                box = control.bounding_box()
+                assert box['height'] >= 44 and box['y']+box['height'] <= floor, (box, floor)
+                assert control.evaluate("""e=>{const r=e.getBoundingClientRect();
+                  return e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))}""")
+            first_option = form.locator('[data-combi-options]').bounding_box()['y']
+            assert first_option < page.locator('[data-provider-proposals]').bounding_box()['y']
+            for i, leg in enumerate(proposal['legs']):
+                label = checked.nth(i).locator('..')
+                assert label.bounding_box()['y'] < first_option
+                for text in [leg['match'], leg['selection_label'], leg['bookmaker'], str(leg['odds']), leg['odds_source']]:
+                    assert text in label.inner_text()
+                assert label.locator('time[datetime]').first.get_attribute('datetime') == leg['observed_at']
+                assert checked.nth(i).get_attribute('data-combi-evidence')
+                assert checked.nth(i).get_attribute('data-combi-valid-until')
+            print('SELECTION_FIRST', width, len(expected), stake.bounding_box()['y'],
+                  review.bounding_box()['y'], checked.first.bounding_box()['y'], first_option)
+            assert not p.get('owned_preview_posts')
+            if index < 2:
+                continue
+            page.screenshot(path=str(tmp_path / ('proposal-'+str(width)+'.png')))
+            stake.fill('2,15')
+            page.keyboard.press('Tab')
+            assert review.evaluate('e=>e===document.activeElement')
+            page.keyboard.press('Tab')
+            choice = checked.first.element_handle()
+            assert choice.evaluate('e=>e===document.activeElement')
+            page.keyboard.press('Space')
+            assert checked.evaluate_all('ns=>ns.map(n=>n.value)') == expected[1:]
+            page.keyboard.press('Space')
+            assert checked.evaluate_all('ns=>ns.map(n=>n.value)') == expected
+            assert stake.input_value() == '2,15'
+            review.focus()
+            with page.expect_navigation(wait_until='networkidle'):
+                page.keyboard.press('Enter')
+            assert p['owned_preview_posts'] == ['/combinadas']
+            assert page.locator('#combi-preview').is_visible()
+            assert page.locator('#combi-preview input[name=pick_ids]').evaluate_all('ns=>ns.map(n=>n.value)') == expected
+        assert calls == (len(p['odds_attempts']), len(p['prediction_attempts']))
+        assert not errors and not p.get('unexpected_browser_requests') and before == persisted(p)
+    finally:
+        context.close()
+
+
+def test_handoff_502_then_server_recovery_and_local_expiry(customer_cohort, browser):
+    p = customer_cohort
+    url = _four_owned(p)[-1]['handoff_url']
+    before = persisted(p)
+    calls = len(p['odds_attempts']), len(p['prediction_attempts'])
+    assert b'data-combi-proposed' not in p['clients']['free'].get(url).data
+    context, page, requests, errors = open_owned_page(browser, p, url=url, assets_from_app=True)
+    try:
+        root = page.locator('#combi-manual-builder')
+        status = root.locator('[data-combi-refresh-status]')
+        selected = root.locator('[data-combi-session-selection] input:checked')
+        initial = selected.evaluate_all('ns=>ns.map(n=>[n.value,n.dataset.combiEvidence,n.dataset.combiValidUntil])')
+        assert len(initial) == 4
+        stake = root.locator('input[name=stake]')
+        stake.fill('3,12')
+        attempts = []
+        def outage(route):
+            attempts.append(route.request.method)
+            if len(attempts) == 1:
+                return route.fulfill(status=502, body='temporarily unavailable')
+            return route.fallback()
+        page.route('**/api/client/combinadas?*', outage)
+        def advance(seconds):
+            p['current'][0] += timedelta(seconds=seconds)
+            page.clock.fast_forward(seconds * 1000)
+        advance(301)
+        expect(status).to_contain_text('sin vigencia confirmada')
+        assert root.locator('[data-combi-proposed][data-combi-unconfirmed]').count() == 4
+        advance(295)
+        assert attempts == ['GET']
+        advance(6)
+        expect(status).to_contain_text('Catálogo actualizado')
+        assert attempts == ['GET','GET']
+        assert not root.locator('[data-combi-unconfirmed]').count()
+        assert selected.evaluate_all('ns=>ns.map(n=>[n.value,n.dataset.combiEvidence,n.dataset.combiValidUntil])') == initial
+        assert stake.input_value() == '3,12' and stake.evaluate('n=>n===document.activeElement')
+        assert root.locator('input[name=pick_ids]').evaluate_all('ns=>ns.length===new Set(ns.map(n=>n.value)).size')
+        # Pass the original deadline. A successful response cannot revive it.
+        page.unroute('**/api/client/combinadas?*', outage)
+        advance(4 * 3600)
+        expect(selected).to_have_count(4)
+        expect(root.locator('[data-combi-session-selection] [data-combi-expired]')).to_have_count(4)
+        expect(page.locator('[data-provider-valid-until][href]')).to_have_count(0)
+        assert not p.get('owned_preview_posts') and not p.get('unexpected_browser_requests') and not errors
+        assert before == persisted(p) and calls == (len(p['odds_attempts']), len(p['prediction_attempts']))
+    finally:
+        context.close()
+
+def test_proposal_browse_keeps_bound_legs_and_rejects_late_replay(customer_cohort):
+    from test_tipster_customer_journey import Forms, fields
+    p = customer_cohort
+    proposal = _four_owned(p, another_page=True)[-1]
+    client = p['clients']['elite']
+    before = persisted(p)
+    first = Forms(client.get(proposal['handoff_url']).get_data(as_text=True)).manual()
+    def checked(form):
+        return [(item['value'], item['data-combi-evidence'], item['data-combi-valid-until'])
+                for item in form['inputs'] if 'checked' in item and 'data-combi-proposed' in item]
+    expected = checked(first)
+    assert len(expected) == 4
+    ids = [row[0] for row in expected]
+    data = {**fields(first), 'pick_ids':ids, 'page':'2', 'stake':'2,15'}
+    second = client.post('/combinadas', data=data)
+    assert second.status_code == 200 and b'data-combi-page="2"' in second.data
+    after = Forms(second.get_data(as_text=True)).manual()
+    assert checked(after) == expected
+    assert fields(after)['stake'] == '2,15'
+    removed = {**fields(after), 'pick_ids':ids[1:], 'action':'browse', 'q':'Sin resultados'}
+    changed = client.post('/combinadas', data=removed)
+    assert changed.status_code == 200
+    assert checked(Forms(changed.get_data(as_text=True)).manual()) == expected[1:]
+    p['current'][0] += timedelta(hours=4)
+    assert b'data-combi-proposed' not in client.get(proposal['handoff_url']).data
+    expired = client.post('/combinadas', data={**fields(after), 'pick_ids':ids})
+    assert expired.status_code == 409 and b'id="combi-preview"' not in expired.data
+    assert persisted(p) == before
+
+def test_confirmed_message_retires_when_tab_outlives_quote(customer_cohort, browser):
+    p = customer_cohort
+    ctx, page, requests, errors = open_owned_page(browser, p, url='/picks', assets_from_app=True)
+    try:
+        status = page.locator('[data-combi-view=provider] [data-combi-refresh-status]')
+        p['current'][0] += timedelta(seconds=301)
+        page.clock.fast_forward(301000)
+        expect(status).to_contain_text('Pronósticos y cuotas actualizados')
+        assert page.locator('a[data-provider-valid-until][href]').count() > 0
+        # The controller defers replacement while typing. The local expiry veto
+        # still runs and must retire both links and the earlier success notice.
+        page.locator('.ns-jornada-filter-panel summary').click()
+        query = page.locator('[data-provider-service-form] input[name=q]')
+        query.fill('texto pendiente')
+        p['current'][0] += timedelta(hours=4)
+        page.clock.fast_forward(4 * 3600000)
+        expect(page.locator('[data-provider-valid-until][href]')).to_have_count(0)
+        expect(status).to_contain_text('dejado de estar disponibles')
+        assert query.input_value() == 'texto pendiente'
+        assert sum('view=provider' in req for req in requests) == 1
+        assert not errors and not p.get('unexpected_browser_requests')
+    finally:
+        ctx.close()

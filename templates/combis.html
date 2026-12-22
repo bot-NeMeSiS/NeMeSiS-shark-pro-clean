@@ -4,13 +4,13 @@
 {% from 'components/combi_match_catalogue.html' import match_catalogue %}
 {% from 'components/combi_quote_clock.html' import quote_clock_label %}
 {% block content %}
-<link rel="stylesheet" href="{{ url_for('static', filename='combinadas.css') }}?v=market-reading-1-compact-4-today-access-1">
-<script src="{{ url_for('static', filename='combinadas.js') }}?v=combi-access-boundary-1-quote-state-2" defer></script>
+<link rel="stylesheet" href="{{ url_for('static', filename='combinadas.css') }}?v=market-reading-1-compact-4-today-access-1-chosen-1">
+<script src="{{ url_for('static', filename='combinadas.js') }}?v=combi-access-boundary-1-quote-state-2-chosen-1" defer></script>
 {% set cap = center.capabilities %}
 <div class="v933-page ns-combis" data-v933-template="combis" data-combi-contract="NEMESIS-COMBI-ADVICE-V1" data-combi-as-of="{{ center.as_of|default('') }}" data-combi-page="{{ center.get('catalogue',{}).get('page',1) }}" data-combi-target="{{ request.args.get('match_id','')[:180] }}">
 {{ page_header('Combinadas', 'Borradores privados. No son apuestas ni pronósticos de SHARK.', 'target') }}
 {% include 'components/picks_workspace_nav.html' %}
-{% if form_state.entry_message and not read_failure %}<p class="ns-combi-warning" role="status">{{ form_state.entry_message }}</p>{% endif %}
+{% if form_state.entry_message and not read_failure and not form_state.proposal_legs %}<p class="ns-combi-warning" role="status">{{ form_state.entry_message }}</p>{% endif %}
 {% if error %}<p class="ns-combi-error" role="alert">{{ error }}</p>{% endif %}
 {% if request.args.get('guardado') == '1' and not read_failure %}<p role="status">Consulta tus borradores guardados abajo. No se ha colocado ninguna apuesta.</p>{% endif %}
 {% if not read_failure %}
@@ -42,16 +42,44 @@
 </form></section>
 {% endif %}
 {% if cap.can_build %}
+{% set chosen = form_state.proposal_legs %}
+{% macro alternatives() %}
 <div data-provider-proposals>{% with service=center %}{% include 'components/provider_proposals.html' %}{% endwith %}</div>
+{% endmacro %}
+{% macro review_fields() %}
+<div class="ns-combi-fields"><label>Importe simulado (€)<input name="stake" inputmode="decimal" value="{{ form_state.stake }}" maxlength="32" required></label></div>
+<div class="ns-market-review-bar"><p data-selection-count role="status">{{ form_state.selected|length }} selecciones marcadas</p><button type="submit">Revisar combinada</button><small>No coloca apuestas. Revisa cuotas y condiciones antes de decidir.</small></div>
+{% endmacro %}
+{% if not chosen %}{{ alternatives() }}{% endif %}
 <section class="ns-combi-panel">
-<form method="post" action="/combinadas" data-combi-form id="combi-manual-builder">
+<form method="post" action="/combinadas" data-combi-form id="combi-manual-builder"{% if chosen %} class="ns-chosen-builder"{% endif %}>
 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="mode" value="manual">
 <p data-combi-refresh-status role="status" hidden>Catálogo con revisión automática.</p>
-<section data-combi-session-selection hidden aria-label="Selecciones conservadas sin cambiar sus condiciones"><h3>Tus selecciones originales</h3></section>
-<div data-combi-options>{% include 'components/combi_builder_options.html' %}</div><p>Entre 2 y {{ cap.max_legs }} partidos. El importe es una simulación que eliges tú, no una recomendación de gasto.</p>
-<div class="ns-combi-fields"><label>Importe simulado (€)<input name="stake" inputmode="decimal" value="{{ form_state.stake }}" maxlength="32" required></label></div>
-<div class="ns-market-review-bar"><p data-selection-count role="status">{{ form_state.selected|length }} selecciones marcadas</p><button type="submit">Revisar combinada</button><small>No coloca apuestas. Revisa cuotas y condiciones antes de decidir.</small></div></form>
+{% if chosen %}<input type="hidden" name="selection_first" value="1"><div id="combi-review-fields" tabindex="-1">{{ review_fields() }}</div>{% endif %}
+<section data-combi-session-selection{% if not chosen %} hidden{% endif %} aria-label="Selecciones conservadas sin cambiar sus condiciones">
+<h3>{{ 'Tu selección' if chosen else 'Tus selecciones originales' }}</h3>
+{% for leg in chosen %}
+<label class="ns-combi-option">
+  <input type="checkbox" name="pick_ids" value="{{ leg.id }}" checked data-market-choice data-market-event="{{ leg.event_key }}"
+         data-combi-start="{{ leg.kickoff }}" data-combi-evidence="{{ combi_evidence(leg) }}"
+         data-combi-valid-until="{{ combi_valid_until(leg) }}" data-combi-original-shown="true" data-combi-proposed>
+  <span><strong>{{ leg.match }}</strong>
+    <span>{{ 'Doble oportunidad' if leg.market in ['DOUBLE_CHANCE','double_chance'] else 'Resultado final · 1X2' }} · {{ leg.selection_label }}</span>
+    <b>{{ leg.bookmaker }} · {{ leg.odds }}</b>
+    <small>Partido · {{ leg.kickoff|madrid_datetime_label }}</small>
+    <small>{{ leg.odds_source }} · {{ quote_clock_label(leg) }}</small>
+    <small data-combi-condition-notice>Precio al elegir · se comprobará al revisar</small>
+  </span>
+</label>
+{% endfor %}
 </section>
+{% if chosen %}<a href="#combi-review-fields">Volver al importe y revisión</a>{% endif %}
+<div data-combi-options>{% include 'components/combi_builder_options.html' %}</div>
+<p>Entre 2 y {{ cap.max_legs }} partidos. El importe es una simulación que eliges tú, no una recomendación de gasto.</p>
+{% if chosen %}<a href="#combi-review-fields">Volver al importe y revisión</a>{% else %}{{ review_fields() }}{% endif %}
+</form>
+</section>
+{% if chosen %}{{ alternatives() }}{% endif %}
 {% endif %}
 {% if cap.can_suggest %}
 <details class="ns-combi-panel"><summary>Propuesta automática a partir de pronósticos publicados</summary><h2>Propuesta automática, sin apostar</h2><p>Ordenación de pronósticos elegibles, no una predicción de acierto. Los perfiles no evitan la posibilidad de perder.</p>

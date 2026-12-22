@@ -24554,8 +24554,8 @@ def _v940_calendar_group_navigation(day_groups):
             league_anchor = f"{day_anchor}-league-{league_index}-{slug(league_name) or 'competition'}"
             league["anchor_id"] = league_anchor
             identity_key = str(league.get("key") or league.get("competition_id") or league_name)
-            league_anchors.setdefault(identity_key, league_anchor)
             league["context_label"] = f"{day['context_label']} - {league_name}"
+            league_anchors.setdefault(identity_key, (league_anchor, league["context_label"]))
             league_navigation.append({
                 "label": league_name,
                 "href": f"#{league_anchor}",
@@ -24568,9 +24568,9 @@ def _v940_calendar_group_navigation(day_groups):
             for displayed_league in section.get("leagues") or []:
                 league_name = displayed_league.get("label") or displayed_league.get("name") or "Competición"
                 identity_key = str(displayed_league.get("key") or displayed_league.get("competition_id") or league_name)
-                anchor_id = league_anchors.get(identity_key)
-                if anchor_id:
-                    displayed_league["anchor_id"] = anchor_id
+                navigation = league_anchors.get(identity_key)
+                if navigation:
+                    displayed_league["anchor_id"], displayed_league["context_label"] = navigation
         day["league_navigation"] = league_navigation
     return day_navigation
 

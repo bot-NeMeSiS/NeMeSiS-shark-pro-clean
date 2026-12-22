@@ -24,3 +24,19 @@ body.ns-app .v933-filter-tabs[data-picks-workspace-nav] > a { min-height: 45px; 
 
 .ns-market-catalogue>.ns-market-card:first-of-type{margin-top:0}
 .ns-market-controls>.ns-market-search[open]{flex-basis:100%}
+
+/* A confirmed handoff uses the same manual form and prices, ahead of the catalogue. */
+.ns-chosen-builder [data-combi-refresh-status]{margin:0 0 6px;font-size:.85rem}
+#combi-review-fields{scroll-margin-block-start:90px;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:end}
+#combi-review-fields .ns-market-review-bar{position:static;display:contents}
+#combi-review-fields .ns-combi-fields{margin:0;grid-row:2;min-width:0}
+#combi-review-fields label{font-size:.84rem;min-width:0}
+#combi-review-fields button{grid-row:2;grid-column:2;padding:8px;font-size:.88rem}
+#combi-review-fields :is(p,small){grid-column:1/-1}
+#combi-review-fields p{font-weight:700}
+.ns-chosen-builder [data-combi-session-selection]:not([hidden]){display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));column-gap:18px}
+.ns-chosen-builder [data-combi-session-selection] h3{grid-column:1/-1;margin:10px 0 0}
+.ns-chosen-builder .ns-combi-option{gap:8px;padding:8px 0;cursor:pointer;line-height:1.35;scroll-margin-block:90px}
+.ns-chosen-builder .ns-combi-option:has(input:not(:checked)){opacity:.85}
+.ns-chosen-builder .ns-combi-option b{color:var(--v933-cyan,#8bdfff)}
+.ns-chosen-builder [data-combi-condition-notice]{color:#e4d7ac}
