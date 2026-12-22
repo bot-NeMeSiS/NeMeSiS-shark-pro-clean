@@ -862,3 +862,122 @@ def test_poll_input_scope_fails_closed_and_resets_on_interruption(owned_directo,
             a.api_v934_realtime_sports()
         assert captured == [{}] and identity._directo_inputs.get() is None
     assert business_state(path) == before
+
+
+@pytest.mark.parametrize("role, route", [("anonymous", _DIRECT_POLL), ("ELITE", "/directo")])
+def test_directo_checks_all_identities_without_normalizing_absent_categories(
+        owned_directo, monkeypatch, role, route):
+    from engines import fixture_identity_read_model as identity
+    from engines.fixture_snapshot_read_model import PreparedFixtureSnapshot
+
+    a, path = _seed_details(owned_directo, monkeypatch)
+    client = client_for(owned_directo, role)
+    before = business_state(path)
+    original_category = identity._category
+    original_check = PreparedFixtureSnapshot._checked_identity
+    missing, checks = [], []
+
+    def category(value):
+        if value is None:
+            missing.append(value)
+        return original_category(value)
+
+    def check(self, row):
+        checks.append(row["id"])
+        return original_check(self, row)
+
+    monkeypatch.setattr(identity, "_category", category)
+    monkeypatch.setattr(PreparedFixtureSnapshot, "_checked_identity", check)
+    cache.invalidate_realtime_cache()
+    for _ in range(2):
+        checks.clear()
+        response = client.get(route)
+        assert response.status_code == 200 and b"af-980000021" in response.data
+        assert len(set(checks)) == 12
+    assert business_state(path) == before
+    assert len(missing) == 0
+
+
+@pytest.mark.parametrize("side", ["home", "away"])
+def test_directo_current_category_and_status_limits_still_apply(side):
+    from collections import UserDict
+    from engines import fixture_identity_read_model as identity
+    from test_local_recovery_identity_owned import row, prepared
+
+    fixture = row()
+    fixture["status_info"] = UserDict({"short": "2H", "is_live": True})
+    snapshot = prepared([fixture])
+    initial = snapshot.context_for(fixture).state
+    assert initial not in {"UNKNOWN_IDENTITY_LIMIT", "UNKNOWN_IDENTITY_CHANGED"}
+    for suffix in ("gender", "category", "age_group", "team_gender", "team_category",
+                   "team_age_group", "team_name", "team_id", "canonical_team_id"):
+        field = side + "_" + suffix
+        changed = dict(fixture, **{field: "U19" if not suffix.endswith("_id") else "987"})
+        original = dict(fixture)
+        try:
+            fixture.update(changed)
+            assert snapshot.context_for(fixture).state == "UNKNOWN_IDENTITY_CHANGED"
+            fixture[field] = True if suffix.endswith("_id") else "x" * 1025
+            assert snapshot.context_for(fixture).state == "UNKNOWN_IDENTITY_LIMIT"
+        finally:
+            fixture.clear()
+            fixture.update(original)
+    assert snapshot.context_for(fixture).state == initial
+    fixture["status_info"]["short"] = "FT"
+    assert snapshot.context_for(fixture).state == "UNKNOWN_IDENTITY_CHANGED"
+    fixture["status_info"]["status"] = fixture["status_info"]
+    assert snapshot.context_for(fixture).state == "UNKNOWN_IDENTITY_LIMIT"
+    budget = [125]
+    assert identity._identity_status({"short": "2H", "is_live": True}, budget) == {
+        "short": "2H", "is_live": True}
+    assert budget == [128]
+    with pytest.raises(identity._IdentityLimit):
+        identity._identity_status(None, budget)
+
+
+def test_directo_gap_while_preparing_removes_minute_without_moving_clocks(owned_directo, monkeypatch):
+    from test_realtime_request_read_efficiency import _freeze
+    a, path, _, _ = owned_directo
+    client = client_for(owned_directo, "ELITE")
+    mid = "af-980000021"
+    with sqlite3.connect(path) as db:
+        raw, observed = db.execute(
+            "SELECT raw_json,last_synced_at FROM matches WHERE id=?", (mid,)).fetchone()
+        anchor = datetime.fromisoformat(observed)
+        stats = anchor - timedelta(seconds=420)
+        doc = json.loads(raw)
+        doc["stats_observed_at"] = stats.isoformat()
+        db.execute("UPDATE matches SET raw_json=? WHERE id=?", (json.dumps(doc), mid))
+    before = business_state(path)
+    cache.invalidate_realtime_cache()
+    original_project = a._v991_realtime_projection
+
+    with monkeypatch.context() as m:
+        _freeze(a, m, anchor + timedelta(seconds=62))
+        first = client.get(_DIRECT_POLL)
+    assert first.status_code == 200
+    frame = next(x for x in first.get_json()["matches"] if x["id"] == mid)
+    state = frame["realtime_state"]
+    assert state["is_live"] and state["minute"] == "62"
+    assert datetime.fromisoformat(state["stats_observed_at"]) == stats
+    assert datetime.fromisoformat(state["provider_observed_at"]) == anchor
+    assert datetime.fromisoformat(state["live_valid_until_madrid"]) == anchor + timedelta(seconds=121)
+
+    # Reach projection four seconds after starting a near-expiry read.
+    # No extra ingestion, cache reset or simulated promotion of the match.
+    with monkeypatch.context() as early:
+        _freeze(a, early, anchor + timedelta(seconds=118))
+        def delayed(*args, **kwargs):
+            early.undo()
+            with monkeypatch.context() as late:
+                _freeze(a, late, anchor + timedelta(seconds=122))
+                return original_project(*args, **kwargs)
+        early.setattr(a, "_v991_realtime_projection", delayed)
+        expired = client.get(_DIRECT_POLL, headers={"If-None-Match": first.headers["ETag"]})
+    assert expired.status_code == 200 and expired.headers["ETag"] != first.headers["ETag"]
+    payload = expired.get_json()
+    assert payload["no_external_calls"] and payload["local_recovery_pending"]
+    assert payload["counts"]["stale_live"] == 1
+    assert all(x["id"] != mid for x in payload["matches"])
+    assert payload["last_safe_sync"] == first.get_json()["last_safe_sync"]
+    assert business_state(path) == before

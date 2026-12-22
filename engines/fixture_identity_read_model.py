@@ -186,7 +186,8 @@ def _team(row, side, provider):
     for key in ("gender", "category", "age_group"):
         for value in (row.get(side + "_" + key), row.get(side + "_team_" + key),
                       nested.get(key), row.get(key)):
-            category.update(_category(value)[0])
+            if value is not None:
+                category.update(_category(value)[0])
     names = [initial[1:]]
     aliases = row.get(side + "_team_aliases") or nested.get("aliases") or []
     if isinstance(aliases, str):
@@ -404,6 +405,16 @@ _KICKOFF_FIELDS = (
 _CLOCK_FIELDS = ("live_updated_at", "provider_updated_at", "last_synced_at")
 _ENTITY_LABELS = ("official_name", "display_name", "name")
 _ENTITY_SCALARS = ("gender", "category", "age_group", "provider_team_id", "canonical_team_id")
+# The field sets are closed. Build their names once, never the values or proofs.
+_STATUS_MEMBERS = (*_STATUS_KEYS, "is_finished", "is_live", "is_stale", "stale")
+_TEAM_INPUTS = tuple(
+    (side + "_team", side + "_team_entity", side + "_team_name", "_raw_" + side + "_team",
+     tuple((side + suffix, suffix.endswith("_id")) for suffix in (
+         "_team_id", "_canonical_team_id", "_gender", "_category", "_age_group",
+         "_team_gender", "_team_category", "_team_age_group")),
+     side + "_team_aliases", side + "_provider_team_ids")
+    for side in ("home", "away")
+)
 _IDENTITY_SCALAR_TYPES = frozenset((str, int, float, bool, type(None)))
 
 class _IdentityLimit(ValueError):
@@ -411,12 +422,14 @@ class _IdentityLimit(ValueError):
 
 def _identity_scalar(value, limit=256, *, identifier=False):
     kind = type(value)
+    if kind is str:
+        if len(value) > limit:
+            raise _IdentityLimit("identity scalar too long")
+        return value
     if kind not in _IDENTITY_SCALAR_TYPES:
         raise _IdentityLimit("unsupported identity scalar")
     if identifier and kind is bool:
         raise _IdentityLimit("unsupported identity identifier")
-    if isinstance(value, str) and len(value) > limit:
-        raise _IdentityLimit("identity scalar too long")
     if kind is int and value.bit_length() > 850:
         raise _IdentityLimit("identity integer too long")
     if kind is float and not isfinite(value):
@@ -475,11 +488,16 @@ def _identity_status(value, budget, path=()):
     budget[0] += 1
     if budget[0] > 128 or len(path) > 4:
         raise _IdentityLimit("status identity limit")
-    if isinstance(value, Mapping):
+    # Charge each node before the common leaf path. Custom mappings and
+    # non-string scalars still take the original validation path.
+    if type(value) is str or type(value) is bool or value is None:
+        return _identity_scalar(value, 256)
+    if type(value) is dict or isinstance(value, Mapping):
         if id(value) in path:
             raise _IdentityLimit("cyclic status identity")
-        return {key: _identity_status(value[key], budget, (*path, id(value)))
-                for key in (*_STATUS_KEYS, "is_finished", "is_live", "is_stale", "stale") if key in value}
+        child_path = (*path, id(value))
+        return {key: _identity_status(value[key], budget, child_path)
+                for key in _STATUS_MEMBERS if key in value}
     return _identity_scalar(value, 256)
 
 _directo_inputs = ContextVar("directo_json_inputs", default=None)
@@ -596,32 +614,23 @@ def project_fixture_identity(row, *, kickoff_for):
         for name in (*_KICKOFF_FIELDS, *_CLOCK_FIELDS):
             if name in row:
                 view[name] = _identity_scalar(row[name], 128)
-        for side in ("home", "away"):
-            name = side + "_team"
-            if name in row:
-                view[name] = (_identity_entity(row[name]) if isinstance(row[name], Mapping)
-                              else _identity_scalar(row[name], 1024))
-            name = side + "_team_entity"
-            if name in row:
-                view[name] = _identity_entity(row[name])
-            for suffix in ("_team_name",):
-                name = side + suffix
+        for team, entity, label, raw_label, fields, aliases, providers in _TEAM_INPUTS:
+            if team in row:
+                view[team] = (_identity_entity(row[team]) if isinstance(row[team], Mapping)
+                              else _identity_scalar(row[team], 1024))
+            if entity in row:
+                view[entity] = _identity_entity(row[entity])
+            if label in row:
+                view[label] = _identity_scalar(row[label], 1024)
+            if raw_label in row:
+                view[raw_label] = _identity_scalar(row[raw_label], 1024)
+            for name, identifier in fields:
                 if name in row:
-                    view[name] = _identity_scalar(row[name], 1024)
-            name = "_raw_" + side + "_team"
-            if name in row:
-                view[name] = _identity_scalar(row[name], 1024)
-            for suffix in ("_team_id", "_canonical_team_id", "_gender", "_category", "_age_group",
-                           "_team_gender", "_team_category", "_team_age_group"):
-                name = side + suffix
-                if name in row:
-                    view[name] = _identity_scalar(row[name], 256, identifier=suffix.endswith("_id"))
-            name = side + "_team_aliases"
-            if name in row:
-                view[name] = _identity_aliases(row[name])
-            name = side + "_provider_team_ids"
-            if name in row:
-                view[name] = _identity_provider_ids(row[name])
+                    view[name] = _identity_scalar(row[name], 256, identifier=identifier)
+            if aliases in row:
+                view[aliases] = _identity_aliases(row[aliases])
+            if providers in row:
+                view[providers] = _identity_provider_ids(row[providers])
         budget = [0]
         for name in _STATUS_FIELDS:
             if name in row:
