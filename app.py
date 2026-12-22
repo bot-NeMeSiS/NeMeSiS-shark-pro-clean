@@ -22276,6 +22276,9 @@ def _v991_realtime_projection(summary, *, lane=None, query=None, _include_recove
         return _v991_project_frames(summary, lane, query, _include_recovery_poll, _v991_frame_source)
     if (has_request_context() and request.endpoint == "api_v934_realtime_sports"
             and request.args.get("consumer") == "directo-v2" and request.args.get("scope") == "matches"):
+        # The GET owns its bounded input scope from preparation through projection.
+        if request.method == 'GET':
+            return _v991_project_frames(summary, lane, query, _include_recovery_poll, _v991_frame_source)
         with _v991_compact_directo_inputs():
             return _v991_project_frames(summary, lane, query, _include_recovery_poll, _v991_frame_source)
     return _v991_project_frames(summary, lane, query, _include_recovery_poll,
@@ -31616,7 +31619,7 @@ def api_v934_realtime_sports():
     if scope not in {"all", "matches", "live", "picks", "odds"}:
         scope = "all"
     if request.method == 'GET' and request.args.get('scope') == 'matches' and request.args.get('consumer') == 'directo-v2':
-        with _reuse_observation_inputs():
+        with _reuse_observation_inputs(), _v991_compact_directo_inputs():
             snapshot = get_v934_realtime_context()
     elif request.method == 'GET' and 'consumer' not in request.args and scope == 'all':
         # Reparse bounded native inputs only during this GET. No decision,

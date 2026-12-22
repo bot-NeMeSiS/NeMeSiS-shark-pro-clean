@@ -20,16 +20,22 @@ def _aware(value):
 def _own_kickoff(row):
     return _aware(row.get("kickoff_iso")) if isinstance(row,dict) else None
 
+def _within_recovery_window(row, now):
+    kickoff = _own_kickoff(row)
+    if kickoff is None:
+        return False
+    try:
+        elapsed = now.astimezone(timezone.utc) - kickoff.astimezone(timezone.utc)
+    except (ValueError, OverflowError):
+        return False
+    return timedelta(0) <= elapsed <= timedelta(hours=3)
+
 def _pending_observation(row,now):
     if not isinstance(row,dict) or not is_match_complete(row):
         return False
-    kickoff=_own_kickoff(row)
-    if kickoff is None:
+    if not _within_recovery_window(row, now):
         return False
     current=now.astimezone(timezone.utc)
-    elapsed=current-kickoff.astimezone(timezone.utc)
-    if not timedelta(0) <= elapsed <= timedelta(hours=3):
-        return False
     observed=None
     for field in ("live_updated_at","provider_updated_at","last_synced_at"):
         value=row.get(field)
@@ -64,6 +70,10 @@ def local_recovery_poll_rows(rows, *, now, fixture_snapshot=None):
         if requested.get(id(row)) is not row:
             continue
         if basis not in {"CANONICAL_COMPETITION","PROVIDER_NATIVE_FIXTURE"}:
+            continue
+        # Only reject here, after the complete selection and its final-state
+        # veto. Recheck the window after ownership before authorizing a poll.
+        if not _within_recovery_window(row, now):
             continue
         if verify_native_fixture_owner(row,kickoff_for=_own_kickoff) is None:
             continue
