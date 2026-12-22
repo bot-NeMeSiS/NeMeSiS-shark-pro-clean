@@ -48,7 +48,7 @@
 {% endmacro %}
 {% macro review_fields() %}
 <div class="ns-combi-fields"><label>Importe simulado (€)<input name="stake" inputmode="decimal" value="{{ form_state.stake }}" maxlength="32" required></label></div>
-<div class="ns-market-review-bar"><p data-selection-count role="status">{{ form_state.selected|length }} selecciones marcadas</p><button type="submit">Revisar combinada</button><small>No coloca apuestas. Revisa cuotas y condiciones antes de decidir.</small></div>
+<div class="ns-market-review-bar"><p data-selection-count role="status">{{ form_state.selected|length }} selecciones marcadas</p><button type="submit" form="combi-manual-builder">Revisar combinada</button><small>No coloca apuestas. Revisa cuotas y condiciones antes de decidir.</small></div>
 {% endmacro %}
 {% if not chosen %}{{ alternatives() }}{% endif %}
 <section class="ns-combi-panel">
