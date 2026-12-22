@@ -1,10 +1,11 @@
 """Owned counterexample for shared allocation; no provider transport."""
+from datetime import datetime, timedelta, timezone
 import sqlite3
 import pytest
 from engines import api_football_account_control as account_control
 from engines import api_usage_guard_engine as usage
 from test_api_football_predictions import subject, sync, response, NOW, db
-from test_api_football_account_control import headers
+from test_api_football_account_control import headers, receipt
 
 @pytest.fixture
 def allocated(subject,monkeypatch):
@@ -68,13 +69,22 @@ def test_numeric_capacity_still_caps_shared_demand(allocated,capacity,expected):
         p=account_control.adaptive_allocation(c,{"API_FOOTBALL_KEY":"owned-allocation-credential"},later)
     assert p["shared"]==expected
 
-def test_missing_or_expired_capacity_does_not_expand(allocated):
-    value,account,reserve=allocated
-    with sqlite3.connect(value[0]) as c:
-        assert account_control.adaptive_allocation(c,{},NOW)["shared"]==600
-        later=NOW+__import__("datetime").timedelta(seconds=901)
-        stale=account_control.adaptive_allocation(c,{"API_FOOTBALL_KEY":"owned-allocation-credential"},later)
-    assert stale["mode"]=="UNKNOWN_LEGACY_CAPTURE" and stale["shared"]==600
+@pytest.mark.parametrize("second, expected", [
+    (58, "UNKNOWN_LEGACY_CAPTURE"),     # 23:59:59 UTC, same day but expired
+    (59, "UNKNOWN_LEGACY_ALLOCATION"),  # 00:00:00 UTC, no allocation for the new day
+])
+def test_missing_or_expired_capacity_does_not_expand(db, second, expected):
+    captured = datetime(2026, 12, 21, 23, 44, second, tzinfo=timezone.utc)
+    env = {"API_FOOTBALL_KEY": "owned-allocation-credential"}
+    account = account_control.Account(db, env["API_FOOTBALL_KEY"], clock=captured.timestamp)
+    receipt(account, captured.timestamp(), remaining=7499)
+    with sqlite3.connect(db) as c:
+        assert account_control.adaptive_allocation(c, {}, captured)["shared"] == 600
+        current = account_control.adaptive_allocation(c, env, captured + timedelta(seconds=900))
+        assert current["mode"] == account_control.VERIFIED_CAPACITY
+        stale = account_control.adaptive_allocation(c, env, captured + timedelta(seconds=901))
+    assert stale["mode"] == expected
+    assert stale["shared"] == 600 and stale["feature"] == 60
 
 def test_not_due_forecast_adds_no_reservation_or_transport(allocated):
     value,account,reserve=allocated
