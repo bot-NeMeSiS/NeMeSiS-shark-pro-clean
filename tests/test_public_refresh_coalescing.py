@@ -981,3 +981,93 @@ def test_directo_gap_while_preparing_removes_minute_without_moving_clocks(owned_
     assert all(x["id"] != mid for x in payload["matches"])
     assert payload["last_safe_sync"] == first.get_json()["last_safe_sync"]
     assert business_state(path) == before
+
+
+@pytest.mark.parametrize("noise,expected", [
+    ("old-live", True), ("missing-iso", True), ("unconfirmed", False),
+])
+def test_visible_fixture_keeps_its_minute_opportunity_in_a_full_window(
+        owned_directo, monkeypatch, noise, expected):
+    """Exercise the real GET and minute admission with a local tracker double."""
+    from engines import live_minute_cadence as cadence
+    a, path, _, _ = owned_directo
+    client = client_for(owned_directo, "ELITE")
+    mid = "af-980000021"
+    now = datetime.now(a.TZ).replace(microsecond=0)
+    ancient = now - timedelta(days=2)
+    old = noise == "old-live"
+    with sqlite3.connect(path) as db:
+        if old and not any(r[1] == "status_short" for r in db.execute("PRAGMA table_info(matches)")):
+            db.execute("ALTER TABLE matches ADD COLUMN status_short TEXT")
+        if not expected:
+            db.execute("UPDATE matches SET kickoff_iso='', status='NS', raw_json='{}' WHERE id=?", (mid,))
+        # Old live flags precede the subject in the live query. Date/time-only
+        # subjects precede it in the nearby query on the standard App schema.
+        db.executemany("""INSERT INTO matches
+            (rowid,id,match_date,match_time,kickoff_iso,status,updated_at,last_synced_at,
+             home_team,away_team,competition_name,source)
+            VALUES(?,?,?,?,?,?,?,?,'Madrid','Barcelona','La Liga','api_football_live')""",
+            ((-i if old else i + 1000, f"older-{i}", (ancient if old else now).date().isoformat(),
+              now.strftime("%H:%M"), ancient.isoformat() if old else "", "2H" if old else "NS",
+              ancient.isoformat(), ancient.isoformat()) for i in range(1, 601)))
+    cache.invalidate_realtime_cache()
+    initial = business_state(path)
+    route = "/api/realtime/sports?scope=matches&consumer=directo-v2"
+
+    def visible():
+        response = client.get(route)
+        assert response.status_code == 200
+        data = response.get_json()
+        assert data["no_external_calls"]
+        return [r["realtime_state"]["provider_observed_at"] for r in data["matches"]
+                if r["id"] == mid and r["realtime_state"]["is_live"]]
+
+    before = visible()
+    assert len(before) == int(expected)
+    slot = now.astimezone(timezone.utc).replace(minute=5 * (now.minute // 5))
+    assert cadence.claim_sports_minute(str(path), now=slot)["state"] == "FULL_ROUND"
+    monkeypatch.setattr(cadence, "utc_now", lambda: slot + timedelta(minutes=1))
+    attempts = []
+
+    def tracker(db_path, **options):
+        attempts.append(options)
+        return {"ok": True, "status": "NO_DATA", "external_calls": 0, "fixtures_count": 0}
+
+    monkeypatch.setattr(a, "sync_api_football_live_tracker", tracker)
+    with a.app.test_request_context("/api/automation/sports/sync", method="POST"):
+        result = a.bounded_sports_sync(cadence_profile="minute_v1")
+        duplicate = a.bounded_sports_sync(cadence_profile="minute_v1")
+    assert result["sports_cadence"]["state"] == "LIVE_ONLY"
+    assert duplicate["sports_cadence"]["state"] == "DUPLICATE"
+    assert result["window_before"]["complete_cached_matches"] <= 600
+    assert result["window_before"]["live_refresh_priority"] is expected
+    assert attempts == ([{"scheduled_minute": True, "force": False, "deep_limit": 0}] if expected else [])
+    assert result["processed"] == result["external_calls"] == 0
+    assert visible() == before and business_state(path) == initial
+
+
+def test_minute_window_keeps_first_subject_and_full_round_order(owned_directo, monkeypatch):
+    a, _, _, _ = owned_directo
+    now = datetime.now(a.TZ)
+    old = now - timedelta(days=3)
+    rows = [{"id": str(i), "home_team": "Madrid", "away_team": "Barcelona",
+             "competition_name": "La Liga", "source": "api_football_live", "status": "2H",
+             "kickoff_iso": old.isoformat(), "match_date": old.date().isoformat(),
+             "last_synced_at": old.isoformat()} for i in range(600)]
+    newer = dict(rows[0], kickoff_iso=(now - timedelta(minutes=45)).isoformat(),
+                 match_date=now.date().isoformat(), last_synced_at=now.isoformat())
+    near = [newer]
+    queries = []
+    def read(query, params):
+        queries.append(query)
+        return rows if "status_short" in query else near
+    monkeypatch.setattr(a, "_sports_window_rows", read)
+    # A later row with the same identity cannot replace its first observation.
+    assert not a.sports_sync_window_state(minute_profile=True)["live_refresh_priority"]
+    near.append(dict(newer, id="distinct"))
+    full = a.sports_sync_window_state()
+    light = a.sports_sync_window_state(minute_profile=True)
+    assert full["complete_cached_matches"] == light["complete_cached_matches"] == 600
+    assert not full["live_refresh_priority"] and light["live_refresh_priority"]
+    assert full["live_refresh_required"] and light["live_refresh_required"]
+    assert len(queries) == 6 and all("LIMIT 600" in query for query in queries)
