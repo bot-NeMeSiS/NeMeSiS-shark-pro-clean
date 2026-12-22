@@ -12,15 +12,27 @@ class Controls(HTMLParser):
         self.links=[]
         self.inputs={}
         self.auth_secondary=False
+        self.in_auth=False
+        self.auth_forms=0
     def handle_starttag(self,tag,attrs):
         attrs=dict(attrs)
         if tag in {"footer","aside"} and {"v1000-auth-secondary","auth-side"}.intersection(attrs.get("class","").split()):
             self.auth_secondary=True
         if tag=="a" and self.auth_secondary: self.links.append(attrs.get("href",""))
-        if tag=="input" and attrs.get("name"):
+        # The language preference form has its own next and CSRF fields.
+        # Submit only controls belonging to the login or registration POST.
+        if tag=="form":
+            self.in_auth=attrs.get("action") in {"/cliente-login","/registro"}
+            if self.in_auth:
+                assert attrs.get("method","").lower()=="post"
+                self.auth_forms+=1
+        if self.in_auth and tag=="input" and attrs.get("name"):
+            if attrs["name"]=="next":
+                assert "next" not in self.inputs
             self.inputs[attrs["name"]]=attrs.get("value","")
 
     def handle_endtag(self,tag):
+        if tag=="form": self.in_auth=False
         if tag in {"footer","aside"}: self.auth_secondary=False
 
 
@@ -28,6 +40,7 @@ def controls(response):
     assert response.status_code==200
     result=Controls()
     result.feed(response.get_data(as_text=True))
+    assert result.auth_forms==1 and "next" in result.inputs
     return result
 
 

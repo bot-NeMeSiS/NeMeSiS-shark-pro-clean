@@ -1,4 +1,4 @@
-"""Owned App proof: Admin form is independent of catalogue initialization."""
+"""Owned App coverage of Admin and client login recovery."""
 from html.parser import HTMLParser
 import pytest
 from test_v1000_auth_layout_browser import auth_server
@@ -120,3 +120,125 @@ def test_recovery_keyboard_and_layout_on_real_owned_server(auth_server, width):
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 2')
         assert not external
         context.close(); browser.close()
+
+
+@pytest.mark.parametrize('path, target, wanted', [
+    ('/cliente-login', '/picks', '/picks'),
+    ('/entrar', '/calendario', '/calendario'),
+    ('/login', '/combinadas', '/combinadas'),
+    ('/cliente-login', '//outside.invalid', '/app'),
+    ('/cliente-login', '/admin/users', '/app'),
+    ('/cliente-login', '/picks?private=owned-private', '/app'),
+    ('/cliente-login', '/logout', '/app'),
+])
+def test_client_html_recovery_preserves_only_an_internal_destination(auth_server, path, target, wanted):
+    from urllib.parse import urlsplit, parse_qs
+    a, _, _, users, password, _ = auth_server
+    first = a.app.test_client()
+    stale = inspect(first.get('/cliente-login')).fields['csrf_token']
+    client = a.app.test_client()
+    rejected = client.post(path, data={'csrf_token':stale, 'login':'owned-private',
+        'password': password, 'next':target, 'remember_device':'1'}, headers={'Accept':'text/html'})
+    assert rejected.status_code == 403 and rejected.mimetype == 'text/html'
+    assert 'no-store' in rejected.headers['Cache-Control']
+    html = rejected.get_data(as_text=True)
+    assert 'Abrir un nuevo formulario' in html
+    assert all(value not in html for value in (stale,'owned-private',password,'outside.invalid'))
+    doc = inspect(rejected)
+    assert not {'login','password','remember_device','next'} & doc.fields.keys()
+    link, = [h for h in doc.links if h and h.startswith('/cliente-login?next=')]
+    assert parse_qs(urlsplit(link).query) == {'next':[wanted]}
+    with client.session_transaction() as state:
+        assert not state.get('user_id') and not state.get('auth_session_id')
+    opened = client.get(link)
+    # The independent language form also has a next field. Only inspect the login submission.
+    class LoginFields(Form):
+        in_login = False
+
+        def handle_starttag(self, tag, attrs):
+            if tag == 'form':
+                self.in_login = dict(attrs).get('action') == '/cliente-login'
+            elif self.in_login:
+                super().handle_starttag(tag, attrs)
+
+        def handle_endtag(self, tag):
+            if tag == 'form':
+                self.in_login = False
+
+    form = LoginFields()
+    form.feed(opened.get_data(as_text=True))
+    assert opened.status_code == 200 and form.fields['csrf_token'] != stale
+    assert form.fields['next'] == wanted and not form.fields['login'] and not form.fields['password']
+    if target == '/picks':
+        response = client.post('/cliente-login', data={'login': users['client']['email'],
+            'password':password, 'csrf_token': form.fields['csrf_token'], 'next':form.fields['next']})
+        assert response.status_code == 302 and response.headers['Location'] == wanted
+        with client.session_transaction() as state:
+            assert state['user_id'] == users['client']['id']
+
+
+def test_client_recovery_keeps_json_api_and_other_forms(auth_server):
+    a, *_ = auth_server
+    client = a.app.test_client()
+    for path in ('/cliente-login', '/api/unknown-client-recovery'):
+        response = client.post(path, json={'csrf_token':'owned-invalid'})
+        assert response.status_code == 403 and response.get_json()['error']=='csrf_required'
+    for path,accept in (('/registro','text/html'),('/cliente-login','application/json')):
+        response = client.post(path, data={'csrf_token':'owned-invalid'},headers={'Accept':accept})
+        assert response.status_code == 403 and response.mimetype=='text/plain'
+        assert 'Abrir un nuevo formulario' not in response.get_data(as_text=True)
+
+
+@pytest.mark.parametrize('width,height,js,locale,label', [
+    (320, 640, False, 'es-ES', 'Abrir un nuevo formulario'),
+    (390, 844, True, 'en-US', 'Open a new form'),
+    (1360, 638, True, 'fr-FR', 'Ouvrir un nouveau formulaire'),
+])
+def test_client_recovery_keyboard_single_fresh_get(auth_server, tmp_path, width, height, js, locale, label):
+    import os
+    from urllib.parse import urlsplit
+    from playwright.sync_api import sync_playwright
+    _a, _db, origin, *_ = auth_server
+    external, documents = [], []
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.environ.get('NEMESIS_QA_CHROMIUM') or pw.chromium.executable_path)
+        context = browser.new_context(viewport={'width': width, 'height': height},
+                                      locale=locale, java_script_enabled=js, reduced_motion='reduce', service_workers='block')
+        def boundary(route):
+            request = route.request
+            if request.url.startswith(origin + '/'):
+                if request.resource_type=='document':
+                    documents.append((request.method,urlsplit(request.url).path))
+                return route.continue_()
+            external.append(request.method)
+            return route.abort()
+        context.route('**/*', boundary)
+        try:
+            page = context.new_page()
+            assert page.goto(origin+'/cliente-login?next=/picks').status == 200
+            form = page.locator('form[action="/cliente-login"]')
+            form.locator('input[name=login]').fill('owned-private')
+            form.locator('input[name=password]').fill('owned-password')
+            context.clear_cookies()
+            with page.expect_navigation() as denied:
+                form.locator('button[type=submit]').click()
+            assert denied.value.status == 403
+            assert denied.value.headers['content-language'] == locale[:2]
+            link = page.get_by_role('link', name=label, exact=True)
+            link.focus()
+            assert link.evaluate('el=>el===document.activeElement')
+            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+            assert link.bounding_box()['y']+link.bounding_box()['height'] < height-60
+            page.screenshot(path=str(tmp_path/'recovery.png'))
+            with page.expect_navigation() as fresh:
+                page.keyboard.press('Enter')
+            assert fresh.value.status == 200
+            assert form.locator('input[name=csrf_token]').input_value()
+            assert form.locator('input[name=next]').input_value() == '/picks'
+            assert not form.locator('input[name=login]').input_value()
+            assert not form.locator('input[name=password]').input_value()
+            assert documents==[('GET','/cliente-login'),('POST','/cliente-login'),('GET','/cliente-login')]
+            assert not external
+        finally:
+            context.close()
+            browser.close()

@@ -1,5 +1,14 @@
 {
   "platform_refinement": {
+    "Acceso de cliente": {"en": "Customer login", "fr": "Accès client"},
+    "Vuelve a iniciar sesión": {"en": "Sign in again", "fr": "Reconnectez-vous"},
+    "No hemos podido validar el formulario. Abre uno nuevo y vuelve a introducir tus datos.": {"en": "We couldn’t validate the form. Open a new one and enter your details again.", "fr": "Nous n’avons pas pu valider le formulaire. Ouvrez-en un nouveau et saisissez à nouveau vos identifiants."},
+    "Abrir un nuevo formulario": {"en": "Open a new form", "fr": "Ouvrir un nouveau formulaire"},
+    "Volver al inicio": {"en": "Back to home", "fr": "Retour à l’accueil"},
+    "Tu jornada de fútbol": {"en": "Your matchday", "fr": "Votre journée de foot"},
+    "Sigue a tus equipos, consulta los resultados y vuelve a tus favoritos.": {"en": "Follow your teams, check scores and revisit your favourites.", "fr": "Suivez vos équipes, consultez les scores et retrouvez vos favoris."},
+    "Mostrar contraseña": {"en": "Show password", "fr": "Afficher le mot de passe"},
+    "Desmarca esta opción si compartes el equipo.": {"en": "Uncheck this on a shared device.", "fr": "Décochez cette option sur un appareil partagé."},
     "Grandes partidos de hoy": {"en": "Today’s big matches", "fr": "Les grandes affiches du jour"},
     "No hay partidos destacados para hoy. Consulta la agenda completa.": {"en": "No featured matches today. See the full schedule.", "fr": "Aucun match à la une aujourd’hui. Consultez le calendrier complet."},
     "Consulta la agenda completa por ligas y fechas.": {"en": "Browse the full schedule by league and date.", "fr": "Consultez le calendrier complet par ligue et par date."},

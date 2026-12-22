@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block head_extra %}{{ super() }}
+<link rel="stylesheet" href="{{ url_for('static', filename='v1000-auth-layout.css') }}?v=1">
+<link rel="stylesheet" href="{{ url_for('static', filename='client-access.css') }}?v=1">
+{% endblock %}
+{% block content %}
+<section class="v1000-auth-layout" data-auth-layout="v1000" data-client-recovery>
+  <div class="card auth-card v1000-auth-card" role="region" aria-labelledby="client-recovery-title">
+    <header class="v1000-auth-heading">
+      <div class="kicker">{{ ui('Acceso de cliente') }}</div>
+      <h1 id="client-recovery-title">{{ ui('Vuelve a iniciar sesión') }}</h1>
+    </header>
+    <p>{{ ui('No hemos podido validar el formulario. Abre uno nuevo y vuelve a introducir tus datos.') }}</p>
+    <a class="btn" href="{{ recovery_url }}">{{ ui('Abrir un nuevo formulario') }}</a>
+    <a class="small" href="/">{{ ui('Volver al inicio') }}</a>
+  </div>
+</section>
+{% endblock %}

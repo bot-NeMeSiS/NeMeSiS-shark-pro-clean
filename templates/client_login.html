@@ -2,15 +2,17 @@
 {% from "partials/brand_logo.html" import nemesis_brand %}
 {% block head_extra %}{{ super() }}
 <link rel="stylesheet" href="{{ url_for('static', filename='v1000-auth-layout.css') }}?v=1" data-auth-layout-styles="1">
+<link rel="stylesheet" href="{{ url_for('static', filename='client-access.css') }}?v=1">
+<script defer src="{{ url_for('static', filename='client-access.js') }}?v=1"></script>
 {% endblock %}
 {% block content %}
 {% set selected = (data.selected_plan or request.args.get('plan') or '')|upper %}
 {% set next_url = data.next_url or '/app' %}
 <section class="v1000-auth-layout" data-auth-layout="v1000" data-auth-mode="client" data-v827-template="client_login" data-v828-template="client_login" data-v829-template="client_login" data-v830-template="client_login" data-v832-template="client_login" data-v833-template="client_login" data-v836-template="client_login" data-v837-template="client_login" data-v826-template="client_login" data-v816-template="client_login" data-v817-template="client_login" data-v819-template="client_login" data-v820-template="client_login">
-  <div class="v1000-auth-language">{% include 'partials/language_selector.html' %}</div>
   <aside class="v1000-auth-identity" aria-label="NeMeSiS SHARK PRO">
     {{ nemesis_brand('/', 'auth') }}
-    <p>{{ ui('Accede a tu cuenta NeMeSiS.') }}</p>
+    <p>{{ ui('Tu jornada de fútbol') }}</p>
+    <span>{{ ui('Sigue a tus equipos, consulta los resultados y vuelve a tus favoritos.') }}</span>
   </aside>
   <form class="card auth-card v1000-auth-card" method="post" action="/cliente-login" autocomplete="on">
     <header class="v1000-auth-heading">
@@ -19,21 +21,34 @@
       {% if selected in ['PRO','ELITE'] %}<p>{{ ui('Guardamos tu plan elegido. Al entrar volverás a membresías para continuar con Stripe.') }}</p>{% endif %}
     </header>
     {% if selected in ['PRO','ELITE'] %}<div class="v785-selected-mini"><strong>{{ selected }}</strong><span>{{ ui("Vuelves al pago tras entrar.") }}</span></div>{% endif %}
-    {% if error %}<p class="notice danger">{{ ui(error) }}</p>{% endif %}
+    {% if error %}<p class="notice danger" role="alert">{{ ui(error) }}</p>{% endif %}
     <input type="hidden" name="next" value="{{ next_url }}">
     <input type="hidden" name="plan" value="{{ selected }}">
-    <div class="field"><label for="client-login-user">{{ ui("Email o nombre de usuario") }}</label><input id="client-login-user" name="login" autocomplete="username" required></div>
-    <div class="field"><label for="client-login-password">{{ ui("Contraseña") }}</label><input id="client-login-password" type="password" name="password" autocomplete="current-password" required></div>
+    <div class="field"><label for="client-login-user">{{ ui("Email o nombre de usuario") }}</label>
+      <div class="ns-login-entry">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2"/></svg>
+        <input id="client-login-user" name="login" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+      </div>
+    </div>
+    <div class="field"><label for="client-login-password">{{ ui("Contraseña") }}</label>
+      <div class="ns-login-entry">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="3"/><path d="M7 10V7a5 5 0 0 1 10 0v3M12 14v3"/></svg>
+        <input id="client-login-password" type="password" name="password" autocomplete="current-password" required>
+        <button type="button" class="ns-login-eye" aria-label="{{ ui('Mostrar contraseña') }}" aria-pressed="false" aria-controls="client-login-password" hidden>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="ns-login-slash" d="M3 3l18 18"/></svg>
+        </button>
+      </div>
+    </div>
     <label class="small auth-session-choice" for="client-remember-device"><input id="client-remember-device" type="checkbox" name="remember_device" value="1" aria-describedby="client-session-help" checked><span>{{ ui('Mantener sesión en este dispositivo') }}</span></label>
-    <p class="small" id="client-session-help">{{ ui('Se conserva durante el plazo de seguridad. Puedes salir en cualquier momento; desmárcalo en un equipo compartido.') }}</p>
-    <button class="v933-action is-primary" type="submit">{{ ui('Entrar y seguir con {plan}', plan=selected) if selected in ['PRO','ELITE'] else ui('Entrar') }}</button>
+    <p class="small" id="client-session-help">{{ ui('Desmarca esta opción si compartes el equipo.') }}</p>
+    <button class="v933-action is-primary" type="submit">{{ ui('Entrar y seguir con {plan}', plan=selected) if selected in ['PRO','ELITE'] else ui('Entrar') }}<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></button>
     <a class="small" href="/forgot-password">{{ ui("He olvidado mi contraseña") }}</a>
     <footer class="v1000-auth-secondary">
-      <h2>{{ ui("Nuevo cliente") }}</h2>
-      <p class="small">{{ ui('Crea tu cuenta y volverás al plan {plan} para continuar.', plan=selected) if selected in ['PRO','ELITE'] else ui('Crea tu cuenta gratuita y empieza a seguir tus partidos favoritos.') }}</p>
+      {% if selected in ['PRO','ELITE'] %}<p class="small">{{ ui('Crea tu cuenta y volverás al plan {plan} para continuar.', plan=selected) }}</p>{% endif %}
       <a class="btn" href="/registro{% if selected in ['PRO','ELITE'] %}?plan={{ selected }}&next={{ next_url|urlencode }}{% elif data.next_url and ('next' in request.args or 'next' in request.form) %}?next={{ data.next_url|urlencode }}{% endif %}">{{ ui('Crear cuenta y seguir' if selected in ['PRO','ELITE'] else 'Crear cuenta') }}</a>
       <a class="small" href="/membresias">{{ ui("Ver planes y precios") }}</a>
     </footer>
   </form>
+  <div class="v1000-auth-language">{% include 'partials/language_selector.html' %}</div>
 </section>
 {% endblock %}
