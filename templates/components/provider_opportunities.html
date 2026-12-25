@@ -13,10 +13,11 @@
           <time datetime="{{ forecast.kickoff }}">{{ forecast.kickoff|madrid_datetime_label }}</time>
         </div>
         <h3>
-          {% if item.quotes %}<a href="{{ item.match_url }}">{% endif %}
+          <a href="{{ item.match_url }}">
           <span class="ns-fixture-team"><b aria-hidden="true">1</b><span>{{ forecast.home }}</span></span>
           <span class="ns-fixture-team"><b aria-hidden="true">2</b><span>{{ forecast.away }}</span></span>
-          {% if item.quotes %}</a>{% endif %}
+          {% if not item.quotes %}<small><u>Ver partido</u></small>{% endif %}
+          </a>
         </h3>
         <span class="ns-prediction-source">Predicción de API-Football</span>
       </header>
@@ -38,7 +39,7 @@
         {% if item.quotes|length > 1 %}<details><summary>Otras casas ({{ item.quotes|length - 1 }}{% if item.books_truncated %}+{% endif %})</summary>
         {% for other in item.quotes[1:] %}<p>{{ other.bookmaker }} · {{ other.odds }}<br><small>{{ quote_clock_label(other) }} · {{ other.odds_source }}</small><br><a href="{{ other.handoff_url }}" data-provider-valid-until="{{ other.valid_until }}" data-provider-start="{{ other.kickoff }}">Elegir {{ other.bookmaker }}</a></p>{% endfor %}</details>{% endif %}
       {% else %}
-        <div class="ns-quote-pending"><span>Sin cuota vigente confirmada</span><a href="{{ item.match_url }}">Ver partido</a></div>
+        <div class="ns-quote-pending"><span>Sin cuota vigente confirmada</span></div>
       {% endif %}
       <details data-provider-original-advice><summary>Datos y consejo del proveedor</summary>
         <dl class="ns-match-odds" aria-label="Porcentajes originales de API-Football">

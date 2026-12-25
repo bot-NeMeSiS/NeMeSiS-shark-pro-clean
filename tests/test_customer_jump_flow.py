@@ -499,7 +499,10 @@ def test_card_team_market_and_original_price(browser, customer_cohort, tmp_path,
             assert page.goto('http://jornada-owned.test/picks').status == 200
         expect(first.locator('.ns-quote-pending')).to_be_visible()
         assert first.locator('a').count() == 1
-        assert first.locator('a').get_attribute('href') == '/match/'+mid
+        match_link = first.locator('h3').get_by_role('link')
+        assert match_link.get_attribute('href') == '/match/'+mid
+        expect(match_link).to_contain_text('Ver partido')
+        expect(match_link).to_contain_text('Club Atlético')
         assert not first.locator('a[data-provider-valid-until]').count()
         page.screenshot(path=str(tmp_path/f'unquoted-{width}.png'))
         assert calls == (len(p['odds_attempts']), len(p['prediction_attempts']))
