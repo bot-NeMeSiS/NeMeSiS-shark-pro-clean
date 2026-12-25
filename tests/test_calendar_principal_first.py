@@ -187,3 +187,38 @@ def test_rendered_league_context_survives_back(customer_cohort, browser, width, 
     finally:
         context.close()
     assert before == (len(p['odds_attempts']), len(p['prediction_attempts']))
+
+
+def test_context_does_not_move_a_pressed_match_link(customer_cohort, browser):
+    from playwright.sync_api import expect
+    p = customer_cohort
+    seed_calendar(p)
+    ctx, page, requests, errors = open_owned_page(
+        browser, p, url='/calendario?lane=today', width=320, height=680,
+        assets_from_app=True, native_clock=True)
+    try:
+        position = page.locator('[data-v940-position]')
+        expect(position).to_be_hidden()
+        link = page.locator('details[open] [data-v934-match-card] .v933-match-card-actions a[href^="/match/"]').first
+        # Reproduce an automatic scroll and pointer focus within one frame.
+        # Let both the intersection and the scroll callbacks run before release.
+        movement = link.evaluate("""async a => {
+            window.scrollTo({top: Math.max(180, scrollY+a.getBoundingClientRect().top-470), behavior:'instant'});
+            const y = a.getBoundingClientRect().top;
+            a.dispatchEvent(new PointerEvent('pointerdown', {pointerId:8, isPrimary:true, bubbles:true}));
+            a.focus({preventScroll:true});
+            const focused = a.getBoundingClientRect().top;
+            await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+            const held = a.getBoundingClientRect().top;
+            a.dispatchEvent(new PointerEvent('pointerup', {pointerId:8, bubbles:true}));
+            return [y, focused, held];
+        }""")
+        assert max(movement) - min(movement) < 1, movement
+        expect(position).to_be_visible()
+        original = link.get_attribute('href')
+        with page.expect_navigation(wait_until='domcontentloaded', timeout=10000) as navigation:
+            link.click()
+        assert navigation.value.status == 200 and page.url.endswith(original)
+        assert not errors and not p.get('unexpected_browser_requests')
+    finally:
+        ctx.close()

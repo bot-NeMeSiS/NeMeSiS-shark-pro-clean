@@ -101,6 +101,10 @@
     if (wasFocused) { node.setAttribute('tabindex','-1'); node.focus({preventScroll:true}); }
   }
   function retireOffer(link, reason) {
+    // Remove the positive label even if the browser lacks CSS :has().
+    const quote = link.closest('.ns-jornada-quote');
+    const current = quote && quote.querySelector('.ns-quote-current');
+    if (current) current.remove();
     link.removeAttribute('href');
     link.setAttribute('aria-disabled','true');
     link.classList.remove('is-primary','is-blue');

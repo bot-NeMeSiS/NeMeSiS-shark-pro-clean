@@ -126,8 +126,28 @@
 
   const visibleSections = new Set();
   let contextFrame = null;
+  // Updating the position row changes the height of the calendar. Do not
+  // move a match link between pointerdown, focus and the native click.
+  let pressedLink = null;
+  root.addEventListener("pointerdown", (event) => {
+    if (event.isPrimary && event.target instanceof Element &&
+        event.target.closest("[data-v934-match-card] a")) pressedLink = {pointerId: event.pointerId};
+  }, true);
+  function releaseLink(event) {
+    if (pressedLink === null || (event.type !== "blur" && pressedLink.pointerId !== event.pointerId)) return;
+    const press = pressedLink;
+    window.requestAnimationFrame(() => {
+      if (pressedLink !== press) return;
+      pressedLink = null;
+      paintPosition();
+    });
+  }
+  window.addEventListener("pointerup", releaseLink, true);
+  window.addEventListener("pointercancel", releaseLink, true);
+  window.addEventListener("blur", releaseLink);
   function paintPosition() {
     contextFrame = null;
+    if (pressedLink !== null) return;
     // A fully visible folded summary must not outrank the open league at the top.
     let target = null;
     let distance = Infinity;
@@ -160,7 +180,7 @@
     root.addEventListener("toggle", paintPosition, true);
   }
   window.addEventListener("scroll", () => {
-    if (positionRow && window.scrollY < 160) positionRow.hidden = true;
+    if (pressedLink === null && positionRow && window.scrollY < 160) positionRow.hidden = true;
     if (visibleSections.size && contextFrame === null) contextFrame = window.requestAnimationFrame(paintPosition);
   }, {passive: true});
 
