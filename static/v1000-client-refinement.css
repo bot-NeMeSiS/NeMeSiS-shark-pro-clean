@@ -177,6 +177,32 @@ body.ns-app [data-provider-opportunities]:not(:has([data-provider-proposal] a[hr
     overflow-wrap: anywhere;
   }
 }
+/* On short phones the page already identifies the jornada. Keep the
+   section heading for navigation and give the original clock its own space. */
+@media (max-width: 360px) and (max-height: 700px) {
+  body.ns-app .v933-picks-board:has(.ns-jornada-card) > .v933-page-header {
+    min-height: 30px !important;
+  }
+  body.ns-app .v933-picks-board .ns-jornada:has(.ns-jornada-card) {
+    padding: 3px 6px 6px !important;
+  }
+  body.ns-app .v933-picks-board .ns-jornada:has(.ns-jornada-card) > .ns-jornada-heading {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  body.ns-app .v933-picks-board .ns-jornada:has(.ns-jornada-card) :is(.ns-jornada-filter-panel:not([open]), .ns-jornada-jump) {
+    grid-row: 1;
+  }
+  body.ns-app .v933-picks-board .ns-jornada-card {
+    padding: 6px !important;
+  }
+  body.ns-app .v933-picks-board .ns-jornada-card .ns-jornada-selection {
+    padding-block: 2px;
+  }
+}
 /* Provider forecasts share the same structure on first render and refresh. */
 body.ns-app .ns-jornada-card {
   min-width: 0;

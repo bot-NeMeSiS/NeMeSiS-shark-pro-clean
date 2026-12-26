@@ -104,6 +104,17 @@ def test_compact_first_pick_clears_dock(customer_cohort, browser, tmp_path, widt
         label = clock.bounding_box()
         print("PICKS_FOLD", width, js, action.bounding_box(), label, dock)
         assert label["y"] + label["height"] <= dock, (label, dock)
+        if js and width == 305:
+            # Account for font fallback and extra wrapping in the provider card.
+            page.add_style_tag(content="body.ns-app .ns-jornada * {font-family: Verdana !important}")
+            for element in (action, clock):
+                box = element.bounding_box()
+                assert box and 0 < box["y"] and box["y"] + box["height"] <= dock, (box, dock)
+            assert action.evaluate("""e => {
+              const r=e.getBoundingClientRect();
+              return e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
+            }""")
+            assert page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth")
         original = action.get_attribute("href")
         filters.focus()
         page.keyboard.press("Enter")
