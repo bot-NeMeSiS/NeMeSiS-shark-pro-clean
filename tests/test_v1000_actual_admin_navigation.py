@@ -670,8 +670,9 @@ def test_only_same_original_review_with_a_readable_quote(auth_server, monkeypatc
     assert 'No hay selecciones' not in unavailable_body
 
 
-@pytest.mark.parametrize('width,js', [(320, False), (390, True), (1360, True)])
-def test_keyboard_targets_filters_and_real_zeroes(auth_server, browser, tmp_path, width, js):
+@pytest.mark.parametrize('width,js,wide', [
+    (320, False, False), (390, True, False), (1360, True, False), (320, False, True)])
+def test_keyboard_targets_filters_and_real_zeroes(auth_server, browser, tmp_path, width, js, wide):
     fixture(auth_server)
     ctx, page, unexpected = admin_page(auth_server, browser, width, js)
 
@@ -707,7 +708,23 @@ def test_keyboard_targets_filters_and_real_zeroes(auth_server, browser, tmp_path
         record(auth_server, 'owned-one', risk='BAJO')
         record(auth_server, 'owned-two', state='draft')
         page.goto(auth_server[2] + '/admin/picks', wait_until='domcontentloaded')
+        if wide:
+            # Wider fallback fonts used to create two nested scrollports.
+            # Only the test harness injects CSS. Page JavaScript remains off.
+            page.evaluate("""() => {
+                const style = document.createElement('style');
+                style.textContent = 'body.ns-admin .v933-admin-picks * {font-family:monospace !important}';
+                document.head.appendChild(style);
+            }""")
         jump('v936-picks-table', '[data-admin-list-search]' if js else 'button[value=archive]')
+        if not js:
+            assert page.locator('button[value=archive]').first.evaluate("""el => {
+                const shell = el.closest('.v933-table-shell').getBoundingClientRect();
+                const r = el.getBoundingClientRect();
+                return r.left >= shell.left && r.right <= shell.right
+                    && r.top >= 0 && r.bottom <= window.innerHeight;
+            }""")
+            page.screenshot(path=str(tmp_path/'focused-archive.png'))
         assert risk.input_value() == ''
         rows = page.locator('[data-admin-filter-item]')
         assert rows.count() == 2

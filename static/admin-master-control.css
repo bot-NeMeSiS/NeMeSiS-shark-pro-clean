@@ -76,6 +76,13 @@ body.ns-admin:has([data-admin-master-control]) .v933-admin-sidebar nav a:not(.is
   white-space: normal;
   overflow-wrap: break-word;
 }
+/* Only the outer shell scrolls. A second scrollport on the table can
+   leave the focused action clipped when the content exceeds its minimum. */
+#v936-picks-table .v933-data-table {
+  display: table !important;
+  max-width: none !important;
+  overflow: visible !important;
+}
 #v936-picks-table .v933-data-table td:first-child {
   width: 23%;
 }
