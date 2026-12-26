@@ -190,7 +190,32 @@ def test_temporary_read_failure_keeps_labelled_history_until_new_server_read(bro
     context, page, requests, errors = open_owned_page(browser, p, url=url, assets_from_app=True)
     try:
         root = page.locator('[data-combi-as-of]')
-        before = root.locator('[data-provider-match]').all_inner_texts()
+        cards = root.locator('[data-provider-match]')
+        before = cards.all_inner_texts()
+        # Emulate a browser that ignores the relational selector. Retiring the
+        # link must also remove the positive status from the accessible DOM.
+        page.evaluate("""() => {
+            for (const sheet of document.styleSheets) {
+                for (let i=sheet.cssRules.length-1;i>=0;i--) {
+                    const rule = sheet.cssRules[i];
+                    if (rule.selectorText?.includes(':has(') &&
+                        rule.selectorText.includes('.ns-quote-current')) sheet.deleteRule(i);
+                }
+            }
+        }""")
+        def original_terms():
+            return cards.evaluate_all("""ns => ns.map(card => [
+                card.dataset.providerMatch, card.querySelector('header').textContent,
+                card.querySelector('.ns-jornada-selection').textContent,
+                card.querySelector('.ns-jornada-quote b').textContent,
+                card.querySelector('.ns-quote-book').textContent,
+                card.querySelector('.ns-jornada-quote small').textContent,
+                card.querySelector('.ns-jornada-quote time').dateTime,
+                card.querySelector('[data-provider-original-advice]').textContent
+            ])""")
+        terms = original_terms()
+        assert len(terms) == 3 and all('Vigente' in item for item in before)
+        expect(cards.locator('.ns-quote-current:visible')).to_have_count(3)
         original = catalogue.provider_opportunities
         def unavailable(*args, **kwargs):
             raise sqlite3.OperationalError('Owned temporary quote read failure')
@@ -202,8 +227,12 @@ def test_temporary_read_failure_keeps_labelled_history_until_new_server_read(bro
         # The historical price, clock and forecast stay identical. Only the
         # defunct action changes to an explicit unconfirmed state until recovery.
         assert any('Añadir al borrador' in item for item in before)
-        assert root.locator('[data-provider-match]').all_inner_texts() == [
-            item.replace('Añadir al borrador', 'Vigencia sin confirmar · vuelve a revisar')
+        assert original_terms() == terms
+        expect(cards.locator('.ns-quote-current')).to_have_count(0)
+        expect(cards.locator('.ns-jornada-quote a[aria-disabled=true]:not([href])')).to_have_count(3)
+        assert [' '.join(item.split()) for item in cards.all_inner_texts()] == [
+            ' '.join(item.replace('Vigente', '').replace(
+                'Añadir al borrador', 'Vigencia sin confirmar · vuelve a revisar').split())
             for item in before]
         expect(root.locator('a[data-provider-valid-until][href]')).to_have_count(0)
         monkeypatch.setattr(catalogue, 'provider_opportunities', original)
@@ -212,7 +241,10 @@ def test_temporary_read_failure_keeps_labelled_history_until_new_server_read(bro
         p['current'][0] += timedelta(seconds=301)
         page.clock.run_for(301000)
         expect(root.locator('[data-combi-refresh-status]')).to_contain_text('actualizado')
-        assert root.locator('[data-provider-match]').all_inner_texts() == before
+        assert cards.all_inner_texts() == before
+        assert original_terms() == terms
+        expect(cards.locator('.ns-quote-current:visible')).to_have_count(3)
+        expect(cards.locator('.ns-jornada-quote a[href]:not([aria-disabled=true])')).to_have_count(3)
         assert (len(p['odds_attempts']), len(p['prediction_attempts'])) == calls
         assert not errors and not p.get('unexpected_browser_requests')
     finally:

@@ -516,13 +516,13 @@ def test_forecast_quotes_are_actionable_in_the_current_customer_journey(customer
 
 def open_owned_page(browser,p,*,width=390,height=900,javascript=True,url='/picks',
                     assets_from_app=False,brand_fault=None,delay_product_client=False,allow_preview_post=False,
-                    reduced_motion='reduce',initial_script=None):
+                    reduced_motion='reduce',initial_script=None,native_clock=False):
     context=browser.new_context(viewport={'width':width,'height':height},
         java_script_enabled=javascript,reduced_motion=reduced_motion)
     if initial_script:
         context.add_init_script(initial_script)
     page=context.new_page();requests=[];errors=[]
-    if javascript:
+    if javascript and not native_clock:
         page.clock.install(time=p['current'][0]-timedelta(seconds=1))
         page.clock.pause_at(p['current'][0])
     root=Path(__file__).resolve().parents[1]
@@ -778,6 +778,20 @@ def test_authenticated_app_short_viewport_keeps_first_action_usable(browser,cust
         ].every(([x,y])=>e.contains(document.elementFromPoint(x,y)));}''')
         assert not page.evaluate('document.documentElement.scrollWidth>innerWidth')
         page.screenshot(path=str(tmp_path/f'app-{width}-{height}-{empty}-{javascript}.png'),full_page=True)
+        if width == 1345 and javascript and not empty:
+            # Wider fallback fonts wrap both team names on shallow desktops.
+            page.add_style_tag(content='body.ns-app * {font-family: Verdana !important}')
+            wide = action.bounding_box()
+            assert wide and wide['y'] + wide['height'] < usable
+            assert action.evaluate('e=>{const r=e.getBoundingClientRect();return e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))}')
+            status = page.locator('.ns-jornada > [data-combi-refresh-status]').bounding_box()
+            title = page.locator('#jornada-provider-title').bounding_box()
+            summary = page.locator('.ns-jornada-filter-panel > summary')
+            assert title['x'] + title['width'] <= status['x']
+            assert status['x'] + status['width'] <= summary.bounding_box()['x']
+            assert summary.bounding_box()['x'] + summary.bounding_box()['width'] <= jump.bounding_box()['x']
+            assert not page.evaluate('document.documentElement.scrollWidth>innerWidth')
+            page.screenshot(path=str(tmp_path/'app-wide-font.png'))
         expected=urlsplit(action.get_attribute('href')).path
         assert expected in {'/combinadas',*{'/match/af-'+str(fid) for fid in p['fids']}}
         action.focus();assert action.evaluate('e=>e===document.activeElement')

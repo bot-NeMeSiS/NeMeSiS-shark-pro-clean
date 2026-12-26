@@ -550,11 +550,36 @@ def read_center(path, user_id='', *, now=None, catalogue_filters=None, selected=
                 **provider}
 
 
-def _front_page_receipts(conn, now):
-    """Offer better leagues a place only when the original window has no odds.
+def _only_expired_originals(rows, historical, now):
+    """Any uncertainty or potentially current price vetoes changing the window."""
+    from engines.v935_launch_trust_engine import get_odds_freshness
+    found = set()
+    for row in rows:
+        mid = row.get('match_id')
+        if mid not in historical:
+            continue
+        if row.get('source') != 'API-Football':
+            return False
+        raw = _json(row.get('payload_json'))
+        stamp, scope = _quote_stamp(row, key(row.get('bookmaker')), raw=raw)
+        observed = clock(stamp)
+        received = clock(row.get('created_at'))
+        if (scope != 'PROVIDER_QUOTE_TIME' or observed is None or received is None
+                or not observed <= received <= now):
+            return False
+        prices = raw.get('prices')
+        price = prices.get('1X') if isinstance(prices, dict) else row.get('home_price')
+        if get_odds_freshness(observed, now, source=row['source'], odds=price)['status'] != 'STALE':
+            return False
+        found.add(mid)
+    return found == historical
 
-    Indexed presence is a hint, never a price. Keep the six newest receipts
-    and leave all twelve unchanged if even one could already supply a quote.
+
+def _front_page_receipts(conn, now):
+    """Keep the six newest and every original subject with indexed history.
+
+    Only replace unquoted slots. An existing price must be demonstrably stale
+    before adding other leagues. The normal assessment still owns eligibility.
     """
     from engines.api_football_prediction_engine import TABLE, RECEIPT_TTL
     from engines.client_competition_order import competition_display_rank_sql
@@ -591,7 +616,6 @@ def _front_page_receipts(conn, now):
         ORDER BY r.stamp DESC,r.rid ASC""").fetchall()
     head = rows[:12]
     if (len(rows) <= 12 or [row['rid'] for row in head] != original
-            or any(row['has_history'] for row in head)
             or any(not row['mid'] or not row['stamp'] for row in rows)):
         return None
     candidates = []
@@ -603,16 +627,31 @@ def _front_page_receipts(conn, now):
                 and kickoff and 0 < (kickoff-now).total_seconds() <= 3*86400):
             candidates.append((row['league_rank'], kickoff, row['rid']))
     by_id = {row['rid']:row for row in rows}
-    slots = sorted(range(6,12), key=lambda i:(head[i]['league_rank'], i), reverse=True)
+    historical = {row['mid'] for row in head if row['has_history']}
+    slots = sorted((i for i in range(6,12) if not head[i]['has_history']),
+                   key=lambda i:(head[i]['league_rank'], i), reverse=True)
     seen = set()
     for priority, _, rid in sorted(candidates):
         if not slots or priority >= head[slots[0]]['league_rank']:
             break
         row = by_id[rid]
-        if row['mid'] not in seen:
+        if row['mid'] not in seen and row['mid'] not in historical:
             head[slots.pop(0)] = row
             seen.add(row['mid'])
-    return tuple(row['rid'] for row in head) if seen else None
+    if not seen:
+        return None
+    observations = None
+    if historical:
+        # The union fits the same 12 subjects because only empty slots moved.
+        # Read the canonical bounded cohort once in this transaction. Never
+        # replace an existing offer if the combined cohort exceeds that budget.
+        from engines.combi_match_catalogue import _odds
+        observations, truncated = _odds(conn, sorted(historical | seen), _max_transfer_bytes=2000000)
+        if truncated:
+            return None
+        if not _only_expired_originals(observations, historical, now):
+            return None, observations
+    return tuple(row['rid'] for row in head), observations
 
 
 def _filtered_prediction_rows(conn, *, day, q, league):
@@ -695,6 +734,7 @@ def _provider_service(conn, user, now, *, filters=None):
     owned_transaction=conn.in_transaction
     try:
         window = {}
+        observations = None
         if day or q or league:
             window['_receipt_rows'] = _filtered_prediction_rows(conn, day=day, q=q, league=league)
         elif owned_transaction:
@@ -702,7 +742,9 @@ def _provider_service(conn, user, now, *, filters=None):
             if not conn.in_transaction:
                 raise sqlite3.OperationalError('Lost forecast read snapshot')
             if front is not None:
-                window['_receipt_rows'] = front
+                receipt_ids, observations = front
+                if receipt_ids is not None:
+                    window['_receipt_rows'] = receipt_ids
         forecasts=_read_predictions_from_connection(conn,now=now,limit=12,
             native_reader=scoped_native,_composition_window=True, **window)
     except (sqlite3.Error,ValueError,TypeError,KeyError,AttributeError,RecursionError):
@@ -710,7 +752,7 @@ def _provider_service(conn, user, now, *, filters=None):
         return {**empty,'provider_read_state':'READ_UNAVAILABLE'}
     try:
         opportunities,truncated=provider_opportunities(conn,user,forecasts,now,day=day,
-            _composition_window=True)
+            _composition_window=True, _observations=observations)
         flat=[leg for item in opportunities for leg in item['quotes']]
         bound=_bind_fixture_identity(conn,flat) if flat else []
     except (CombiError,sqlite3.Error,ValueError,TypeError,KeyError,AttributeError,RecursionError):

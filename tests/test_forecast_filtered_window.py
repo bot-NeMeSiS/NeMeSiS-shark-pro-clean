@@ -445,3 +445,53 @@ def test_unusable_hint_index_keeps_ordinary_forecasts_and_prices(customer_cohort
     page = p['clients']['elite'].get('/picks')
     assert page.status_code == 200 and page.data.count(b'data-provider-proposal=') == 2
     assert persisted(p) == before and calls == (len(p['odds_attempts']), len(p['prediction_attempts']))
+
+@pytest.mark.parametrize('history', ['expired', 'expired_first', 'current', 'edge', 'mixed', 'conflict', 'invalid', 'oversize'])
+def test_front_page_original_time_controls_promotion(customer_cohort, history):
+    from test_tipster_customer_journey import odds, payload
+    from engines.v935_launch_trust_engine import api_football_odds_fresh_seconds
+    p = customer_cohort
+    expected = {'af-'+str(fid) for fid in p['fids']}
+    mids = noise(p)
+    at = p['current'][0]
+    mid = mids[0 if history == 'expired_first' else -1]
+    window = api_football_odds_fresh_seconds()
+    age = {'current':60, 'edge':window}.get(history, window+10)
+    with closing(sqlite3.connect(p['db'])) as db, db:
+        db.row_factory = sqlite3.Row
+        match = dict(db.execute('SELECT * FROM matches WHERE id=?', (mid,)).fetchone())
+        match['fixture_id'] = mid[3:]
+        for seconds in ([age, 30] if history in ('mixed', 'conflict') else [age]):
+            event = payload(fixture_id=int(mid[3:]), update=(at-timedelta(seconds=seconds)).isoformat())['response'][0]
+            received = at-timedelta(seconds=60) if history == 'mixed' and seconds == age else at
+            assert odds._persist_fixture(db, match, event, received)['inserted'] == 1
+        if history == 'invalid':
+            db.execute("UPDATE odds_snapshots SET payload_json='{}' WHERE match_id=?", (mid,))
+        if history == 'oversize':
+            db.execute('UPDATE odds_snapshots SET payload_json=? WHERE match_id=?', ('x'*2000001, sorted(expected)[0]))
+    before = persisted(p)
+    calls = len(p['odds_attempts']), len(p['prediction_attempts'])
+    with store.connection(p['db']) as db:
+        user = store.actor(db, p['identities']['elite']['id'], at)
+        sql = []
+        db.set_trace_callback(sql.append)
+        service = store._provider_service(db, user, at)
+        assert db.in_transaction and db.total_changes == 0
+    forecasts = [s for s in sql if 'forecast_json' in s and 'FROM '+prediction.TABLE in s]
+    bodies = [s for s in sql if 'SELECT * FROM odds_snapshots WHERE match_id IN' in s]
+    assert len(forecasts) == 1 and 'LIMIT 12' in forecasts[0]
+    assert len(bodies) == 1
+    assert len(service['provider_predictions']) == 6
+    priced = {o['forecast']['match_id'] for o in service['provider_opportunities'] if o['quotes']}
+    if history in ('expired', 'expired_first'):
+        assert priced == expected
+        assert [len(prop['legs']) for prop in service['provider_proposals']] == [2,3]
+        response = p['clients']['elite'].get('/picks')
+        assert response.status_code == 200 and response.data.count(b'data-provider-proposal=') == 2
+        assert b'data-provider-proposal=' not in p['clients']['free'].get('/picks').data
+    else:
+        assert priced == ({mid} if history in ('edge', 'current', 'mixed') else set())
+        assert not service['provider_proposals']
+    print('HISTORY_GUARD', history, len(priced), len(service['provider_proposals']))
+    assert before == persisted(p)
+    assert calls == (len(p['odds_attempts']), len(p['prediction_attempts']))

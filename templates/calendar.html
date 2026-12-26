@@ -253,7 +253,7 @@
       <section class="v933-calendar-day v940-calendar-day"
                id="{{ day.get('anchor_id') }}"
                data-v940-calendar-section="day"
-               data-v940-context-label="{{ day.get('context_label') }}">
+               data-v940-context-label="{{ day.get('context_label') or '' }}">
         {% set day_count = day.get('matches_count') or day.get('total') or 0 %}
         {{ section_header(ui_calendar_date(day.get('date'), detail=true), '') }}
         {% for collection in day.get('league_sections') or [] %}
@@ -273,7 +273,7 @@
         <details class="v933-league-group v940-calendar-league"
                  id="{{ league.get('anchor_id') }}"
                  data-v940-calendar-section="league"
-                 data-v940-context-label="{{ league.get('context_label') }}"{% if open_group %} open{% endif %}>
+                 data-v940-context-label="{{ league.get('context_label') or '' }}"{% if open_group %} open{% endif %}>
           <summary>
             {% set league_name = league.get('label') or league.get('name') or league.get('competition') or ui('Competición') %}
             {% set first_match = (league.get('matches') or [{}])[0] %}
@@ -345,5 +345,5 @@
   </section>
 </details>
 </div>
-<script src="{{ url_for('static', filename='v940-calendar.js') }}?v={{ app_version }}-calendar-context-3" defer></script>
+<script src="{{ url_for('static', filename='v940-calendar.js') }}?v={{ app_version }}-calendar-context-3-labels-1-press-1" defer></script>
 {% endblock %}
