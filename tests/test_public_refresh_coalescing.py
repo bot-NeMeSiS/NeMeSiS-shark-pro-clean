@@ -1394,20 +1394,46 @@ def test_general_sync_sportsdb_observation_not_import_time(auth_server, monkeypa
         assert not context['last_safe_sync']
 
 
-@pytest.mark.parametrize('optional_column', [True, False])
-def test_general_sync_producer_preserves_original_fixture_clock(auth_server, monkeypatch, optional_column):
+@pytest.mark.parametrize('mode', [
+    'legacy', 'live_only', 'paired_live', 'previous_final', 'independent',
+    'invalid', 'other_team', 'other_kickoff', 'provider_only', 'older_result', 'different_sync',
+])
+def test_general_sync_producer_preserves_original_fixture_clock(auth_server, monkeypatch, mode):
     from engines import api_football_live_tracker_engine as live
     from test_statistics_refresh_integration import fixture_payload
     a, path, *_ = auth_server
     now = datetime.now(timezone.utc).replace(microsecond=0)
     old = now - timedelta(minutes=25)
-    observed = now - timedelta(minutes=1)
+    observed = now - timedelta(minutes=27 if mode == 'older_result' else 1)
+    has_live = mode not in ('legacy', 'provider_only')
+    has_provider = mode not in ('legacy', 'live_only')
     kickoff = now - timedelta(hours=1)
     live.ensure_live_tracker_schema(str(path))
     with closing(sqlite3.connect(path)) as db, db:
-        if optional_column:
+        if has_live:
             db.execute('ALTER TABLE matches ADD COLUMN live_updated_at TEXT')
-        mid = _write_observed_fixture(db, monkeypatch, old, '2H', kickoff)
+        if has_provider:
+            db.execute('ALTER TABLE matches ADD COLUMN provider_updated_at TEXT')
+        first_status = 'FT' if mode == 'previous_final' else '2H'
+        mid = _write_observed_fixture(db, monkeypatch, old, first_status, kickoff)
+        provider_stamp = (now - timedelta(minutes=2)).isoformat() if mode == 'independent' else old.isoformat()
+        if mode == 'invalid':
+            provider_stamp = 'bad'
+        if has_provider:
+            db.execute('UPDATE matches SET provider_updated_at=? WHERE id=?', (provider_stamp, mid))
+        db.row_factory = sqlite3.Row
+        before = dict(db.execute('SELECT * FROM matches WHERE id=?', (mid,)).fetchone())
+        assert before['status'] == first_status and before['last_synced_at'] == old.isoformat()
+        if has_provider:
+            assert before['provider_updated_at'] == provider_stamp
+        if has_live and first_status == '2H':
+            assert before['live_updated_at'] == old.isoformat()
+        if mode == 'other_team':
+            db.execute("UPDATE matches SET away_team_id='76543'")
+        if mode == 'other_kickoff':
+            db.execute('UPDATE matches SET kickoff_iso=?', ((kickoff + timedelta(minutes=5)).isoformat(),))
+        if mode == 'different_sync':
+            db.execute('UPDATE matches SET last_synced_at=?', ((old - timedelta(minutes=5)).isoformat(),))
     final = fixture_payload(980021283, status='FT')
     final['fixture']['date'] = kickoff.isoformat()
     calls = []
@@ -1426,7 +1452,10 @@ def test_general_sync_producer_preserves_original_fixture_clock(auth_server, mon
         stored = dict(db.execute('SELECT * FROM matches WHERE id=?', (mid,)).fetchone())
         assert stored['status'] == 'FT' and not stored.get('live_updated_at')
         assert stored['last_synced_at'] == observed.isoformat()
-        assert ('live_updated_at' in stored) is optional_column
+        assert ('live_updated_at' in stored) is has_live
+        assert ('provider_updated_at' in stored) is has_provider
+        if has_provider:
+            assert stored['provider_updated_at'] == ('' if mode == 'paired_live' else provider_stamp)
     cache.invalidate_realtime_cache()
     initial = business_state(path)
     response = a.app.test_client().get('/api/realtime/sports')
@@ -1434,8 +1463,13 @@ def test_general_sync_producer_preserves_original_fixture_clock(auth_server, mon
     payload = response.get_json()
     assert not payload['live'] and [r['id'] for r in payload['matches']] == [mid]
     assert payload['matches'][0]['is_finished'] is True
-    assert datetime.fromisoformat(payload['matches'][0]['realtime_state']['provider_observed_at']) == observed
-    assert datetime.fromisoformat(payload['last_safe_sync']) == observed
+    fixture_clock = payload['matches'][0]['realtime_state']['provider_observed_at']
+    if mode == 'invalid':
+        assert not fixture_clock and not payload['last_safe_sync']
+    else:
+        expected = observed if not has_provider or mode == 'paired_live' else datetime.fromisoformat(provider_stamp)
+        assert datetime.fromisoformat(fixture_clock) == expected
+        assert datetime.fromisoformat(payload['last_safe_sync']) == expected
     assert calls == ['fixtures']
 
 

@@ -410,7 +410,8 @@ def ensure_live_tracker_schema(db_path: str) -> dict[str, Any]:
                 conn.execute("ALTER TABLE matches ADD COLUMN last_synced_at TEXT")
         conn.commit()
         return {"ok": True, "schema": "api_football_live_tracker_ready",
-                "live_clock_column": "live_updated_at" in match_columns}
+                "clock_columns": tuple(name for name in ("live_updated_at", "provider_updated_at")
+                                       if name in match_columns)}
     finally:
         conn.close()
 
@@ -457,7 +458,7 @@ def _normalize_fixture(item: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _upsert_fixture(
-    conn: sqlite3.Connection, item: Mapping[str, Any], *, live_clock_column: bool | None = None,
+    conn: sqlite3.Connection, item: Mapping[str, Any], *, clock_columns: tuple[str, ...] | None = None,
 ) -> int:
     received = utc_stamp()
     now = _now_iso()
@@ -498,7 +499,7 @@ def _upsert_fixture(
             f["home_team"], f["away_team"], f["home_logo"], f["away_logo"], f["home_score"], f["away_score"], f["venue"], f["payload_json"], now, now,
         ),
     )
-    _upsert_match_row(conn, f, provider_observed_at=now, live_clock_column=live_clock_column)
+    _upsert_match_row(conn, f, provider_observed_at=now, clock_columns=clock_columns)
     record_observation(conn, f["fixture_id"], "fixture", dict(item), received_at=received,
                        context={**f, "status_at_receipt": f.get("status_short"),
                                 "fixture_received_at": received})
@@ -517,7 +518,7 @@ def _upsert_match_row(
     f: Mapping[str, Any],
     *,
     provider_observed_at: str = "",
-    live_clock_column: bool | None = None,
+    clock_columns: tuple[str, ...] | None = None,
 ) -> None:
     """Mirror live fixture into existing matches table so /match/<id> works."""
     now = _now_iso()
@@ -525,6 +526,35 @@ def _upsert_match_row(
     if f.get("home_score") is not None and f.get("away_score") is not None:
         score = f"{f.get('home_score')}-{f.get('away_score')}"
     synced_at = str(provider_observed_at or "").strip()
+    status = str(f.get("status_short") or "").strip().upper()
+    final = status in FINISHED_STATUS_SHORT and all(
+        str(f.get(key)).isascii() and str(f.get(key)).isdigit() for key in ("home_score", "away_score")
+    )
+    if clock_columns is None:
+        clock_columns = tuple(row[1] for row in conn.execute("PRAGMA table_info(matches)"))
+    # Compare against the previous row inside the upsert. Only a duplicate
+    # of this subject's prior LIVE observation is superseded by a scored final.
+    # An independent provider clock (even an invalid one) keeps precedence.
+    retire_duplicate = ""
+    previous_statuses = ()
+    if synced_at and final and "live_updated_at" in clock_columns and "provider_updated_at" in clock_columns:
+        previous_statuses = tuple(sorted(LIVE_STATUS_SHORT))
+        placeholders = ",".join("?" for _ in previous_statuses)
+        retire_duplicate = f"""
+            , provider_updated_at=CASE WHEN
+                matches.status IN ({placeholders})
+                AND matches.source=excluded.source
+                AND matches.external_id=excluded.external_id
+                AND matches.competition_id<>'' AND matches.competition_id=excluded.competition_id
+                AND matches.home_team_id<>'' AND matches.home_team_id=excluded.home_team_id
+                AND matches.away_team_id<>'' AND matches.away_team_id=excluded.away_team_id
+                AND matches.kickoff_iso<>'' AND matches.kickoff_iso=excluded.kickoff_iso
+                AND matches.provider_updated_at=matches.live_updated_at
+                AND matches.live_updated_at=matches.last_synced_at
+                AND length(matches.last_synced_at)>10
+                AND julianday(matches.last_synced_at)<julianday(excluded.last_synced_at)
+              THEN '' ELSE matches.provider_updated_at END
+        """
     try:
         conn.execute(
             """
@@ -561,27 +591,23 @@ def _upsert_match_row(
               sync_status=excluded.sync_status,
               last_synced_at=excluded.last_synced_at,
               updated_at=excluded.updated_at
-            """,
+            """ + retire_duplicate,
             (
                 f.get("match_id"), f.get("fixture_id"), f.get("match_date") or now[:10], _time_from_iso(f.get("kickoff_iso")), _time_from_iso(f.get("kickoff_iso")), f.get("kickoff_iso") or "",
                 f.get("league_id") or "", _competition_key(f.get("league_name"), f.get("country")), f.get("league_name") or "", f.get("league_name") or "", f.get("country") or "",
                 f.get("home_team") or "Local", f.get("away_team") or "Visitante", f.get("home_team_id") or "", f.get("away_team_id") or "", f.get("home_logo") or "", f.get("away_logo") or "",
                 f.get("status_short") or f.get("status_long") or "UNKNOWN", str(f.get("elapsed") or ""), score, str(f.get("home_score") if f.get("home_score") is not None else ""), str(f.get("away_score") if f.get("away_score") is not None else ""),
                 f.get("venue") or "", f.get("season") or "", f.get("round_name") or "", "API-Football autorizado: livescore, eventos y estadísticas. NeMeSiS guarda caché normalizada; no se inventan coordenadas de balón.", f.get("payload_json") or "{}", synced_at, now,
+                *previous_statuses,
             ),
         )
     except sqlite3.OperationalError:
         # Some legacy local DBs may have older schema; the app schema migration will handle production.
         pass
     else:
-        status = str(f.get("status_short") or "").strip().upper()
         # A confirmed result supersedes the optional LIVE clock. Its own
         # last_synced_at is already stored above. Never synthesize a timestamp.
-        if not synced_at or not (status in LIVE_STATUS_SHORT or (status in FINISHED_STATUS_SHORT and score)):
-            return
-        if live_clock_column is None:
-            live_clock_column = any(row[1] == "live_updated_at" for row in conn.execute("PRAGMA table_info(matches)"))
-        if live_clock_column:
+        if synced_at and (status in LIVE_STATUS_SHORT or final) and "live_updated_at" in clock_columns:
             conn.execute(
                 "UPDATE matches SET live_updated_at=? WHERE id=?",
                 (synced_at if status in LIVE_STATUS_SHORT else "", f.get("match_id")),
@@ -714,7 +740,7 @@ def _last_sync_age(conn: sqlite3.Connection) -> int:
 
 
 def sync_api_football_live_tracker(db_path: str, force: bool = False, deep_limit: Optional[int] = None, *, scheduled_minute: bool = False) -> dict[str, Any]:
-    live_clock_column = ensure_live_tracker_schema(db_path)["live_clock_column"]
+    clock_columns = ensure_live_tracker_schema(db_path)["clock_columns"]
     conn = _connect(db_path)
     try:
         # The scheduled profile already owns its durable minute slot.
@@ -812,7 +838,7 @@ def sync_api_football_live_tracker(db_path: str, force: bool = False, deep_limit
             errors.append(str(live_payload.get("error") or live_payload.get("errors") or "Error API-Football live")[:220])
             provider_failure_categories.extend(_provider_failure_labels(live_payload))
         for item in fixtures:
-            fixtures_count += _upsert_fixture(conn, item, live_clock_column=live_clock_column)
+            fixtures_count += _upsert_fixture(conn, item, clock_columns=clock_columns)
         conn.commit()
         for item in fixtures[: max(0, int(deep_limit))]:
             fixture = item.get("fixture") or {}
@@ -1722,7 +1748,7 @@ def sync_api_football_fixture_detail(db_path: str, match_id: str, force: bool = 
     This keeps /live cheap while allowing the selected match to load events/statistics.
     It never calls the provider if the tracker is disabled or the short per-fixture cache is fresh.
     """
-    live_clock_column = ensure_live_tracker_schema(db_path)["live_clock_column"]
+    clock_columns = ensure_live_tracker_schema(db_path)["clock_columns"]
     text = str(match_id or "")
     fixture_id = text[3:] if text.startswith("af-") else text
     if not fixture_id:
@@ -1753,7 +1779,7 @@ def sync_api_football_fixture_detail(db_path: str, match_id: str, force: bool = 
             external_calls += 1
             if fixture_payload.get("ok"):
                 for item in fixture_payload.get("response") or []:
-                    fixtures_count += _upsert_fixture(conn, item, live_clock_column=live_clock_column)
+                    fixtures_count += _upsert_fixture(conn, item, clock_columns=clock_columns)
             else:
                 errors.append(str(fixture_payload.get("error") or fixture_payload.get("errors") or "Fixture no disponible")[:180])
         # Persist the previous received section before provider I/O.
@@ -1827,7 +1853,7 @@ def sync_api_football_match_window(
     results once API-Football returns FT/score. This updates only normalized cache
     and the matches table; it never invents scores.
     """
-    live_clock_column = ensure_live_tracker_schema(db_path)["live_clock_column"]
+    clock_columns = ensure_live_tracker_schema(db_path)["clock_columns"]
     cache_seconds = _as_int(os.getenv("API_FOOTBALL_MATCH_WINDOW_CACHE_SECONDS", "21600"), 21600)
     conn = _connect(db_path)
     try:
@@ -1892,7 +1918,7 @@ def sync_api_football_match_window(
                 provider_failure_categories.extend(_provider_failure_labels(payload))
                 continue
             for item in payload.get("response") or []:
-                fixtures_count += _upsert_fixture(conn, item, live_clock_column=live_clock_column)
+                fixtures_count += _upsert_fixture(conn, item, clock_columns=clock_columns)
                 all_fixtures.append(_normalize_fixture(item))
             conn.commit()
         # Deep data only for live/recent finished fixtures to avoid wasting calls.
