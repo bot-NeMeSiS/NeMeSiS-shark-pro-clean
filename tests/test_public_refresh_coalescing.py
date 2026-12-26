@@ -1,5 +1,6 @@
 """Own actual six-route overlap; only the existing current builder may publish."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import threading
 import time
 import sqlite3
@@ -1177,3 +1178,323 @@ def test_scheduled_round_preserves_first_observation_and_clock_veto(owned_direct
     assert a.sports_sync_window_state(scheduled_full=True)["live_refresh_priority"]
     assert not a.sports_sync_window_state()["live_refresh_priority"]
     assert len(queries) == 6 and all("LIMIT 600" in query for query in queries)
+
+
+def _write_observed_fixture(db, monkeypatch, at, status, kickoff, ident=980021283):
+    from engines import api_football_live_tracker_engine as live
+    from test_statistics_refresh_integration import fixture_payload
+
+    item = fixture_payload(ident, status=status)
+    item['fixture']['date'] = kickoff.isoformat()
+    if status == 'NS':
+        item['fixture']['status'] = {'short': 'NS', 'long': 'Not Started', 'elapsed': None}
+        item['goals'] = {'home': None, 'away': None}
+    with monkeypatch.context() as m:
+        m.setattr(live, '_now_iso', lambda: at.isoformat())
+        assert live._upsert_fixture(db, item) == 1
+    return 'af-' + str(ident)
+
+
+@pytest.mark.parametrize('case', [
+    'draft', 'incomplete', 'maintenance', 'live_only', 'empty', 'missing', 'future',
+    'malformed', 'stale_clock', 'valid', 'ended', 'auxiliary', 'clock_1200', 'clock_1201',
+    'provider', 'conflict', 'date_only', 'slight_future'
+])
+def test_general_sync_uses_observed_fixture_only(auth_server, monkeypatch, case):
+    from engines import api_football_live_tracker_engine as live
+    from test_realtime_request_read_efficiency import _freeze
+    a, path, *_ = auth_server
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    old = now - timedelta(minutes=25)
+    recent = now - timedelta(seconds=60)
+    live.ensure_live_tracker_schema(str(path))
+    expected = old
+    with closing(sqlite3.connect(path)) as db, db:
+        db.row_factory = sqlite3.Row
+        if not any(r[1] == 'live_updated_at' for r in db.execute('PRAGMA table_info(matches)')):
+            db.execute('ALTER TABLE matches ADD COLUMN live_updated_at TEXT')
+        if not any(r[1] == 'updated_at' for r in db.execute('PRAGMA table_info(picks)')):
+            db.execute('ALTER TABLE picks ADD COLUMN updated_at TEXT')
+        assert not db.execute('SELECT id FROM matches').fetchall()
+        active = case in ('live_only', 'stale_clock', 'ended', 'valid', 'malformed')
+        kickoff = now - timedelta(hours=1) if active else now + timedelta(hours=2)
+        observed = recent if case == 'valid' else old
+        if case in ('clock_1200', 'clock_1201'):
+            expected = observed = now - timedelta(seconds=int(case[-4:]))
+        if case != 'empty':
+            mid = _write_observed_fixture(db, monkeypatch, observed, '2H' if active else 'NS', kickoff)
+            row = db.execute('SELECT * FROM matches WHERE id=?', (mid,)).fetchone()
+            assert row['last_synced_at'] == row['updated_at'] == observed.isoformat()
+            if active:
+                assert row['live_updated_at'] == row['last_synced_at']
+        if case in ('draft', 'empty'):
+            db.execute("INSERT INTO picks(id, status, updated_at) VALUES('private','draft',?)",
+                       (recent.isoformat(),))
+            if case == 'empty':
+                expected = None
+        elif case == 'incomplete':
+            db.execute("INSERT INTO matches(id,match_date,updated_at,last_synced_at) VALUES('partial',?,?,?)",
+                       (now.date().isoformat(), recent.isoformat(), recent.isoformat()))
+        elif case == 'maintenance':
+            db.execute("UPDATE matches SET match_time='00:00', kickoff_time='00:00', match_date='2000-01-01'")
+            assert a.normalize_existing_match_times_to_madrid(db) == 1
+            row = db.execute('SELECT updated_at,last_synced_at FROM matches').fetchone()
+            assert row[0] != old.isoformat() and row[1] == old.isoformat()
+        elif case == 'live_only':
+            db.execute('UPDATE matches SET live_updated_at=?', (recent.isoformat(),))
+            expected = recent
+        elif case == 'missing':
+            db.execute("UPDATE matches SET last_synced_at='',updated_at=?", (recent.isoformat(),))
+            expected = None
+        elif case in ('future', 'slight_future'):
+            future = now + (timedelta(hours=2) if case == 'future' else timedelta(seconds=1))
+            db.execute("UPDATE matches SET last_synced_at=?", (future.isoformat(),))
+            expected = None
+        elif case == 'conflict':
+            _write_observed_fixture(db, monkeypatch, recent, '2H', kickoff)
+            expected = None
+        elif case == 'date_only':
+            db.execute('UPDATE matches SET last_synced_at=?', (now.date().isoformat(),))
+            expected = None
+        elif case == 'provider':
+            if not any(r[1] == 'provider_updated_at' for r in db.execute('PRAGMA table_info(matches)')):
+                db.execute('ALTER TABLE matches ADD COLUMN provider_updated_at TEXT')
+            db.execute('UPDATE matches SET provider_updated_at=?', (recent.isoformat(),))
+            expected = recent
+        elif case == 'malformed':
+            db.execute("UPDATE matches SET live_updated_at='bad',last_synced_at=?", (recent.isoformat(),))
+            expected = None
+        elif case == 'stale_clock':
+            db.execute("UPDATE matches SET updated_at=?,last_synced_at=?", (recent.isoformat(), recent.isoformat()))
+        elif case == 'ended':
+            assert _write_observed_fixture(db, monkeypatch, recent, 'FT', kickoff) == mid
+            expected = recent
+        elif case == 'auxiliary':
+            db.execute("UPDATE matches SET odds_updated_at=?,updated_at=?", (recent.isoformat(), recent.isoformat()))
+        elif case == 'valid':
+            expected = recent
+    cache.invalidate_realtime_cache()
+    initial = business_state(path)
+    client = a.app.test_client()
+    with monkeypatch.context() as m:
+        _freeze(a, m, now)
+        first = client.get('/api/realtime/sports')
+        warm = client.get('/api/realtime/sports')
+    assert first.status_code == warm.status_code == 200
+    shown = first.get_json()
+    assert warm.get_json()['cache_state'] == 'hit'
+    assert warm.get_json()['last_safe_sync'] == shown['last_safe_sync']
+    assert shown['no_external_calls'] and not shown.get('picks')
+    assert business_state(path) == initial
+    stamp = shown.get('last_safe_sync') or ''
+    actual = datetime.fromisoformat(stamp) if stamp else None
+    clocks = [(x['id'], x['realtime_state']['provider_observed_at'], x['is_live']) for x in shown['matches']]
+    assert actual == expected
+    if case in ('valid', 'live_only', 'provider', 'ended'):
+        assert len(clocks) == 1 and datetime.fromisoformat(clocks[0][1]) == expected
+    if case in ('valid', 'live_only'):
+        assert len(shown['live']) == 1
+    else:
+        assert not shown['live']
+
+
+def test_general_sync_summary_and_response_cache_keep_their_own_age(auth_server, monkeypatch):
+    from types import SimpleNamespace
+    from engines import api_football_live_tracker_engine as live
+    from test_realtime_request_read_efficiency import _freeze
+    a, path, *_ = auth_server
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    old = now - timedelta(minutes=25)
+    kickoff = now + timedelta(hours=2)
+    live.ensure_live_tracker_schema(str(path))
+    with closing(sqlite3.connect(path)) as db, db:
+        _write_observed_fixture(db, monkeypatch, old, 'NS', kickoff)
+    cache.invalidate_realtime_cache()
+    client = a.app.test_client()
+    reads = []
+    real = a._v991_validated_base_summary
+
+    def observe():
+        reads.append(1)
+        return real()
+
+    monkeypatch.setattr(a, '_v991_validated_base_summary', observe)
+
+    def verify(offset, expected, builds, hit):
+        before = business_state(path)
+        with monkeypatch.context() as m:
+            _freeze(a, m, now + timedelta(seconds=offset))
+            m.setattr(cache, 'time', SimpleNamespace(monotonic=lambda: 500.0 + offset))
+            response = client.get('/api/realtime/sports')
+        assert response.status_code == 200 and business_state(path) == before
+        payload = response.get_json()
+        assert len(reads) == builds and (payload['cache_state'] == 'hit') is hit
+        assert datetime.fromisoformat(payload['last_safe_sync']) == expected
+        assert datetime.fromisoformat(payload['matches'][0]['realtime_state']['provider_observed_at']) == expected
+
+    verify(0, old, 1, False)
+    fresh = now + timedelta(seconds=1)
+    with closing(sqlite3.connect(path)) as db, db:
+        _write_observed_fixture(db, monkeypatch, fresh, 'NS', kickoff)
+    # No invalidation in this experiment. A hit never moves the stored clock.
+    verify(14, old, 1, True)
+    verify(16, old, 1, False)
+    verify(301, fresh, 2, False)
+
+
+def test_general_sync_uses_only_the_read_window(auth_server, monkeypatch):
+    from engines import api_football_live_tracker_engine as live
+    a, path, *_ = auth_server
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    old = now - timedelta(minutes=25)
+    live.ensure_live_tracker_schema(str(path))
+    with closing(sqlite3.connect(path)) as db, db:
+        for i in range(800):
+            _write_observed_fixture(db, monkeypatch, old, 'NS', now + timedelta(minutes=30 + i),
+                                    ident=981000000 + i)
+        outside = _write_observed_fixture(db, monkeypatch, now, 'NS', now + timedelta(days=6))
+        assert db.execute('SELECT COUNT(*) FROM matches').fetchone()[0] == 801
+    cache.invalidate_realtime_cache()
+    original = business_state(path)
+    client = a.app.test_client()
+    response = client.get('/api/realtime/sports')
+    assert response.status_code == 200 and business_state(path) == original
+    payload = response.get_json()
+    assert len(payload['matches']) == 800
+    assert outside not in {row['id'] for row in payload['matches']}
+    assert datetime.fromisoformat(payload['last_safe_sync']) == old
+
+
+@pytest.mark.parametrize('present', [True, False])
+def test_general_sync_sportsdb_observation_not_import_time(auth_server, monkeypatch, present):
+    a, path, *_ = auth_server
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    kickoff = now + timedelta(hours=2)
+    old = (now - timedelta(minutes=25)).isoformat() if present else ''
+    with closing(sqlite3.connect(path)) as db, db:
+        a._write_sportsdb_match_snapshot(db.cursor(), {
+            'match_date': kickoff.date().isoformat(), 'kickoff_iso': kickoff.isoformat(),
+            'competition_name': 'La Liga', 'home_team': 'Local Norte', 'away_team': 'Deportivo Sur',
+            'home_team_id': '19381', 'away_team_id': '19382', 'last_synced_at': old,
+        }, 'sportsdb-984314')
+        observed, written = db.execute('SELECT last_synced_at,updated_at FROM matches').fetchone()
+        assert observed == old and written and written != old
+    cache.invalidate_realtime_cache()
+    original = business_state(path)
+    response = a.app.test_client().get('/api/realtime/sports')
+    assert response.status_code == 200 and business_state(path) == original
+    payload = response.get_json()
+    assert [row['id'] for row in payload['matches']] == ['sportsdb-984314']
+    if present:
+        assert datetime.fromisoformat(payload['last_safe_sync']) == datetime.fromisoformat(old)
+    else:
+        assert not payload['last_safe_sync']
+        monkeypatch.setattr(a, 'get_api_sports_status', lambda *_: {'last_sync': now.isoformat()})
+        context = a.get_v932_real_sports_value_context()
+        assert not context['last_safe_sync']
+
+
+@pytest.mark.parametrize('mode', [
+    'legacy', 'live_only', 'paired_live', 'previous_final', 'independent',
+    'invalid', 'other_team', 'other_kickoff', 'provider_only', 'older_result', 'different_sync',
+])
+def test_general_sync_producer_preserves_original_fixture_clock(auth_server, monkeypatch, mode):
+    from engines import api_football_live_tracker_engine as live
+    from test_statistics_refresh_integration import fixture_payload
+    a, path, *_ = auth_server
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    old = now - timedelta(minutes=25)
+    observed = now - timedelta(minutes=27 if mode == 'older_result' else 1)
+    has_live = mode not in ('legacy', 'provider_only')
+    has_provider = mode not in ('legacy', 'live_only')
+    kickoff = now - timedelta(hours=1)
+    live.ensure_live_tracker_schema(str(path))
+    with closing(sqlite3.connect(path)) as db, db:
+        if has_live:
+            db.execute('ALTER TABLE matches ADD COLUMN live_updated_at TEXT')
+        if has_provider:
+            db.execute('ALTER TABLE matches ADD COLUMN provider_updated_at TEXT')
+        first_status = 'FT' if mode == 'previous_final' else '2H'
+        mid = _write_observed_fixture(db, monkeypatch, old, first_status, kickoff)
+        provider_stamp = (now - timedelta(minutes=2)).isoformat() if mode == 'independent' else old.isoformat()
+        if mode == 'invalid':
+            provider_stamp = 'bad'
+        if has_provider:
+            db.execute('UPDATE matches SET provider_updated_at=? WHERE id=?', (provider_stamp, mid))
+        db.row_factory = sqlite3.Row
+        before = dict(db.execute('SELECT * FROM matches WHERE id=?', (mid,)).fetchone())
+        assert before['status'] == first_status and before['last_synced_at'] == old.isoformat()
+        if has_provider:
+            assert before['provider_updated_at'] == provider_stamp
+        if has_live and first_status == '2H':
+            assert before['live_updated_at'] == old.isoformat()
+        if mode == 'other_team':
+            db.execute("UPDATE matches SET away_team_id='76543'")
+        if mode == 'other_kickoff':
+            db.execute('UPDATE matches SET kickoff_iso=?', ((kickoff + timedelta(minutes=5)).isoformat(),))
+        if mode == 'different_sync':
+            db.execute('UPDATE matches SET last_synced_at=?', ((old - timedelta(minutes=5)).isoformat(),))
+    final = fixture_payload(980021283, status='FT')
+    final['fixture']['date'] = kickoff.isoformat()
+    calls = []
+
+    def fixture_response(endpoint, params):
+        calls.append(endpoint)
+        return {'ok': True, 'response': [final]}
+
+    monkeypatch.setattr(live, 'tracker_enabled', lambda: True)
+    monkeypatch.setattr(live, '_api_get', fixture_response)
+    monkeypatch.setattr(live, '_now_iso', lambda: observed.isoformat())
+    result = live.sync_api_football_live_tracker(str(path), scheduled_minute=True)
+    assert calls == ['fixtures'] and result['fixtures_count'] == 1
+    with closing(sqlite3.connect(path)) as db:
+        db.row_factory = sqlite3.Row
+        stored = dict(db.execute('SELECT * FROM matches WHERE id=?', (mid,)).fetchone())
+        assert stored['status'] == 'FT' and not stored.get('live_updated_at')
+        assert stored['last_synced_at'] == observed.isoformat()
+        assert ('live_updated_at' in stored) is has_live
+        assert ('provider_updated_at' in stored) is has_provider
+        if has_provider:
+            assert stored['provider_updated_at'] == ('' if mode == 'paired_live' else provider_stamp)
+    cache.invalidate_realtime_cache()
+    initial = business_state(path)
+    response = a.app.test_client().get('/api/realtime/sports')
+    assert response.status_code == 200 and business_state(path) == initial
+    payload = response.get_json()
+    assert not payload['live'] and [r['id'] for r in payload['matches']] == [mid]
+    assert payload['matches'][0]['is_finished'] is True
+    fixture_clock = payload['matches'][0]['realtime_state']['provider_observed_at']
+    if mode == 'invalid':
+        assert not fixture_clock and not payload['last_safe_sync']
+    else:
+        expected = observed if not has_provider or mode == 'paired_live' else datetime.fromisoformat(provider_stamp)
+        assert datetime.fromisoformat(fixture_clock) == expected
+        assert datetime.fromisoformat(payload['last_safe_sync']) == expected
+    assert calls == ['fixtures']
+
+
+def test_general_sync_empty_live_round_does_not_refresh_agenda(auth_server, monkeypatch):
+    from engines import api_football_live_tracker_engine as live
+    a, path, *_ = auth_server
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    old = now - timedelta(minutes=25)
+    live.ensure_live_tracker_schema(str(path))
+    with closing(sqlite3.connect(path)) as db, db:
+        _write_observed_fixture(db, monkeypatch, old, 'NS', now + timedelta(hours=2))
+    calls = []
+
+    def empty_live(endpoint, params):
+        calls.append(endpoint)
+        return {'ok': True, 'response': []}
+
+    monkeypatch.setattr(live, 'tracker_enabled', lambda: True)
+    monkeypatch.setattr(live, '_api_get', empty_live)
+    monkeypatch.setattr(live, '_now_iso', lambda: now.isoformat())
+    outcome = live.sync_api_football_live_tracker(str(path), scheduled_minute=True)
+    assert outcome['fixtures_count'] == 0 and calls == ['fixtures']
+    cache.invalidate_realtime_cache()
+    initial = business_state(path)
+    response = a.app.test_client().get('/api/realtime/sports')
+    assert response.status_code == 200 and business_state(path) == initial
+    assert datetime.fromisoformat(response.get_json()['last_safe_sync']) == old
+    assert calls == ['fixtures']
