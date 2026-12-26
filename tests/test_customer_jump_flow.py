@@ -520,3 +520,126 @@ def test_card_team_market_and_original_price(browser, customer_cohort, tmp_path,
         assert not p.get('unexpected_browser_requests') and not errors
     finally:
         ctx.close()
+
+
+@pytest.mark.parametrize('browse, js',[(False,False),(True,False),(False,True)])
+def test_first_preview_requires_accepting_changed_price(customer_cohort, browser, browse, js):
+    from contextlib import closing
+    import sqlite3
+    import json
+    p = customer_cohort
+    proposal = _four_owned(p, another_page=True)[-1]
+    ctx, page, reqs, errors = open_owned_page(browser,p,width=320,height=680,javascript=js,
+        assets_from_app=True,allow_preview_post=True,url=proposal['handoff_url'])
+    try:
+        box = page.locator('[data-combi-proposed][value*=":2:"]')
+        assert box.count()==1
+        value = box.get_attribute('value')
+        before = box.get_attribute('data-combi-evidence')
+        form = page.locator('#combi-manual-builder')
+        assert '3.8' in box.locator('..').inner_text()
+        all_ids = form.locator('input:checked').evaluate_all("ns=>ns.map(n=>n.value)")
+        assert len(all_ids)==4
+        form.locator('[name=stake]').fill('2,15')
+        calls = (len(p['odds_attempts']),len(p['prediction_attempts']))
+        with closing(sqlite3.connect(p['db'])) as db, db:
+            sid = value.split(':')[1]
+            raw = json.loads(db.execute('SELECT payload_json FROM odds_snapshots WHERE id=?',(sid,)).fetchone()[0])
+            raw['away'] = raw['outcomes'][2]['price'] = 4.0
+            db.execute('UPDATE odds_snapshots SET payload_json=?,away_price=? WHERE id=?',(json.dumps(raw),'4.0',sid))
+        changed = persisted(p)
+        button = page.locator('button[name=page][value="2"]') if browse else form.locator('.ns-market-review-bar button')
+        assert button.count()==1
+        button.focus()
+        with page.expect_navigation(wait_until='networkidle') as nav:
+            page.keyboard.press('Enter')
+        code = nav.value.status
+        option = form.locator('[name=pick_ids][value="'+value+'"]')
+        assert not errors and not p.get('unexpected_browser_requests') and changed==persisted(p)
+        assert calls == (len(p['odds_attempts']),len(p['prediction_attempts']))
+        assert code==409
+        assert page.locator('#combi-preview').count()==0
+        assert option.count()==1 and not option.is_checked()
+        assert option.get_attribute('data-combi-evidence') != before
+        comparison = option.locator('..')
+        assert 'Cuota elegida · 3.8' in comparison.inner_text()
+        assert 'Lectura actual · Casa verificada · 4.0' in comparison.inner_text()
+        assert page.evaluate('document.documentElement.scrollWidth <= document.documentElement.clientWidth')
+        if browse:
+            assert page.locator('[data-combi-page]').get_attribute('data-combi-page') == '2'
+        assert 'ha cambiado' in page.locator('.ns-combi-error').inner_text()
+        assert form.locator('input:checked').evaluate_all("ns=>ns.map(n=>n.value)") == [i for i in all_ids if i!=value]
+        assert form.locator('[name=stake]').input_value()=='2,15'
+        option.focus()
+        page.keyboard.press('Space')
+        assert option.is_checked()
+        review = form.locator('.ns-market-review-bar button')
+        review.focus()
+        with page.expect_navigation(wait_until='networkidle') as again:
+            page.keyboard.press('Enter')
+        assert again.value.status == 200
+        assert page.locator('#combi-preview button[type=submit]').is_visible()
+        assert page.locator('#combi-preview input[name=pick_ids]').evaluate_all('ns=>ns.map(n=>n.value)') == all_ids
+        assert page.locator('#combi-preview input[name=stake]').input_value() == '2.15'
+        assert '4.0' in page.locator('#combi-preview ol').inner_text()
+        assert '3.8' not in page.locator('#combi-preview ol').inner_text()
+        assert not errors and not p.get('unexpected_browser_requests') and changed==persisted(p)
+        assert calls == (len(p['odds_attempts']),len(p['prediction_attempts']))
+    finally:
+        ctx.close()
+
+
+def test_first_preview_price_note_cannot_grant_access_or_supply_odds(customer_cohort):
+    from test_tipster_customer_journey import Forms, fields
+    p = customer_cohort
+    proposal = _four_owned(p)[-1]
+    ids = [leg['id'] for leg in proposal['legs']]
+    client = p['clients']['elite']
+    before = persisted(p)
+    initial = fields(Forms(client.get(proposal['handoff_url']).get_data(as_text=True)).manual())
+    data = {**initial,'pick_ids':ids,'odds':'99.876','stake':'1,20'}
+    fresh = client.post('/combinadas',data=data)
+    assert fresh.status_code == 200 and b'id="combi-preview"' in fresh.data
+    assert b'99.876' not in fresh.data and b'3.8' in fresh.data
+    for invalid in ('','wrong',initial['shown_choices']+'x'):
+        rejected = client.post('/combinadas',data={**data,'shown_choices':invalid})
+        assert rejected.status_code == 409 and b'id="combi-preview"' not in rejected.data
+        assert 'Cuota anterior sin confirmar' in rejected.get_data(as_text=True)
+        assert not any('checked' in field for field in Forms(rejected.get_data(as_text=True)).manual()['inputs'])
+    # A note for a different account must not confirm or disclose a prior price.
+    other = p['clients']['pro']
+    other_csrf = Forms(other.get('/combinadas').get_data(as_text=True)).csrf
+    over_limit = other.post('/combinadas',data={**data,'csrf_token':other_csrf})
+    assert over_limit.status_code == 400 and b'id="combi-preview"' not in over_limit.data
+    assert 'partidos distintos' in over_limit.get_data(as_text=True)
+    switched = other.post('/combinadas',data={**data,'pick_ids':ids[:2],'csrf_token':other_csrf})
+    assert switched.status_code == 409 and b'id="combi-preview"' not in switched.data
+    assert 'Cuota elegida ·' not in switched.get_data(as_text=True)
+    free = p['clients']['free']
+    free_csrf = Forms(free.get('/combinadas').get_data(as_text=True)).csrf
+    denied = free.post('/combinadas',data={**data,'csrf_token':free_csrf})
+    assert denied.status_code == 403 and b'data-combi-proposed' not in denied.data
+    assert client.post('/combinadas',data={**data,'csrf_token':''}).status_code == 403
+    assert before == persisted(p)
+
+
+def test_selection_receipt_retires_on_session_loss(browser, customer_cohort):
+    p = customer_cohort
+    proposal = _four_owned(p)[-1]
+    ctx, page, reqs, errors = open_owned_page(browser, p, url=proposal['handoff_url'], assets_from_app=True)
+    try:
+        form = page.locator('#combi-manual-builder')
+        note = form.locator('input[name=shown_choices]')
+        assert note.count() == 1 and note.input_value()
+        with p['clients']['elite'].session_transaction() as session:
+            session.clear()
+        p['current'][0] += timedelta(seconds=301)
+        with page.expect_response('**/api/client/combinadas?*') as response:
+            page.clock.fast_forward(301000)
+        assert response.value.status == 401
+        expect(note).to_have_count(0)
+        expect(form.locator('[data-combi-proposed]')).to_have_count(0)
+        expect(form.locator('.ns-market-review-bar button')).to_be_disabled()
+        assert not errors and not p.get('unexpected_browser_requests') and not p.get('owned_preview_posts')
+    finally:
+        ctx.close()

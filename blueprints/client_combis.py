@@ -9,7 +9,8 @@ import re
 import json
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
-from flask import Blueprint, g, jsonify, redirect, render_template, request, session
+from flask import Blueprint, current_app, g, jsonify, redirect, render_template, request, session
+from itsdangerous import BadData, URLSafeSerializer
 from engines import client_combi_store as store
 from engines.combi_advisor_engine import CombiError, CONTRACT
 from engines.security_engine import validate_csrf
@@ -58,8 +59,31 @@ def create_client_combi_blueprint(db_path, current_user_resolver=None):
             raise CombiError('CSRF_REQUIRED', 'La sesión ha cambiado. Recarga la página antes de continuar.', 403)
         return user_id
 
-    def read_center(filters=None, selected=None):
-        return store.read_center(db_path, current_user_id(), catalogue_filters=filters, selected=selected)
+    def receipt_for(actor):
+        # Only identify what our own form showed to this account. Never use
+        # this receipt for admission, pricing, revision, or persistence.
+        return URLSafeSerializer(current_app.secret_key, salt='combi-shown-v1:' + actor)
+
+    def verify_display(actor, submitted, resolved, result):
+        try:
+            token = submitted.get('shown_choices')
+            if not isinstance(token, str) or not 1 <= len(token) <= 12000:
+                raise ValueError
+            shown = receipt_for(actor).loads(token)
+            if not isinstance(shown, dict) or not 1 <= len(shown) <= 15:
+                raise ValueError
+        except (BadData, ValueError):
+            return {pid: None for pid in resolved}
+        # Preview and page assembly have separate server reads. Refuse a
+        # replacement observed on either one, including a changed clock.
+        previewed = {p['id']: p for p in (result or {}).get('legs', [])}
+        changes = {}
+        for pid, leg in resolved.items():
+            prior = shown.get(pid)
+            if prior and (prior[0] != combi_evidence(leg)
+                          or (result and (pid not in previewed or prior[0] != combi_evidence(previewed[pid])))):
+                changes[pid] = prior[1]
+        return changes
 
     def response_page(result=None, error='', status=200, submitted=None, review=None, refresh=False):
         submitted = submitted if isinstance(submitted, dict) else {}
@@ -74,7 +98,8 @@ def create_client_combi_blueprint(db_path, current_user_resolver=None):
             filters['target'] = request.args.get('match_id','')[:180]
         read_failure = None
         try:
-            center = read_center(filters, raw_selected)
+            actor = current_user_id()
+            center = store.read_center(db_path, actor, catalogue_filters=filters, selected=raw_selected)
         except CombiError as exc:
             error, status = str(exc), exc.status
             read_failure = exc.code
@@ -127,15 +152,28 @@ def create_client_combi_blueprint(db_path, current_user_resolver=None):
                 if direct:
                     usable = [p for group in direct['groups'] for p in group['choices'] if p['eligible']]
                     entry_message = ('Este partido tiene cuotas disponibles. Elige solo una selección.' if usable else 'El partido aparece primero; no tiene cuotas verificables para añadirlo ahora.')
-        # A browse POST can request the same layout, never supply prices or
-        # eligibility. Keep only the IDs this read resolved for this account.
-        if (not refresh and not result and status == 200 and selected
-                and submitted.get('selection_first') == '1'
-                and (submitted.get('action') == 'browse' or 'page' in submitted)):
+        # Keep only server-resolved choices. This layout flag grants no
+        # capability. An invalid note can only force another explicit choice.
+        changed = {}
+        if (not refresh and submitted.get('selection_first') == '1' and selected
+                and center['capabilities']['can_build'] and not review
+                and submitted.get('action') != 'save' and submitted.get('mode') != 'suggest'
+                and len(selected) <= center['capabilities']['max_legs']):
             resolved = {leg['id']: leg for leg in center['candidates']
-                        if leg['id'].startswith('market:') and leg.get('eligible') is True}
-            if all(pid in resolved for pid in selected):
-                proposal_legs = [resolved[pid] for pid in selected]
+                        if leg['id'] in selected and leg['id'].startswith('market:') and leg.get('eligible') is True}
+            proposal_legs = [resolved[pid] for pid in selected if pid in resolved]
+            changed = verify_display(actor, submitted, resolved, result)
+            if changed or (result and any(pid.startswith('market:') and pid not in resolved for pid in selected)):
+                result = None
+                if status == 200:
+                    status = 409
+                    error = ('La cuota ha cambiado o no se ha podido confirmar. '
+                             'Revisa las condiciones actuales y vuelve a marcar lo que quieras incluir.')
+                selected = [pid for pid in selected if pid not in changed]
+        shown_choices = ''
+        if proposal_legs:
+            shown_choices = receipt_for(actor).dumps({
+                p['id']: [combi_evidence(p), str(p['odds'])] for p in proposal_legs})
         # Keep the requested option visible. Never discard the other candidates or
         # perform a new provider lookup just to populate this entry point.
         first = set(selected) | target_ids
@@ -147,7 +185,7 @@ def create_client_combi_blueprint(db_path, current_user_resolver=None):
                  'date': str(submitted.get('date', ''))[:10],
                  'unavailable': [pid for pid in selected if pid not in known],
                  'entry_message': entry_message,
-                 'proposal_legs': proposal_legs,
+                 'proposal_legs': proposal_legs, 'changed': changed, 'shown_choices': shown_choices,
                  'expand_more': any(p['id'] in first for p in center['candidates'][6:])}
         catalogue = center.get('catalogue') or {'state':'READ_UNAVAILABLE','matches':[],'total':0,'page':1,'pages':1, **filters}
         direct_visible = {leg['id'] for m in catalogue.get('matches',[]) for group in m['groups'] for leg in group['choices'] if leg['eligible']}
@@ -240,7 +278,7 @@ def create_client_combi_blueprint(db_path, current_user_resolver=None):
                         or len(set(selected))!=len(selected)):
                     raise CombiError('INVALID_SELECTION','Revisa tus selecciones.')
                 return response_page(submitted={'pick_ids':selected},refresh=True)
-            result = read_center()
+            result = store.read_center(db_path, current_user_id())
             return jsonify({'ok':True, 'combis':[d['payload'] for d in result['saved'] if not d['locked']], **result})
         except CombiError as exc:
             return jsonify({'ok':False,'error':exc.code,'message':exc.message}), exc.status

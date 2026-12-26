@@ -55,20 +55,22 @@
 <form method="post" action="/combinadas" data-combi-form id="combi-manual-builder"{% if chosen %} class="ns-chosen-builder"{% endif %}>
 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="mode" value="manual">
 <p data-combi-refresh-status role="status" hidden>Catálogo con revisión automática.</p>
-{% if chosen %}<input type="hidden" name="selection_first" value="1"><div id="combi-review-fields" tabindex="-1">{{ review_fields() }}</div>{% endif %}
+{% if chosen %}<div id="combi-review-fields" tabindex="-1">{{ review_fields() }}</div>{% endif %}
 <section data-combi-session-selection{% if not chosen %} hidden{% endif %} aria-label="Selecciones conservadas sin cambiar sus condiciones">
 <h3>{{ 'Tu selección' if chosen else 'Tus selecciones originales' }}</h3>
+{% if chosen %}<input type="hidden" name="selection_first" value="1"><input type="hidden" name="shown_choices" value="{{ form_state.shown_choices }}">{% endif %}
 {% for leg in chosen %}
 <label class="ns-combi-option">
-  <input type="checkbox" name="pick_ids" value="{{ leg.id }}" checked data-market-choice data-market-event="{{ leg.event_key }}"
+  <input type="checkbox" name="pick_ids" value="{{ leg.id }}"{% if leg.id in form_state.selected %} checked{% endif %} data-market-choice data-market-event="{{ leg.event_key }}"
          data-combi-start="{{ leg.kickoff }}" data-combi-evidence="{{ combi_evidence(leg) }}"
          data-combi-valid-until="{{ combi_valid_until(leg) }}" data-combi-original-shown="true" data-combi-proposed>
   <span><strong>{{ leg.match }}</strong>
     <span>{{ 'Doble oportunidad' if leg.market in ['DOUBLE_CHANCE','double_chance'] else 'Resultado final · 1X2' }} · {{ leg.selection_label }}</span>
-    <b>{{ leg.bookmaker }} · {{ leg.odds }}</b>
+    {% if leg.id in form_state.changed %}<strong data-combi-price-change>{% if form_state.changed[leg.id] %}Cuota elegida · {{ form_state.changed[leg.id] }}{% else %}Cuota anterior sin confirmar{% endif %}</strong>{% endif %}
+    <b>{% if leg.id in form_state.changed %}Lectura actual · {% endif %}{{ leg.bookmaker }} · {{ leg.odds }}</b>
     <small>Partido · {{ leg.kickoff|madrid_datetime_label }}</small>
     <small>{{ leg.odds_source }} · {{ quote_clock_label(leg) }}</small>
-    <small data-combi-condition-notice>Precio al elegir · se comprobará al revisar</small>
+    <small data-combi-condition-notice>{% if leg.id in form_state.changed %}Elige de nuevo para incluir esta cuota.{% else %}Precio al elegir · se comprobará al revisar{% endif %}</small>
   </span>
 </label>
 {% endfor %}
