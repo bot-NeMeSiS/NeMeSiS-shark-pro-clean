@@ -1,10 +1,11 @@
 {% macro draft_review(review, can_build=false) -%}
 <section class="ns-combi-panel" id="revision-borrador" aria-labelledby="revision-borrador-titulo" data-combi-review="NEMESIS-COMBI-REVIEW-V1">
-<h2 id="revision-borrador-titulo">Tu borrador, revisado con los datos actuales</h2>
-<p>Guardado: {{ review.created_at|madrid_datetime_label }} · Revisión: {{ review.checked_at|madrid_datetime_label }}</p>
-<p>El original no cambia. Esta lectura consulta lo guardado en NeMeSiS, no una oferta nueva de la casa.</p>
+<h2 id="revision-borrador-titulo">Revisión de tu borrador</h2>
+<p>Guardado: {{ review.created_at|madrid_datetime_label }} · Revisión: <time datetime="{{ review.checked_at }}">{{ review.checked_at|madrid_datetime_label }}</time></p>
+<p>Estos precios corresponden a la hora de revisión. El catálogo se actualiza por separado. Tu borrador original se conserva.</p>
 <p>{{ review.changed_count }} cuotas cambiadas · {{ review.blocked_count }} selecciones bloqueadas o no disponibles.</p>
-{% if not can_build %}<p class="ns-combi-warning">No se han podido confirmar las opciones actuales para preparar este borrador. Se conservan sus datos; no se prepara ni se guarda otra copia en esta lectura.</p>{% elif review.can_prepare %}<p>La vista previa siguiente utiliza las cuotas revisadas. Solo se guardará otro borrador si pulsas el botón correspondiente.</p><p><a href="#combi-preview">Ir a la vista previa</a></p>{% else %}<p class="ns-combi-warning">No se prepara una combinada válida con este borrador. {{ review.reason }} Revisa las selecciones; no se completa con sustituciones.</p><p><a href="#combi-manual-builder">Revisar selecciones</a></p>{% endif %}
+{% if not can_build %}<p class="ns-combi-warning">No se han podido confirmar las opciones actuales para preparar este borrador. Se conservan sus datos; no se prepara ni se guarda otra copia en esta lectura.</p>{% elif review.can_prepare %}<p>La vista previa siguiente se preparó con las cuotas de esta revisión. Guardarla crea otro borrador.</p><p><a data-draft-preview href="#combi-preview">Ir a la vista previa</a></p>{% else %}<p class="ns-combi-warning">No se prepara una combinada válida con este borrador. {{ review.reason }} Revisa las selecciones; no se completa con sustituciones.</p><p><a href="#combi-manual-builder">Revisar selecciones</a></p>{% endif %}
+{% if can_build and review.draft_id %}<p><a class="v933-action" href="/combinadas?borrador={{ review.draft_id|urlencode }}#revision-borrador" target="_blank" rel="noopener noreferrer">Volver a comprobar las cuotas en otra pestaña</a></p>{% endif %}
 {% if not review.can_prepare %}
 {% set blockers = namespace(reasons=[]) %}{% for leg in review.comparisons %}{% for reason in leg.reasons %}{% if reason not in blockers.reasons %}{% set blockers.reasons = blockers.reasons + [reason] %}{% endif %}{% endfor %}{% endfor %}
 {% if blockers.reasons %}<ul aria-label="Motivos que impiden preparar este borrador">{% for reason in blockers.reasons %}<li>{{ reason }}</li>{% endfor %}</ul>{% endif %}
@@ -14,7 +15,7 @@
 <h3>{{ leg.match }}</h3><p>{{ leg.selection }} · {{ leg.bookmaker }}</p>
 <dl class="ns-combi-kpis">
 <div><dt>Cuota del borrador</dt><dd>{{ leg.previous_odds }}</dd><small>{{ leg.previous_at|madrid_datetime_label }}</small></div>
-<div><dt>{{ 'Cuota actual utilizable' if leg.current_is_eligible else 'Última cuota registrada, no utilizable' }}</dt><dd>{{ leg.current_odds if leg.current_odds is not none else 'No disponible' }}</dd>{% if leg.current_at %}<small>{{ leg.current_at|madrid_datetime_label }}</small>{% endif %}</div>
+<div><dt>{{ 'Cuota válida al revisar' if leg.current_is_eligible else 'Cuota no utilizable al revisar' }}</dt><dd>{{ leg.current_odds if leg.current_odds is not none else 'No disponible' }}</dd>{% if leg.current_at %}<small>{{ leg.current_at|madrid_datetime_label }}</small>{% endif %}</div>
 </dl>
 {% if leg.state == 'PRICE_CHANGED' %}<p>La cuota ha cambiado. Comprueba el nuevo cálculo antes de guardar otra copia.</p>{% elif leg.state == 'UNCHANGED' %}<p>La selección y el precio coinciden en esta lectura. No garantiza su aceptación posterior.</p>{% endif %}
 {% for reason in leg.reasons %}<p class="ns-combi-warning">{{ reason }}</p>{% endfor %}
