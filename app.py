@@ -23073,11 +23073,15 @@ def v766_attach_recent_form_highlights(recent_form):
 def enrich_canonical_highlight_surfaces(sender, template, context, **extra):
     if not has_request_context() or request.path.startswith(('/admin','/api/admin')):
         return
-    from engines.highlight_surfaces import copy_view, enrich_context
+    from engines.highlight_surfaces import copy_view, enrich_context, enrich_directo_cards
     settings = admin_operational_settings()
+    enabled = settings.get('settings_readable') is True and settings['highlights_enabled']
+    if request.endpoint == 'live_page' and getattr(template, 'name', None) == 'live.html':
+        if enrich_directo_cards(DB_PATH, context, enabled=enabled):
+            return
     # Availability is presentation metadata; never mutate shared sports evidence.
     context.update(copy_view(context))
-    enrich_context(DB_PATH, context, enabled=settings.get('settings_readable') is True and settings['highlights_enabled'])
+    enrich_context(DB_PATH, context, enabled=enabled)
 
 def v769_get_highlight_snapshot(highlight_id):
     try:

@@ -122,3 +122,176 @@ def test_whole_live_html_matches_legacy_supplements_same_principal_clock_and_coh
     with sqlite3.connect(database) as conn:
         assert conn.execute('SELECT COUNT(*) FROM matches WHERE id IN (?,?)',
                             ('af-980000021', 'af-980000022')).fetchone()[0] == 2
+
+
+@pytest.mark.parametrize('route, role, media, expected', [
+    ('/directo?f=break', 'anonymous', 'missing', None),
+    ('/directo', 'anonymous', 'licensed', True),
+    ('/en-directo', 'ELITE', 'unlicensed', False),
+    ('/live-center', 'FREE', 'missing', None),
+    ('/live', 'PRO', 'disabled', False),
+    ('/directo?f=finished', 'ADMIN', 'licensed', True),
+    ('/directo?f=with_pick', 'ELITE', 'licensed', None),
+    ('/directo?q=MissingTeam', 'FREE', 'licensed', None),
+    ('/directo', 'ELITE', 'unreadable', False),
+])
+def test_directo_highlight_scope_in_actual_render(owned_directo, monkeypatch, route, role, media, expected):
+    from flask import before_render_template, template_rendered
+    from engines import highlight_surfaces as highlights
+    from engines.sportsdb_highlights_engine import ensure_sportsdb_highlights_schema
+    from engines.v934_realtime_sports_engine import invalidate_realtime_cache
+    from test_realtime_request_read_efficiency import _cohort, _freeze
+    from test_picks_read_path_efficiency import business_state
+
+    a, path, anchor = _cohort(owned_directo, count=18)
+    _freeze(a, monkeypatch, anchor)
+    client = client_for(owned_directo, role)
+    if media != 'missing':
+        ensure_sportsdb_highlights_schema(path)
+        with sqlite3.connect(path) as db:
+            for fixture in ('af-980000021', 'af-980000022', 'af-981000000'):
+                db.execute("""INSERT INTO sportsdb_match_highlights
+                    (id,match_id,video_url,rights_status,commercial_use_status,source,updated_at)
+                    VALUES(?,?,?,?,?,?,?)""", ('qa-' + fixture, fixture,
+                    'https://www.youtube.com/watch?v=SYNTHETIC_QA',
+                    'UNKNOWN' if media == 'unlicensed' else 'LICENSED',
+                    'ALLOWED', 'Synthetic QA', anchor.isoformat()))
+    if media in ('disabled', 'unreadable'):
+        settings = a.admin_operational_settings
+        monkeypatch.setattr(a, 'admin_operational_settings', lambda: dict(
+            settings(), settings_readable=media != 'unreadable', highlights_enabled=media != 'disabled'))
+
+    before = business_state(path)
+    invalidate_realtime_cache()
+    batches, captured = [], []
+    reader = highlights.read_highlights_map
+    def track(db, ids, **kwargs):
+        batches.append(tuple(ids))
+        return reader(db, ids, **kwargs)
+    monkeypatch.setattr(highlights, 'read_highlights_map', track)
+    def capture(sender, template, context, **kwargs):
+        if template.name == 'live.html':
+            data = context['data']
+            live = data['live_experience']
+            assert data['sports_metrics'] is live['sports_metrics']
+            assert live['matches'] is live['fixture_surface']['matches']
+            captured.append([(item['id'], item['highlight_read_state'], item['has_highlights'],
+                              item['client_highlight_label']) for item in live['matches']])
+    def previous(sender, template, context, **kwargs):
+        config = a.admin_operational_settings()
+        context.update(highlights.copy_view(context))
+        highlights.enrich_context(a.DB_PATH, context, enabled=(
+            config.get('settings_readable') is True and config['highlights_enabled']))
+
+    # Same actor, cached agenda and frozen evaluation. Replace only the
+    # presentation signal for the reference request, never the reader.
+    original = a.enrich_canonical_highlight_surfaces
+    with template_rendered.connected_to(capture, a.app):
+        assert client.get(route).status_code == 200
+        captured.clear()
+        batches.clear()
+        before_render_template.disconnect(original, a.app)
+        try:
+            with before_render_template.connected_to(previous, a.app):
+                reference = client.get(route)
+        finally:
+            before_render_template.connect(original, a.app)
+        prior_ids = {k for batch in batches for k in batch}
+        batches.clear()
+        result = client.get(route)
+    assert result.status_code == reference.status_code == 200
+    assert result.data == reference.data
+    assert len(captured) == 2 and captured[0] == captured[1]
+    cards = captured[-1]
+    if route in ('/directo?f=break', '/directo?f=with_pick', '/directo?q=MissingTeam'):
+        assert cards == []
+    else:
+        assert len(cards) == 1 and cards[0][2] is expected
+        assert bool(cards[0][3]) is bool(expected)
+    if media in ('disabled', 'unreadable'):
+        assert not batches and cards[0][1] == 'DISABLED_BY_ADMIN'
+    else:
+        assert 'af-981000000' in prior_ids
+        assert batches == ([tuple(card[0] for card in cards)] if cards else [])
+        if cards:
+            assert cards[0][1] == ('CATALOGUE_NOT_INITIALIZED' if media == 'missing' else 'VERIFIED')
+    assert business_state(path) == before
+
+
+def _highlight_context(cards):
+    surface = {'contract': 'NEMESIS-DIRECTO-LIVE-ONLY-V1', 'matches': cards}
+    return {'data': {'live_experience': {'matches': cards, 'fixture_surface': surface}}}
+
+
+@pytest.mark.parametrize('bad_read', [False, True])
+def test_directo_card_batches_preserve_aliases_limits_and_unknown(monkeypatch, bad_read):
+    from engines import highlight_surfaces as hs
+
+    def card(index):
+        return dict(id=str(index), home_team='A', away_team='B', source='synthetic')
+
+    nested = card('tracker')
+    cards = [card(i) for i in range(501)]
+    cards[0].update(match_id='canonical', live_tracker=nested, api_football_live_tracker=nested)
+    cards.extend((cards[0], dict(cards[0]), {'id': 'incomplete'}))
+    context = _highlight_context(cards)
+    data = context['data']
+    data['sports_home'] = {'matches': [cards[0], card('outside')]}
+    calls = []
+    def read(db, ids, *, limit_per_match):
+        calls.append(ids)
+        assert limit_per_match == 1
+        if bad_read and len(calls) == 2:
+            return dict(read_state='READ_UNAVAILABLE', map={})
+        return dict(read_state='VERIFIED', map={ids[0]: [object()]})
+    monkeypatch.setattr(hs, 'read_highlights_map', read)
+    assert hs.enrich_directo_cards('owned', context, enabled=True)
+    assert calls == [['canonical'] + [str(i) for i in range(1, 500)], ['500']]
+    display = context['data']['live_experience']
+    shown = display['matches']
+    assert shown is display['fixture_surface']['matches'] and shown is not cards
+    assert context['data']['sports_home'] is data['sports_home']
+    assert shown[0] is shown[501] and shown[0] is not shown[502] and shown[0] == shown[502]
+    assert shown[0]['live_tracker'] is shown[0]['api_football_live_tracker']
+    assert shown[0]['live_tracker'] is not nested
+    assert 'has_highlights' not in shown[0]['live_tracker'] and shown[-1] == {'id': 'incomplete'}
+    assert all('has_highlights' not in row for row in cards)
+    assert shown[0]['has_highlights'] is (None if bad_read else True)
+    assert shown[1]['has_highlights'] is (None if bad_read else False)
+    assert shown[500]['has_highlights'] is (None if bad_read else True)
+    if bad_read:
+        assert all(row['highlight_read_state'] == 'READ_UNAVAILABLE'
+                   and row['client_highlight_label'] == '' for row in shown[:-1])
+
+
+@pytest.mark.parametrize('case', ['endpoint', 'template', 'contract', 'alias', 'collection', 'member'])
+def test_directo_unproven_surface_uses_general_highlight_walk(app_module, monkeypatch, case):
+    from types import SimpleNamespace
+    from engines import highlight_surfaces as hs
+
+    a = app_module
+    cards = [dict(id='live', home_team='A', away_team='B', source='synthetic')]
+    context = _highlight_context(cards)
+    context['other'] = dict(cards[0], id='extra')
+    surface = context['data']['live_experience']['fixture_surface']
+    if case == 'contract':
+        surface['contract'] = 'future'
+    if case == 'alias':
+        surface['matches'] = list(cards)
+    if case == 'collection':
+        surface['matches'] = context['data']['live_experience']['matches'] = tuple(cards)
+    if case == 'member':
+        cards.append(None)
+    calls = []
+    def read(db, ids, **kwargs):
+        calls.extend(ids)
+        return dict(read_state='VERIFIED', map={})
+    monkeypatch.setattr(hs, 'read_highlights_map', read)
+    monkeypatch.setattr(a, 'admin_operational_settings',
+                        lambda: {'settings_readable': True, 'highlights_enabled': True})
+    template = SimpleNamespace(name='other.html' if case == 'template' else 'live.html')
+    with a.app.test_request_context('/picks' if case == 'endpoint' else '/directo'):
+        a.enrich_canonical_highlight_surfaces(a.app, template, context)
+    assert calls == ['live', 'extra']
+    assert context['other']['has_highlights'] is False
+    assert 'has_highlights' not in cards[0]
