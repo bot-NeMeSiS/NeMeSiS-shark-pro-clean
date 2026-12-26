@@ -48,6 +48,8 @@
   let stopped = false;
   let failures = 0;
   let generation = 0;
+  // A discarded response cannot clear an expiry, access or connection warning.
+  let keepWarning = false;
   const serverNow = () => base + performance.now() - received;
   const madridDay = (instant) => {
     if (!Number.isFinite(instant)) return '';
@@ -93,7 +95,12 @@
     const preview = document.getElementById('combi-preview');
     if (!preview) return;
     const buttons = [...preview.querySelectorAll('button[type="submit"]')];
-    const wasFocused = buttons.includes(document.activeElement);
+    const jump = root.querySelector('[data-draft-preview][href]');
+    const wasFocused = buttons.includes(document.activeElement) || document.activeElement === jump;
+    if (jump) {
+      jump.removeAttribute('href');
+      jump.textContent = 'Vuelve a revisar las condiciones antes de guardar.';
+    }
     buttons.forEach((button) => { button.disabled = true; });
     let node = preview.querySelector('[data-combi-needs-review]');
     if (!node) { node = document.createElement('p'); node.dataset.combiNeedsReview = ''; node.setAttribute('role','status'); preview.append(node); }
@@ -140,6 +147,7 @@
       }
     });
     if (retired && !stopped && navigator.onLine) {
+      keepWarning = true;
       status.textContent = 'Algunas opciones han dejado de estar disponibles. Comprueba las condiciones antes de continuar.';
     }
     options.querySelectorAll('[data-market-match]').forEach((card) => {
@@ -159,6 +167,7 @@
   }
   function unavailable(message) {
     replacements = new WeakMap();
+    keepWarning = true;
     status.textContent = message;
     root.querySelectorAll('a[data-provider-valid-until]').forEach((link) => {
       retireOffer(link, 'Vigencia sin confirmar · vuelve a revisar');
@@ -176,6 +185,7 @@
     const proposals = root.querySelector('[data-provider-proposals]');
     const preview = document.getElementById('combi-preview');
     const history = root.querySelector('#combinadas-guardadas');
+    const review = root.querySelector('[data-combi-review]');
     const keptFilters = filters();
     if (!providerView && !form.querySelector('[data-combi-access-filters]')) {
       const controls = keptFilters.filter(([name]) => options.querySelector('[name="' + name + '"]'));
@@ -190,12 +200,13 @@
     }
     const moveFocus = options.contains(active) || retained.contains(active)
       || (proposals && proposals.contains(active)) || (preview && preview.contains(active))
-      || (history && history.contains(active));
+      || (history && history.contains(active)) || (review && review.contains(active));
     generation += 1;
     unavailable('Tu sesión o acceso ha cambiado. Abre de nuevo esta página para comprobarlo.');
     options.replaceChildren(); retained.replaceChildren(); retained.hidden = true;
     if (proposals) proposals.replaceChildren();
     if (preview) preview.replaceChildren();
+    if (review) review.remove();
     const count = form.querySelector('[data-selection-count]');
     if (count) count.textContent = '0 selecciones marcadas';
     if (!providerView) form.querySelectorAll('button[type="submit"]:not([name="action"][value="browse"])').forEach((button) => {
@@ -321,6 +332,7 @@
     });
     root.querySelectorAll('[data-combi-suggest]').forEach((button) => { button.disabled = payload.can_suggest !== true; });
     if (changed) requireReview();
+    keepWarning = false;
     status.textContent = providerView ? 'Pronósticos y cuotas actualizados. Tus borradores no se han sustituido.'
       : changed ? 'Catálogo actualizado. Revisa las condiciones de tus selecciones conservadas.'
       : 'Catálogo actualizado. Tus selecciones y borradores no se han sustituido.';
@@ -369,7 +381,9 @@
       }
       const payload = await boundedJSON(response);
       if (stopped || generation !== requestGeneration || !navigator.onLine) return;
-      apply(payload,began,ids,submittedFilters);
+      if (!apply(payload,began,ids,submittedFilters) && !keepWarning) {
+        status.textContent = 'La vista no se actualizó porque cambiaste los filtros o la selección. Revisa las condiciones antes de continuar.';
+      }
       failures = 0; retryUntil = 0; next = performance.now() + 300000;
     } catch (_) {
       if (stopped || generation !== requestGeneration) return;
