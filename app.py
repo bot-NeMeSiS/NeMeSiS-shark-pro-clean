@@ -10737,7 +10737,7 @@ def favorite_sets(user_id=None, favorites=None):
     }
 
 
-def annotate_match(match, favs=None, include_timeline=True):
+def annotate_match(match, favs=None, include_timeline=True, *, timeline_reader=None):
     favs = favs or (favorite_sets() if has_request_context() else {"team": set(), "league": set(), "match": set(), "all": []})
     match_key = str(match.get("id") or "").lower()
     comp_key = str(match.get("competition_key") or "").lower()
@@ -10761,7 +10761,7 @@ def annotate_match(match, favs=None, include_timeline=True):
     match["status_info"] = canonical_match_status(match)
     match["client_live_minute"] = canonical_live_minute(match)
     match["real_time_state"] = real_time_state(match)
-    match["timeline"] = match_timeline(match) if include_timeline else []
+    match["timeline"] = (timeline_reader or match_timeline)(match) if include_timeline else []
     match["live_depth"] = live_depth(match)
     if match["status_info"].get("key") == "STALE":
         match["live_depth"].update(state="STALE", label="Datos retrasados", badge="stale", minute="")
@@ -10801,6 +10801,20 @@ def _home_timeline_cache():
     return cache.setdefault(str(DB_PATH), {})
 
 
+def _read_match_timeline_batch(chunk):
+    grouped = {match_id: [] for match_id in chunk}
+    placeholders = ','.join('?' for _ in chunk)
+    # Same per-match ordering/limit as the individual reader, one bounded batch.
+    events = rows(f'''SELECT * FROM (
+        SELECT *, ROW_NUMBER() OVER (PARTITION BY match_id ORDER BY created_at DESC) AS _home_rank
+        FROM match_timeline WHERE match_id IN ({placeholders})
+    ) WHERE _home_rank <= 20 ORDER BY match_id, created_at DESC''', tuple(chunk))
+    for event in events:
+        event.pop('_home_rank', None)
+        grouped[str(event['match_id'])].append(event)
+    return grouped
+
+
 def _prefetch_home_timelines(matches):
     cache = _home_timeline_cache()
     if cache is None:
@@ -10810,16 +10824,7 @@ def _prefetch_home_timelines(matches):
     pending = pending[:max(0, 2048 - len(cache))]
     for offset in range(0, len(pending), 256):
         chunk = pending[offset:offset + 256]
-        grouped = {match_id: [] for match_id in chunk}
-        placeholders = ','.join('?' for _ in chunk)
-        # Same per-match ordering/limit as the individual reader, one bounded batch.
-        events = rows(f'''SELECT * FROM (
-            SELECT *, ROW_NUMBER() OVER (PARTITION BY match_id ORDER BY created_at DESC) AS _home_rank
-            FROM match_timeline WHERE match_id IN ({placeholders})
-        ) WHERE _home_rank <= 20 ORDER BY match_id, created_at DESC''', tuple(chunk))
-        for event in events:
-            event.pop('_home_rank', None)
-            grouped[str(event['match_id'])].append(event)
+        grouped = _read_match_timeline_batch(chunk)
         cache.update({key: json.dumps(value, ensure_ascii=False) for key, value in grouped.items()})
 
 
@@ -12075,13 +12080,16 @@ def _player_route_candidates(player_id):
 
 def _player_event_payload(row):
     item = dict(row or {})
+    minute = item.get("elapsed")
+    if minute in (None, ""):
+        minute = item.get("minute")
     return {
         "id": item.get("id") or item.get("event_id"),
         "provider_event_id": item.get("id") or item.get("event_id"),
         "match_id": item.get("fixture_id") or item.get("match_id"),
         "fixture_id": item.get("fixture_id") or item.get("match_id"),
-        "elapsed": item.get("elapsed") or item.get("minute"),
-        "minute": item.get("elapsed") or item.get("minute"),
+        "elapsed": minute,
+        "minute": minute,
         "extra": item.get("extra"),
         "team_id": item.get("team_id"),
         "team_name": item.get("team_name"),
@@ -12103,55 +12111,52 @@ def _player_local_rows(player_id):
     if not lowered:
         return {"profiles": [], "events": [], "lineups": [], "injuries": []}
     placeholders = ",".join(["?"] * len(lowered))
-    profiles = []
-    events = []
-    lineups = []
-    injuries = []
-
-    def select_player_rows(table, search_columns, order_columns, limit):
-        if not db_table_exists(table):
+    def select_player_rows(table, search_columns, date_columns, limit):
+        # Only the four internal declarations below supply SQL identifiers.
+        schema = one("SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (table,))
+        if not schema:
             return []
-        available_columns = _sqlite_table_columns(table)
-        filters = [
-            f"lower(COALESCE({column},'')) IN ({placeholders})"
-            for column in search_columns
-            if column in available_columns
-        ]
+        columns = {row["name"] for row in rows(f"PRAGMA table_info({table})")}
+        filters = [f"lower(COALESCE({key},'')) IN ({placeholders})"
+                   for key in search_columns if key in columns]
         if not filters:
             return []
-        order_parts = [column for column in order_columns if column in available_columns]
-        order_sql = ""
-        if order_parts:
-            order_sql = " ORDER BY " + ", ".join(order_parts)
+        order = [f"julianday({key}) DESC" for key in date_columns if key in columns]
+        if table == "api_football_live_events":
+            minutes = [f"NULLIF({key},'')" for key in ("elapsed", "minute") if key in columns]
+            if minutes:
+                value = minutes[0] if len(minutes) == 1 else f"COALESCE({', '.join(minutes)})"
+                order.append(f"CAST({value} AS INTEGER) DESC")
+            if "extra" in columns:
+                order.append("CAST(COALESCE(NULLIF(extra,''),0) AS INTEGER) DESC")
+        if "id" in columns:
+            order.append("id DESC")
+        # Narrow the candidates in this same statement before fetching wide
+        # JSON rows. Use a direct bounded read for alternate table layouts.
+        use_rowid = ("_rowid_" not in {key.lower() for key in columns}
+                     and not re.search(r"\bWITHOUT\s+ROWID\b", schema["sql"] or "", re.I))
+        if use_rowid:
+            order.append("_rowid_ DESC")
+        ordering = " ORDER BY " + ", ".join(order) if order else ""
+        selection = f"FROM {table} WHERE {' OR '.join(filters)}{ordering} LIMIT ?"
         params = tuple(value for _column in filters for value in lowered) + (int(limit),)
-        return rows(
-            f"SELECT * FROM {table} WHERE {' OR '.join(filters)}{order_sql} LIMIT ?",
-            params,
-        )
+        if use_rowid:
+            return rows(f"SELECT * FROM {table} WHERE _rowid_ IN (SELECT _rowid_ {selection}){ordering}", params)
+        return rows(f"SELECT * {selection}", params)
 
     profiles = select_player_rows(
-        "player_profiles",
-        ["id", "player_id", "player_name"],
-        ["last_seen_at DESC", "updated_at DESC"],
-        5,
+        "player_profiles", ["id", "player_id", "player_name"], ["last_seen_at", "updated_at"], 5,
     )
     events = select_player_rows(
         "api_football_live_events",
         ["player_id", "player_name", "assist_id", "assist_name", "related_player_id", "related_player_name"],
-        ["captured_at DESC", "CAST(COALESCE(elapsed,'0') AS INTEGER) DESC"],
-        80,
+        ["captured_at"], 80,
     )
     lineups = select_player_rows(
-        "api_football_lineups_deep",
-        ["player_id", "player_name"],
-        ["captured_at DESC"],
-        80,
+        "api_football_lineups_deep", ["player_id", "player_name"], ["captured_at"], 80,
     )
     injuries = select_player_rows(
-        "api_football_injuries_history",
-        ["player_id", "player_name"],
-        ["date_reported DESC", "captured_at DESC"],
-        40,
+        "api_football_injuries_history", ["player_id", "player_name"], ["date_reported", "captured_at"], 40,
     )
     for item in events:
         item.setdefault("source", "api_football_live_events")
@@ -12230,17 +12235,30 @@ def _player_related_matches(player_rows, player_fact, limit=60):
         payload = _player_event_payload(event)
         key = str(payload.get("match_id") or "")
         event_buckets.setdefault(key, []).append(payload)
-    annotated = []
-    for match in matches:
-        if is_fake_match(match):
-            continue
-        item = annotate_match(match)
-        key = str(item.get("id") or item.get("external_id") or "")
-        timeline = event_buckets.get(key) or event_buckets.get(str(item.get("external_id") or "")) or []
-        if timeline:
-            item["timeline"] = timeline
-        annotated.append(item)
-    return annotated
+    def personal_events(match):
+        key = str(match.get("id") or match.get("external_id") or "")
+        return event_buckets.get(key) or event_buckets.get(str(match.get("external_id") or ""))
+
+    # Never fetch a general timeline that the player's own events replace.
+    # Preserve the same per-match fallback at the same point in annotation.
+    kept = [match for match in matches if not is_fake_match(match)]
+    pending = list(dict.fromkeys(str(match["id"]) for match in kept
+                                 if match.get("id") is not None and not personal_events(match)))
+    general = {}
+    for offset in range(0, len(pending), 256):
+        general.update(_read_match_timeline_batch(pending[offset:offset + 256]))
+
+    def timeline_for(match):
+        events = personal_events(match)
+        if events:
+            return events
+        key = str(match.get("id"))
+        if match.get("id") is None or key not in general:
+            return match_timeline(match)
+        return general[key] or fallback_timeline(match)
+
+    favorites = favorite_sets() if kept and has_request_context() else None
+    return [annotate_match(match, favs=favorites, timeline_reader=timeline_for) for match in kept]
 
 
 def player_page_data(player_id, limit=60):

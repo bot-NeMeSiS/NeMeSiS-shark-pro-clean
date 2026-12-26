@@ -8,6 +8,7 @@ files, call generative AI or invent unavailable sports facts.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any, Iterable, Mapping
 
 from engines.content_rights_engine import classify_media_asset
@@ -172,20 +173,35 @@ def _participation_summary(
     }
 
 
+def _event_order(event: Mapping[str, Any]) -> tuple[str, int, int]:
+    stamp = _text(event.get("match_date") or event.get("captured_at") or event.get("timestamp"), 80)
+    try:
+        recorded = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+        if recorded.tzinfo is not None:
+            recorded = recorded.astimezone(timezone.utc).replace(tzinfo=None)
+        instant = recorded.isoformat()
+    except (ValueError, OverflowError):
+        instant = ""
+
+    def number(primary: str, alternative: str, missing: int) -> int:
+        value = event.get(primary)
+        if value in (None, ""):
+            value = event.get(alternative)
+        try:
+            return int(value)
+        except (ValueError, TypeError, OverflowError):
+            return missing
+
+    return instant, number("minute", "elapsed", -1), number("added_time", "extra", 0)
+
+
 def _player_timeline(events: Iterable[Mapping[str, Any]], matches: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
     matches_by_id = {
         _text(match.get("id") or match.get("match_id") or match.get("external_id"), 160): match
         for match in _items(matches)
     }
     timeline = []
-    for event in sorted(
-        _items(events),
-        key=lambda item: (
-            _text(item.get("match_date") or item.get("captured_at") or item.get("timestamp"), 80),
-            int(item.get("minute") or item.get("elapsed") or 0),
-        ),
-        reverse=True,
-    )[:14]:
+    for event in sorted(_items(events), key=_event_order, reverse=True)[:14]:
         match_id = _text(event.get("match_id") or event.get("fixture_id"), 160)
         match = _mapping(matches_by_id.get(match_id))
         timeline.append({
