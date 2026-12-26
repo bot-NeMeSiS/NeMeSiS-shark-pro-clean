@@ -295,3 +295,142 @@ def test_directo_unproven_surface_uses_general_highlight_walk(app_module, monkey
     assert calls == ['live', 'extra']
     assert context['other']['has_highlights'] is False
     assert 'has_highlights' not in cards[0]
+
+
+def _future_pick(owned_directo, monkeypatch, status='published'):
+    from test_realtime_request_read_efficiency import _cohort, _freeze
+    from engines.v934_realtime_sports_engine import invalidate_realtime_cache
+
+    a, path, anchor = _cohort(owned_directo, 1)
+    _freeze(a, monkeypatch, anchor)
+    stamp = anchor.isoformat()
+    with sqlite3.connect(path) as db:
+        db.execute("""INSERT INTO picks
+            (id,match_id,home_team,away_team,market,selection,reasoning,status,
+             membership_required,odds,bookmaker,source,match_date,created_at,updated_at,published_at,raw_json)
+            SELECT 'only-future-pick',id,home_team,away_team,'1x2','1','Synthetic future pick QA',
+                   ?,'ELITE',1.8,'Casa QA','SIMULATED_QA',match_date,?,?,?,'{}'
+              FROM matches WHERE id='af-981000000'""",
+            (status, stamp, stamp, stamp if status == 'published' else None))
+    invalidate_realtime_cache()
+    return a, path, anchor
+
+
+@pytest.mark.parametrize('role,status', [(role, 'published') for role in ROLES] + [('ELITE', 'draft')])
+def test_directo_future_pick_keeps_global_count_and_live_filter_separate(owned_directo, monkeypatch, role, status):
+    import re
+    from test_picks_read_path_efficiency import business_state, capture
+
+    a, path, _ = _future_pick(owned_directo, monkeypatch, status)
+    client = client_for(owned_directo, role)
+    before = business_state(path)
+    with capture(a) as contexts:
+        live = client.get('/directo')
+        experience = contexts[-1]['live_experience']
+        assert len(experience['matches']) == 1
+        assert experience['sports_metrics']['matches_with_picks'] == int(status == 'published')
+        filtered = client.get('/directo?f=with_pick')
+        assert contexts[-1]['live_experience']['matches'] == []
+        assert 'No hay partidos para este estado' in filtered.get_data(as_text=True)
+        picks = client.get('/picks')
+        visible = 'only-future-pick' in [item['id'] for item in contexts[-1]['picks']]
+    assert live.status_code == filtered.status_code == picks.status_code == 200
+    assert visible == (status == 'published' and role in ('ELITE', 'ADMIN'))
+    if not visible:
+        assert b'Synthetic future pick QA' not in picks.data
+    assert b'Synthetic future pick QA' not in live.data + filtered.data
+    assert before == business_state(path)
+    anchors = re.findall(r'<a\b[^>]+>.*?</a>', live.get_data(as_text=True), re.S)
+    filters = [item for item in anchors if 'href="/directo?f=with_pick"' in item]
+    actions = [item for item in anchors if 'href="/picks"' in item and 'v933-kpi' in item]
+    assert len(filters) == 1 and 'Directo con pronóstico' in filters[0]
+    assert len(actions) == 1 and 'Pronósticos' in actions[0] and '<strong>Ver</strong>' in actions[0]
+
+
+@pytest.mark.parametrize('width,language,javascript', [
+    (320, 'es', True), (390, 'es', False), (390, 'es', True), (768, 'fr', True), (1440, 'en', True),
+])
+def test_directo_future_pick_keyboard_and_accessible_counts(owned_directo, auth_server, monkeypatch,
+                                                            width, language, javascript):
+    import os
+    import re
+    from playwright.sync_api import sync_playwright
+    from engines.ui_localization_engine import translate
+    from engines.v934_realtime_sports_engine import invalidate_realtime_cache
+
+    from hashlib import sha256
+    from pathlib import Path
+    from urllib.parse import parse_qs, urlsplit
+
+    a, path, anchor = _future_pick(owned_directo, monkeypatch)
+    digest = sha256((Path(a.app.static_folder) / 'v934-realtime.js').read_bytes()).hexdigest()
+    origin = auth_server[2]
+    errors, blocked = [], []
+    def own_get(route):
+        if route.request.url.startswith(origin + '/') and route.request.method == 'GET':
+            return route.continue_()
+        blocked.append(route.request.resource_type)
+        return route.abort()
+    def label(value):
+        return translate(value, language)
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.environ['NEMESIS_QA_CHROMIUM'])
+        try:
+            context = browser.new_context(viewport={'width': width, 'height': 844},
+                locale=language, timezone_id='Europe/Madrid', java_script_enabled=javascript,
+                service_workers='block', reduced_motion='reduce')
+            context.route('**/*', own_get)
+            page = context.new_page()
+            page.on('pageerror', lambda error: errors.append(type(error).__name__))
+            page.set_default_timeout(6500)
+            if javascript:
+                page.clock.install(time=anchor)
+            assert page.goto(origin + '/directo', wait_until='networkidle').status == 200
+            script = page.locator('script[src*="v934-realtime.js"]').get_attribute('src')
+            assert parse_qs(urlsplit(script).query) == {'v': [digest]}
+            assert page.locator('html').get_attribute('lang') == language
+            assert (label('Pronósticos'), label('Ver')) == {
+                'es': ('Pronósticos', 'Ver'), 'en': ('Predictions', 'View'), 'fr': ('Pronostics', 'Voir')
+            }[language]
+            panel = page.locator('.ns16-live-summary')
+            panel.locator('summary').click()
+            scope = page.locator('[data-v934-directo="inplace-v1"]')
+            assert scope.get_attribute('data-sports-matches-with-picks') == '1'
+            tiles = panel.locator('.v933-kpi')
+            assert tiles.count() == 4
+            link = tiles.nth(3)
+            def check_links():
+                for index, (name, value) in enumerate([('En directo', '1'), ('Descanso', '0'),
+                                                       ('Finalizados', '0'), ('Pronósticos', label('Ver'))]):
+                    tile = tiles.nth(index)
+                    assert tile.is_visible()
+                    pattern = re.compile(re.escape(label(name)) + '.*' + re.escape(value), re.I)
+                    assert panel.get_by_role('link', name=pattern).count() == 1, tile.aria_snapshot()
+                    if javascript and index < 3:
+                        assert tile.get_attribute('aria-description') == label(
+                            'Recuento de información disponible; cada marcador conserva su propia vigencia.')
+                assert link.get_attribute('href') == '/picks'
+                assert link.locator('strong').inner_text().strip().casefold() == label('Ver').casefold()
+                tab = page.locator('a[href="/directo?f=with_pick"]')
+                assert tab.count() == 1 and tab.text_content().strip() == label('Directo con pronóstico')
+                assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+            check_links()
+            link.focus()
+            if javascript:
+                with sqlite3.connect(path) as db:
+                    db.execute("UPDATE picks SET status='draft' WHERE id='only-future-pick'")
+                invalidate_realtime_cache()
+                with page.expect_response(lambda r: '/api/realtime/sports?' in r.url and 'directo-v2' in r.url) as poll:
+                    page.clock.fast_forward(max(45000, int(scope.get_attribute('data-v934-poll')) * 1000) + 250)
+                result = poll.value
+                assert result.status == 200
+                assert result.json()['fixture_identity']['general']['counts']['with_pick'] == 0
+                page.locator('[data-v934-directo][data-sports-matches-with-picks="0"]').wait_for(state='attached')
+                assert link.evaluate('el => document.activeElement === el')
+                check_links()
+            page.keyboard.press('Enter')
+            page.wait_for_url(origin + '/picks')
+            assert 'Synthetic future pick QA' not in page.locator('body').inner_text()
+            assert not errors and not blocked
+        finally:
+            browser.close()

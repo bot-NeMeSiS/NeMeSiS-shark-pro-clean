@@ -1126,9 +1126,9 @@
           setNodeText(kpi.querySelector('strong'), value);
           setNodeText(kpi.querySelector('small'), completeCount ? (groupedMode && fixtureInfo.unresolved_singletons > 0
             ? 'Lecturas disponibles' : 'Ahora') : 'Pendiente de confirmar');
-          if (groupedMode) kpi.setAttribute('aria-label', completeCount
+          if (groupedMode) kpi.setAttribute('aria-description', text(completeCount
             ? 'Recuento de información disponible; cada marcador conserva su propia vigencia.'
-            : 'Recuento no disponible temporalmente');
+            : 'Recuento no disponible temporalmente'));
         });
       }
       if (completeCount || degraded || hasResponse) {
