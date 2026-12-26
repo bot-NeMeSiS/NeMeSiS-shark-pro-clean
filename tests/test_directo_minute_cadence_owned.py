@@ -266,7 +266,8 @@ def _app_stubs(a,monkeypatch,path,priority=True):
     monkeypatch.setattr(a,"DB_PATH",path)
     monkeypatch.setattr(a,"has_request_context",lambda:False)
     calls=[]
-    def window(*, minute_profile=False):
+    def window(*, minute_profile=False, scheduled_full=False):
+        assert not (minute_profile and scheduled_full)
         calls.append("window")
         return {"live_refresh_required":True,"live_refresh_priority":priority}
     monkeypatch.setattr(a,"sports_sync_window_state",window)

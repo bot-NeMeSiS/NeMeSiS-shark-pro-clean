@@ -1652,7 +1652,7 @@ def _sports_window_rows(query, params=()):
             conn.rollback()
 
 
-def sports_sync_window_state(*, minute_profile=False):
+def sports_sync_window_state(*, minute_profile=False, scheduled_full=False):
     """Read relevant live/near-kickoff rows without sorting the whole matches table."""
     now_madrid = datetime.now(TZ)
     window_start = now_madrid - timedelta(hours=3)
@@ -1711,10 +1711,10 @@ def sports_sync_window_state(*, minute_profile=False):
         except Exception:
             pass
 
-    # Both minute gates require an aware kickoff within the three-hour
-    # window. Old LIVE flags and date-only fallback rows must not fill all
-    # 600 places ahead of a current subject the queries already returned.
-    prefer_clock = minute_profile is True and len(candidates) > 600
+    # The scheduled tracker needs the same kickoff proof before heavy work
+    # as on light minutes. Do not let old flags crowd it out of the 600 rows.
+    # Only the light profile may also use native_start_opportunity.
+    prefer_clock = (minute_profile is True or scheduled_full is True) and len(candidates) > 600
     if prefer_clock:
         from engines.live_refresh_priority import _aware_iso, _WINDOW
         now_utc = now_madrid.astimezone(timezone.utc)
@@ -1917,7 +1917,8 @@ def run_sports_sync_cycle(force=False, trigger_type="sports_cron", include_odds=
     """Refresh sports cache without Telegram, payments or render-time provider calls."""
     started_at = now_iso()
     window_started = time.monotonic()
-    before = sports_sync_window_state()
+    before = (sports_sync_window_state(scheduled_full=True)
+              if scheduled_minute is True and force is False else sports_sync_window_state())
     _log_sports_stage_duration("window_before", window_started)
     if has_request_context():
         close_request_read_db()

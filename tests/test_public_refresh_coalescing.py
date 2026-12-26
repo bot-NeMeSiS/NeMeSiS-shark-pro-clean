@@ -1071,3 +1071,109 @@ def test_minute_window_keeps_first_subject_and_full_round_order(owned_directo, m
     assert not full["live_refresh_priority"] and light["live_refresh_priority"]
     assert full["live_refresh_required"] and light["live_refresh_required"]
     assert len(queries) == 6 and all("LIMIT 600" in query for query in queries)
+
+
+@pytest.mark.parametrize("old,setup,calendar_cost", [
+    (600, 0, 10), (600, 6, 0), (600, 6, 10), (599, 6, 10), (600, 16, 0)
+])
+def test_scheduled_round_keeps_visible_tracker_ahead_of_calendar(
+        owned_directo, monkeypatch, old, setup, calendar_cost):
+    """Simulated initialization and calendar costs share the real request deadline."""
+    from engines import live_minute_cadence as cadence
+    from engines.cron_request_budget import CronRequestBudget
+
+    a, path, _, _ = owned_directo
+    now = datetime.now(a.TZ).replace(microsecond=0)
+    then = now - timedelta(days=2)
+    mid = "af-980000021"
+    with sqlite3.connect(path) as db:
+        if not any(r[1] == "status_short" for r in db.execute("PRAGMA table_info(matches)")):
+            db.execute("ALTER TABLE matches ADD COLUMN status_short TEXT")
+        db.executemany("""INSERT INTO matches
+            (rowid,id,match_date,match_time,kickoff_iso,status,updated_at,last_synced_at,
+             home_team,away_team,competition_name,source)
+            VALUES(?,?,?,?,?,?,?,?,'Madrid','Barcelona','La Liga','api_football_live')""",
+            ((-i, f"ancient-{i}", then.date().isoformat(), then.strftime("%H:%M"),
+              then.isoformat(), '2H', then.isoformat(), then.isoformat()) for i in range(1, old + 1)))
+
+    client = client_for(owned_directo, "ELITE")
+    initial = business_state(path)
+
+    def visible():
+        response = client.get("/api/realtime/sports?scope=matches&consumer=directo-v2")
+        assert response.status_code == 200 and response.get_json()["no_external_calls"]
+        return [r["realtime_state"]["provider_observed_at"] for r in response.get_json()["matches"]
+                if r["id"] == mid and r["realtime_state"]["is_live"]]
+
+    before = visible()
+    assert len(before) == 1
+    slot = now.astimezone(timezone.utc).replace(minute=5 * (now.minute // 5))
+    monkeypatch.setattr(cadence, "utc_now", lambda: slot)
+    elapsed = [0.]
+    calls = []
+
+    def stage(name):
+        def simulate(*args, **kwargs):
+            calls.append((name, kwargs))
+            if name == "calendar":
+                elapsed[0] += calendar_cost
+            return {"ok": True, "status": "NO_DATA", "external_calls": 0, "fixtures_count": 0}
+        return simulate
+
+    for func, name in [("sync_api_football_live_tracker", "live"),
+                       ("sync_api_football_match_window", "calendar"),
+                       ("refresh_api_football_statistics_if_due", "statistics"),
+                       ("run_api_exploitation_if_due", "deep"), ("run_pick_grading", "grading")]:
+        monkeypatch.setattr(a, func, stage(name))
+    monkeypatch.setattr(a, "_api_football_deep_enrichment_candidates", lambda **kw: {})
+    monkeypatch.setattr(a, "automation_safe_set", lambda *args, **kw: {"ok": True})
+    monkeypatch.setattr(a, "api_exploitation_summary", lambda *args: {})
+    monkeypatch.setattr(a, "_sports_entity_freshness_snapshot", lambda **kw: {})
+    monkeypatch.setattr(a, "_build_sports_pipeline_diagnostics", lambda *args: {})
+    with a.app.test_request_context("/api/automation/sports/sync", method="POST"):
+        with CronRequestBudget(clock=lambda: elapsed[0]):
+            elapsed[0] += setup
+            result = a.bounded_sports_sync(cadence_profile="minute_v1")
+        if setup == 16:
+            assert calls == [] and result["controlled_deferrals"] == ["TIME_BUDGET"]
+        else:
+            assert result["sports_cadence"]["state"] == "FULL_ROUND"
+            assert result["window_before"]["live_refresh_priority"] is True
+            assert "minute_start_opportunity" not in result["window_before"]
+            assert result["window_before"]["complete_cached_matches"] <= 600
+            assert result["live"]["status"] == "NO_DATA"
+            assert result["window_after"]["observation_scope"] == "BEFORE_REFRESH_REUSED"
+            duplicate = a.bounded_sports_sync(cadence_profile="minute_v1")
+            assert duplicate["sports_cadence"]["state"] == "DUPLICATE"
+            assert calls[0] == ("live", {"scheduled_minute": True, "force": False, "deep_limit": 0})
+            assert calls[1][0] == "calendar"
+            assert [name for name, _ in calls].count("live") == 1
+            if setup + calendar_cost == 16:
+                assert len(calls) == 2 and result["statistics"]["status"] == "TIME_BUDGET"
+    assert result["external_calls"] == result["processed"] == 0
+    assert visible() == before and business_state(path) == initial
+
+
+def test_scheduled_round_preserves_first_observation_and_clock_veto(owned_directo, monkeypatch):
+    a, _, _, _ = owned_directo
+    now = datetime.now(a.TZ)
+    old = now - timedelta(days=2)
+    rows = [{"id": str(i), "home_team": "Madrid", "away_team": "Barcelona",
+             "competition_name": "La Liga", "source": "api_football_live", "status": "2H",
+             "kickoff_iso": old.isoformat(), "match_date": old.date().isoformat(),
+             "last_synced_at": old.isoformat()} for i in range(600)]
+    newer = dict(rows[0], kickoff_iso=(now - timedelta(minutes=45)).isoformat(),
+                 match_date=now.date().isoformat(), last_synced_at=now.isoformat())
+    near = [newer, dict(newer, id="unknown", kickoff_iso=now.replace(tzinfo=None).isoformat())]
+    queries = []
+
+    def read(query, params):
+        queries.append(query)
+        return rows if "status_short" in query else near
+
+    monkeypatch.setattr(a, "_sports_window_rows", read)
+    assert not a.sports_sync_window_state(scheduled_full=True)["live_refresh_priority"]
+    near.append(dict(newer, id="distinct"))
+    assert a.sports_sync_window_state(scheduled_full=True)["live_refresh_priority"]
+    assert not a.sports_sync_window_state()["live_refresh_priority"]
+    assert len(queries) == 6 and all("LIMIT 600" in query for query in queries)
