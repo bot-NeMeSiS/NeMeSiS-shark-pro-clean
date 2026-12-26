@@ -28648,9 +28648,17 @@ def client_pick_readiness(summary, *, active_count=0, locked_count=0, watchlist_
     fresh_odds_matches = 0
     complete_market_matches = 0
     for match in upcoming:
-        recommendation = v565_recommendation_for_match(match)
-        odds = recommendation.get("odds") if isinstance(recommendation.get("odds"), dict) else {}
-        market_forecast = recommendation.get("market_forecast") if isinstance(recommendation.get("market_forecast"), dict) else {}
+        show_card = len(watchlist) < max(0, min(12, int(watchlist_limit or 0)))
+        if show_card:
+            recommendation = v565_recommendation_for_match(match)
+            odds = recommendation.get("odds") if isinstance(recommendation.get("odds"), dict) else {}
+            market_forecast = recommendation.get("market_forecast") if isinstance(recommendation.get("market_forecast"), dict) else {}
+        else:
+            # Off-card fixtures still contribute their own market and price
+            # freshness. Skip only the display status, rank and presentation.
+            truth = canonical_match_status(match)
+            odds = v565_extract_odds(match)
+            _, market_forecast = _v565_checked_market(match, truth)
         prices = [
             value for value in (odds.get("home"), odds.get("draw"), odds.get("away"))
             if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 1
@@ -28665,7 +28673,7 @@ def client_pick_readiness(summary, *, active_count=0, locked_count=0, watchlist_
             fresh_odds_matches += 1
         if market_forecast.get("available") is True and market_forecast.get("state") == "CURRENT":
             complete_market_matches += 1
-        if len(watchlist) >= max(0, min(12, int(watchlist_limit or 0))):
+        if not show_card:
             continue
         kickoff_dt = match_kickoff_madrid_dt(match)
         schedule_label = str(match.get("client_schedule_label") or match.get("calendar_time") or "").strip()
@@ -28749,33 +28757,36 @@ def picks_page():
         return redirect("/historico")
     # Re-read identity and sports metrics for this request, without deriving
     # a discarded Home layout or retaining any status decision.
-    with _reuse_observation_inputs(), _v991_compact_directo_inputs():
-        data, summary = v932_safe_dashboard_data(request.path, compact=True, _picks_view=True)
-    user = current_session_user() or {"membership": "FREE", "role": "FREE"}
-    membership = normalize_role(user.get("membership") or user.get("role") or "FREE")
-    all_current_picks = list(summary.get("valid_active_picks") or [])
-    safe_current_picks = get_safe_picks_context(all_current_picks).get("picks") or []
-    data["picks"] = _v999_authorized_snapshot_picks(safe_current_picks, user, active_only=True)
-    data["locked_pick_count"] = sum(
-        1 for item in safe_current_picks
-        if not _client_pick_membership_allows(membership, item)
-    )
-    visible_history = published_picks_for_user(user, limit=200)
-    closed_statuses = {"won", "lost", "void", "win", "loss", "ganado", "perdido", "nulo", "settled", "graded"}
-    closed_count = sum(
-        1 for item in visible_history
-        if str(item.get("result_status") or item.get("status") or "").strip().lower() in closed_statuses
-    )
-    data["pick_stats"] = {"closed": closed_count, "graded": closed_count}
-    data["v925_picks"] = get_safe_picks_context(data["picks"])
-    data["v925_odds"] = get_safe_odds_context(data["picks"])
-    # The template consumes authorized picks/odds and sports_metrics, not a
-    # discarded full-match realtime descriptor. Polling keeps its existing API.
-    data["pick_readiness"], data["pick_watchlist"] = client_pick_readiness(
-        summary,
-        active_count=len(data["v925_picks"].get("picks") or []),
-        locked_count=data["locked_pick_count"],
-    )
+    # Keep only reduced immutable status/clock inputs through the watchlist.
+    # Identity stays scoped to the dashboard. No lifecycle or price is reused.
+    with _reuse_observation_inputs():
+        with _v991_compact_directo_inputs():
+            data, summary = v932_safe_dashboard_data(request.path, compact=True, _picks_view=True)
+        user = current_session_user() or {"membership": "FREE", "role": "FREE"}
+        membership = normalize_role(user.get("membership") or user.get("role") or "FREE")
+        all_current_picks = list(summary.get("valid_active_picks") or [])
+        safe_current_picks = get_safe_picks_context(all_current_picks).get("picks") or []
+        data["picks"] = _v999_authorized_snapshot_picks(safe_current_picks, user, active_only=True)
+        data["locked_pick_count"] = sum(
+            1 for item in safe_current_picks
+            if not _client_pick_membership_allows(membership, item)
+        )
+        visible_history = published_picks_for_user(user, limit=200)
+        closed_statuses = {"won", "lost", "void", "win", "loss", "ganado", "perdido", "nulo", "settled", "graded"}
+        closed_count = sum(
+            1 for item in visible_history
+            if str(item.get("result_status") or item.get("status") or "").strip().lower() in closed_statuses
+        )
+        data["pick_stats"] = {"closed": closed_count, "graded": closed_count}
+        data["v925_picks"] = get_safe_picks_context(data["picks"])
+        data["v925_odds"] = get_safe_odds_context(data["picks"])
+        # The template consumes authorized picks/odds and sports_metrics, not a
+        # discarded full-match realtime descriptor. Polling keeps its existing API.
+        data["pick_readiness"], data["pick_watchlist"] = client_pick_readiness(
+            summary,
+            active_count=len(data["v925_picks"].get("picks") or []),
+            locked_count=data["locked_pick_count"],
+        )
     if user.get("id") and prediction_membership_allows(get_user_membership(user), "PRO"):
         from engines.client_combi_store import read_provider_service, CombiError
         try:
@@ -36283,6 +36294,16 @@ def v565_extract_odds(match):
     }
 
 
+def _v565_checked_market(match, truth):
+    safe_upcoming = (
+        truth.get("is_upcoming")
+        and not truth.get("status_conflict")
+        and not truth.get("is_stale")
+    )
+    market_forecast = market_implied_forecast(match, is_upcoming=safe_upcoming)
+    return safe_upcoming, market_forecast
+
+
 def v565_recommendation_for_match(match):
     truth = canonical_match_status(match)
     status = v565_match_status(match)
@@ -36297,12 +36318,7 @@ def v565_recommendation_for_match(match):
         for key, name in (("home", match.get("home_team")), ("draw", "Empate"),
                           ("away", match.get("away_team"))) if odds[key] > 1 and name
     ]
-    safe_upcoming = (
-        truth.get("is_upcoming")
-        and not truth.get("status_conflict")
-        and not truth.get("is_stale")
-    )
-    market_forecast = market_implied_forecast(match, is_upcoming=safe_upcoming)
+    safe_upcoming, market_forecast = _v565_checked_market(match, truth)
     decision = "WAIT" if safe_upcoming else "NO_BET"
     return {
         "id": match.get("id"),
