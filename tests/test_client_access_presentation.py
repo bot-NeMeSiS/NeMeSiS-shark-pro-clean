@@ -3,6 +3,8 @@ from test_v1000_auth_layout_browser import auth_server
 from test_combi_routes_and_browser import browser
 from urllib.parse import urlsplit
 
+import pytest
+
 
 def test_client_login_first_view(auth_server,browser,tmp_path):
     a,database,origin,users,password,responses=auth_server
@@ -48,9 +50,17 @@ def test_client_login_first_view(auth_server,browser,tmp_path):
             context.close()
 
 
-def test_client_login_without_script(auth_server,browser):
+@pytest.mark.parametrize("locale,required", [
+    ("es-ES", ("seguir conectado al volver", "compartes el equipo", "desmárcala",
+               "Mi cuenta", "Cerrar sesión", "confirma")),
+    ("en-US", ("stay signed in when you return", "shared device", "uncheck it",
+               "My account", "Sign out", "confirm")),
+    ("fr-FR", ("rester connecté à votre retour", "appareil partagé", "décochez-la",
+               "Mon compte", "Déconnexion", "confirmez")),
+])
+def test_client_login_without_script(auth_server,browser,locale,required):
     a,database,origin,users,password,responses=auth_server
-    context=browser.new_context(viewport={'width':320,'height':640},java_script_enabled=False)
+    context=browser.new_context(viewport={'width':320,'height':640},java_script_enabled=False,locale=locale)
     try:
         page=context.new_page()
         context.route('**/*',lambda route:route.continue_() if route.request.url.startswith(origin+'/') else route.abort())
@@ -59,8 +69,9 @@ def test_client_login_without_script(auth_server,browser):
         choice = form.locator('#client-remember-device')
         assert choice.is_checked() and choice.get_attribute('aria-describedby') == 'client-session-help'
         note = form.locator('#client-session-help').inner_text()
-        assert 'seguir conectado al volver' in note and 'compartes el equipo' in note
-        assert 'Mi cuenta' in note and 'Cerrar sesión' in note and 'confirma' in note
+        assert form.locator('#client-session-help').is_visible()
+        for text in required:
+            assert text in note, (locale, text, note)
         choice.press('Space')
         assert not choice.is_checked()
         assert not form.locator('.ns-login-eye').is_visible()
