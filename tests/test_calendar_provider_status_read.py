@@ -140,16 +140,21 @@ def test_countdown_tolerance_does_not_apply_to_other_numeric_fields():
 
 
 @pytest.mark.parametrize("role",["anonymous","free","pro","elite","admin"])
-@pytest.mark.parametrize("state",["upcoming","live","empty","invalid_clock"])
+@pytest.mark.parametrize("state",["upcoming","live","empty","invalid_clock","invalid_write","both_invalid"])
 def test_calendar_status_only_keeps_visible_contract_and_full_defaults(owned_home,role,state):
     r,a=owned_home,owned_home.app
     r.seed(live=state=="live",empty=state=="empty")
-    if state=="invalid_clock":
+    if state in {"invalid_clock","invalid_write","both_invalid"}:
         with closing(sqlite3.connect(r.db)) as conn,conn:
-            conn.execute("UPDATE matches SET updated_at='invalid-owned-clock'")
-            conn.execute("UPDATE picks SET updated_at='invalid-owned-clock'")
+            # Exercise each failure independently. A row edit is not evidence
+            # of an observation, even if the edit has a valid timestamp.
+            if state in {"invalid_write","both_invalid"}:
+                conn.execute("UPDATE matches SET updated_at='invalid-owned-clock'")
+                conn.execute("UPDATE picks SET updated_at='invalid-owned-clock'")
+            if state in {"invalid_clock","both_invalid"}:
+                conn.execute("UPDATE matches SET last_synced_at='invalid-owned-clock'")
         r.invalidate()
-    date=a.today_iso(1) if state in {"upcoming","invalid_clock"} else a.today_iso()
+    date=a.today_iso() if state in {"live","empty"} else a.today_iso(1)
     before=r.table_hashes()
     started_real=time.time()
     with r.bounded("calendar real GET"),captured(a) as actual,provider_diagnostic_calls() as diagnostics:
@@ -160,11 +165,13 @@ def test_calendar_status_only_keeps_visible_contract_and_full_defaults(owned_hom
     _assert_principal(actual[0][2],role)
     assert calls==[]
     data=actual[0][1]
-    if state in {"upcoming","live"}:
+    if state in {"upcoming","live","invalid_write"}:
         assert diagnostics==([],[]) and data["v925_calendar"]["cache_status"] is None
+        assert a.datetime.fromisoformat(data["v925_calendar"]["last_sync"]) == r.observed
     else:
         assert len(diagnostics[0])==1 and len(diagnostics[1])==4
         assert data["v925_calendar"]["cache_status"] in {"empty","available"}
+        assert data["v925_calendar"]["last_sync"] == ""
     with r.clients[role].session_transaction() as stored: identity=dict(stored)
     with a.app.test_request_context("/calendar",query_string={"date":date},base_url="http://localhost"):
         session.update(identity)
