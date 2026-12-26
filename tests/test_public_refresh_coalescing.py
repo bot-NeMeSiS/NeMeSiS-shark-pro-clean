@@ -1498,3 +1498,166 @@ def test_general_sync_empty_live_round_does_not_refresh_agenda(auth_server, monk
     assert response.status_code == 200 and business_state(path) == initial
     assert datetime.fromisoformat(response.get_json()['last_safe_sync']) == old
     assert calls == ['fixtures']
+
+
+@pytest.mark.parametrize("role", ["anonymous", "FREE", "ELITE"])
+def test_picks_watchlist_uses_only_current_request_observation_inputs(owned_directo, monkeypatch, role):
+    from types import SimpleNamespace
+    from test_picks_read_path_efficiency import capture, same_provider_read_cutoff
+    from engines import v935_launch_trust_engine as truth
+    from engines import fixture_identity_read_model as identity
+    from engines.fixture_snapshot_read_model import PreparedFixtureSnapshot
+
+    a, path = _seed_details(owned_directo, monkeypatch)
+    client = client_for(owned_directo, role)
+    same_provider_read_cutoff(monkeypatch)
+    state = business_state(path)
+    original, check = a.client_pick_readiness, PreparedFixtureSnapshot._checked_identity
+
+    def trace(legacy):
+        checked, decoded, ranked = [], [], []
+        rank = a.v565_league_rank
+
+        def decode(raw, *args, **kw):
+            if type(raw) is str and '"statistics": [' in raw and len(raw) >= 4096:
+                decoded.append(raw)
+            return json.loads(raw, *args, **kw)
+
+        def record(self, row):
+            checked.append(row["id"])
+            return check(self, row)
+
+        def ranking(match):
+            ranked.append(match["id"])
+            return rank(match)
+
+        def watch(summary, **kw):
+            assert identity._directo_inputs.get() is None
+            with monkeypatch.context() as m:
+                m.setattr(truth, "json", SimpleNamespace(loads=decode, dumps=json.dumps))
+                m.setattr(a, "v565_league_rank", ranking)
+                if legacy:
+                    # Previously all 10 subjects got the full presentation on
+                    # a separate input scope, then only six cards were shown.
+                    with truth.reuse_observation_inputs():
+                        ready, cards = original(summary, watchlist_limit=12, **kw)
+                    assert len(cards) == 10
+                    return ready, cards[:6]
+                return original(summary, **kw)
+
+        cache.invalidate_realtime_cache()
+        with monkeypatch.context() as m, capture(a) as contexts:
+            m.setattr(a, "client_pick_readiness", watch)
+            m.setattr(PreparedFixtureSnapshot, "_checked_identity", record)
+            pages = []
+            for _ in range(2):
+                response = client.get("/picks?q=Madrid&league=140&date_mode=today")
+                assert response.status_code == 200 and truth._observation_inputs.get() is None
+                pages.append(response.data)
+            assert len(contexts) == 2
+            data = [(c["pick_watchlist"], c["pick_readiness"], c["v925_picks"], c["v925_odds"],
+                     c.get("provider_opportunities"), c["sports_metrics"]) for c in contexts]
+        return (pages, data, checked), decoded, ranked
+
+    original_view, repeated, all_ranks = trace(True)
+    client_view, reads, ranks = trace(False)
+    assert original_view == client_view
+    assert {f"af-{981000000 + i}" for i in range(10)} <= set(client_view[2])
+    assert len(set(repeated)) == 10 and len(repeated) == 40
+    assert not reads
+    assert len(all_ranks) == 20 and ranks == all_ranks[:6] + all_ranks[10:16]
+    assert business_state(path) == state
+
+
+@pytest.mark.parametrize("limit", [0, 1, 6, 12])
+def test_watchlist_tail_counts_every_original_market_without_building_hidden_cards(
+        app_module, monkeypatch, limit):
+    from copy import deepcopy
+    from test_picks_scope_forecast_presentation import match
+
+    a = app_module
+    rows = [match(a, i, quoted=i >= 6, partial=i == 8,
+                  age_minutes=2880 if i == 9 else 0,
+                  quote_source="Unknown owned source" if i == 10 else "The Odds API")
+            for i in range(12)]
+    rows[-1]["status"] = "FT"
+    source = {"valid_upcoming_matches": rows}
+    previous = deepcopy(source)
+    full, cards = a.client_pick_readiness(source, watchlist_limit=12, locked_count=2)
+    pricing, status = [], []
+    evaluate, classify = a.market_implied_forecast, a.canonical_match_status
+
+    def market(row, **kw):
+        value = evaluate(row, **kw)
+        pricing.append((row["id"], kw["is_upcoming"], value["state"]))
+        return value
+
+    def classify_one(row, *args, **kw):
+        status.append(row["id"])
+        return classify(row, *args, **kw)
+
+    monkeypatch.setattr(a, "market_implied_forecast", market)
+    monkeypatch.setattr(a, "canonical_match_status", classify_one)
+    counts, shown = a.client_pick_readiness(source, watchlist_limit=limit, locked_count=2)
+    assert counts == full and shown == cards[:limit] and source == previous
+    assert (counts["upcoming_count"], counts["complete_market_count"]) == (12, 2)
+    assert [entry[0] for entry in pricing] == [row["id"] for row in rows]
+    assert pricing[8][2] == "INCOMPLETE_MARKET" and pricing[10][2] == "UNVERIFIED_SOURCE"
+    assert not pricing[11][1] and pricing[9][2] != "CURRENT"
+    assert status == [row["id"] for i, row in enumerate(rows) for _ in range(2 if i < limit else 1)]
+
+
+def test_picks_watchlist_failure_releases_inputs_and_never_uses_changed_text(owned_directo, monkeypatch):
+    from engines import v935_launch_trust_engine as truth
+
+    a, path = _seed_details(owned_directo, monkeypatch)
+    client = a.app.test_client()
+    before = business_state(path)
+    start = a.client_pick_readiness
+    observed = []
+
+    def interrupted(summary, **kw):
+        row = dict(summary["valid_upcoming_matches"][-1])
+        inputs = truth._observation_inputs.get()
+        assert inputs and row["raw_json"] in inputs
+        observed.append(inputs)
+        raw = json.loads(row["raw_json"])
+        raw["fixture"]["status"]["short"] = "FT"
+        row["raw_json"] = json.dumps(raw)
+        assert not a.canonical_match_status(row)["is_upcoming"]
+        assert row["raw_json"] not in inputs
+        raise RuntimeError("owned interruption")
+
+    cache.invalidate_realtime_cache()
+    with monkeypatch.context() as m:
+        m.setattr(a, "client_pick_readiness", interrupted)
+        with a.app.test_request_context("/picks"):
+            with pytest.raises(RuntimeError, match="owned interruption"):
+                a.picks_page()
+            assert truth._observation_inputs.get() is None and observed == [{}]
+    assert a.client_pick_readiness is start
+    assert client.get("/picks").status_code == 200 and business_state(path) == before
+
+
+def test_picks_json_counts_the_seventh_price_only_while_current(auth_server, monkeypatch):
+    from test_picks_scope_forecast_presentation import match, fill_owned_database
+    from test_realtime_request_read_efficiency import _freeze
+
+    a, path, *_ = auth_server
+    rows = [match(a, i, quoted=i == 7) for i in range(1, 8)]
+    fill_owned_database(a, path, rows)
+    anchor = datetime.now(timezone.utc).replace(microsecond=0)
+    cache.invalidate_realtime_cache()
+    state = business_state(path)
+    client = a.app.test_client()
+    for hours, complete in [(0, 1), (24, 0)]:
+        with monkeypatch.context() as m:
+            _freeze(a, m, anchor + timedelta(hours=hours))
+            response = client.get("/api/picks")
+            assert response.status_code == 200
+            value = response.get_json()
+            assert value["picks"] == [] and len(value["watchlist"]) == 6
+            assert rows[-1]["id"] not in {card["id"] for card in value["watchlist"]}
+            assert value["readiness"]["upcoming_count"] == 7
+            assert value["readiness"]["complete_market_count"] == complete
+    assert business_state(path) == state
