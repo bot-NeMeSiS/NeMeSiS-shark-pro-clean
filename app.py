@@ -21321,7 +21321,9 @@ def _build_public_home_sports_summary():
         item for item in valid_all
         if item.get("v935_lifecycle") in {"RESULT_PENDING", "POSTPONED", "SUSPENDED", "CANCELLED", "ABANDONED"}
     ]
-    last_sync = _latest_sports_update_at(raw_matches, raw_picks)
+    # Include the last known observation of an expired LIVE subject for age
+    # diagnostics only. This never restores it to a visible cohort.
+    last_sync = _latest_sports_update_at(valid_all, stale_live, timestamp=_fixture_observation_at)
     storage_status = match_meta.get("status") or "read_unavailable"
     if storage_status == "ok" and valid_all:
         provider_status = "data_available"
@@ -21373,24 +21375,51 @@ def _public_sports_cache_key():
     return f"v934:sports:public-summary-v2:{db_cache_key}"
 
 
-def _latest_sports_update_at(*row_groups):
-    """Return the newest stored update instant across mixed timezone formats."""
-    candidates = []
+def _fixture_observation_at(item):
+    """Use exactly the clock chosen by the validated fixture, never a row write."""
+    truth = item.get("v935_status_truth") or {}
+    if (not item.get("v935_complete") or truth.get("status_conflict")
+            or not truth.get("live_timestamp_present") or truth.get("live_timestamp_in_future")):
+        return None
+    if truth.get("lifecycle") == "STALE":
+        from engines.v935_launch_trust_engine import LIVE_STALE_SECONDS
+        # A previous display pass may already have set the explicit stale flag.
+        if (truth.get("raw_lifecycle") not in {"LIVE", "HALFTIME"}
+                or (truth.get("live_age_seconds") or 0) <= LIVE_STALE_SECONDS):
+            return None
+    elif truth.get("lifecycle") not in {"UPCOMING", "LIVE", "HALFTIME", "FINISHED"}:
+        return None
+    field = truth.get("live_timestamp_source")
+    if field not in {"live_updated_at", "provider_updated_at", "last_synced_at"}:
+        return None
+    value = str(item.get(field) or "").strip()
+    return value if len(value) > 10 else None
+
+
+def _latest_sports_update_at(*row_groups, timestamp=None):
+    """Compare stored instants in UTC. The read clock is only an upper bound."""
+    ceiling = datetime.now(timezone.utc) if timestamp is not None else None
+    latest = None
     for group in row_groups:
         for item in group or []:
             if not isinstance(item, dict):
                 continue
-            raw = str(item.get("updated_at") or "").strip()
-            if not raw:
+            value = timestamp(item) if timestamp is not None else item.get("updated_at")
+            if not value:
                 continue
             try:
-                parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
-            except ValueError:
+                parsed = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+                if parsed.tzinfo is None:
+                    parsed = parsed.replace(tzinfo=TZ)
+                instant = parsed.astimezone(timezone.utc)
+                local = instant.astimezone(TZ)
+            except (ValueError, OverflowError):
                 continue
-            if parsed.tzinfo is None:
-                parsed = parsed.replace(tzinfo=TZ)
-            candidates.append(parsed.astimezone(TZ))
-    return max(candidates).isoformat() if candidates else ""
+            if ceiling is not None and instant > ceiling:
+                continue
+            if latest is None or instant > latest[0]:
+                latest = (instant, local)
+    return latest[1].isoformat() if latest else ""
 
 
 def _v935_refresh_coalesce_seconds():
@@ -21494,7 +21523,7 @@ def get_v932_real_sports_value_context(summary=None):
     valid_live = list(summary.get("valid_live_events") or [])
     valid_picks = list(summary.get("valid_active_picks") or [])
     incomplete = list(summary.get("incomplete_matches") or [])
-    last_sync = str(summary.get("last_sync") or provider.get("last_sync") or "").strip()
+    last_sync = str(summary.get("last_sync") or "").strip()
     real_matches_available = bool(valid_today or valid_upcoming)
     provider_available = bool(provider.get("api_sports_provider_available"))
     if real_matches_available:
