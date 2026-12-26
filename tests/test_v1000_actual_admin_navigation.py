@@ -589,27 +589,53 @@ def test_empty_loss_and_mixed_do_not_redefine_other_consumers(auth_server):
             assert normal['winrate'] == (expected or 0)
 
 
-def test_read_failure_is_not_an_empty_record(auth_server, monkeypatch):
+@pytest.mark.parametrize("failure", ["dashboard", "listing", "indicators", "both"])
+def test_read_failure_is_not_an_empty_record(auth_server, monkeypatch, tmp_path, failure):
     a = auth_server[0]
     fixture(auth_server)
     c = login(auth_server)
-    original = a.get_picks
+    original, stats = a.get_picks, a.pick_stats
+    receipts = []
 
-    def unavailable(*args, **kwargs):
-        raise RuntimeError('private cause omitted')
+    # The real incident writers belong to this disposable run too. Restrict
+    # only their output directory, without changing application reads.
+    def owned_writer(writer):
+        def write(*args, **kwargs):
+            with monkeypatch.context() as log:
+                log.setattr(a, "BASE_DIR", tmp_path)
+                written = writer(*args, **kwargs)
+            receipts.append((args[-1], written))
+            return written
+        return write
+
+    for name in ("v931_record_client_route_issue", "v932_record_authenticated_issue"):
+        monkeypatch.setattr(a, name, owned_writer(getattr(a, name)))
 
     def visible(*args, **kwargs):
-        if kwargs.get('include_admin'):
-            return unavailable()
+        if kwargs.get('include_admin') and (failure == "dashboard" or (
+                failure in ("listing", "both") and kwargs.get("limit") == 120 and not kwargs.get("status"))):
+            raise RuntimeError('private cause omitted')
         return original(*args, **kwargs)
 
+    def indicators(*args, **kwargs):
+        if failure == "dashboard" or (kwargs.get('_admin_view') and failure in ("indicators", "both")):
+            raise RuntimeError('private cause omitted')
+        return stats(*args, **kwargs)
+
     monkeypatch.setattr(a, 'get_picks', visible)
-    monkeypatch.setattr(a, 'pick_stats', unavailable)
+    monkeypatch.setattr(a, 'pick_stats', indicators)
     body = get_screen(c)
-    assert 'Listado de pronósticos no disponible' in body and 'Indicadores no disponibles' in body
-    for message in ('Sin pronósticos guardados', 'Sin resultados cerrados', 'private cause omitted',
-                    'Construir el primer borrador', 'Acierto</span><strong>0'):
-        assert message not in body
+    assert 'private cause omitted' not in body and 'Acierto</span><strong>0' not in body
+    assert ('Listado de pronósticos no disponible' in body) is (failure != "indicators")
+    assert ('Indicadores no disponibles' in body) is (failure != "listing")
+    assert ('Sin resultados cerrados' in body) is (failure == "listing")
+    assert ('Sin pronósticos guardados' in body) is (failure == "indicators")
+    if failure != "indicators":
+        assert 'Construir el primer borrador' not in body
+    expected = {"dashboard": ["dashboard_data_schema_guard"] * 2,
+                "listing": ["admin_picks"], "indicators": ["admin_pick_stats"],
+                "both": ["admin_picks", "admin_pick_stats"]}
+    assert receipts == [(cause, True) for cause in expected[failure]]
 
 
 def test_access_and_csrf(auth_server):
