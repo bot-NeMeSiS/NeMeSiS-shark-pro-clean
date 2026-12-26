@@ -40,7 +40,7 @@ def snapshot(rows, now=NOW):
 
 def kpi_paths():
     # Read paths from the real production template, not the updater's mapping.
-    source = (ROOT/'templates/live.html').read_text()
+    source = (ROOT/'templates/live.html').read_text(encoding='utf-8')
     calls = [line for line in source.splitlines() if '{{ kpi_card(' in line]
     paths = [re.search(r", '([^']+)'\) }}", line).group(1) for line in calls]
     assert len(paths) == 4
@@ -49,9 +49,17 @@ def kpi_paths():
 
 def markup(initial, lane='live', legacy=False):
     paths = kpi_paths()
-    if legacy:
+    if legacy == 'live':
         paths = {key: '/live?f='+key for key in paths}
-    kpis = ''.join(f'<a class="v933-kpi" data-test-kpi="{key}" href="{path}"><strong>1</strong><small>Ahora</small></a>' for key,path in paths.items())
+    elif legacy == 'directo':
+        paths['with_pick'] = '/directo?f=with_pick'
+    else:
+        assert paths['with_pick'] == '/picks'
+    kpis = ''.join(
+        f'<a class="v933-kpi" data-test-kpi="{key}" href="{path}">'
+        f'<strong>{"Ver" if path == "/picks" else "1"}</strong><small>Ahora</small></a>'
+        for key, path in paths.items()
+    )
     cards = ''
     for item in initial['matches']:
         state = item['realtime_state']
@@ -96,7 +104,7 @@ def screen(browser):
             return new Response(JSON.stringify(qa.transport.payload), {status:200,headers:{Date:qa.transport.date}});
           };
         }''')
-        page.add_script_tag(content=(ROOT/'static/v934-realtime.js').read_text())
+        page.add_script_tag(content=(ROOT/'static/v934-realtime.js').read_text(encoding='utf-8'))
         page._qa_errors, page._qa_requests = errors, requests
         return page
     yield create
@@ -118,13 +126,13 @@ def deliver(page, rows, *, seconds=45, extra=None, advance=45000):
     return payload
 
 
-@pytest.mark.parametrize('legacy',[False,True])
+@pytest.mark.parametrize('legacy', [False, 'directo', 'live'])
 def test_counts_follow_production_links_and_legacy_bookmarks(screen,legacy):
     page=screen(legacy=legacy)
     now=NOW+timedelta(seconds=45)
     page.locator('a[href="/match/shown-qa"]').focus()
     deliver(page,[row(now,status='FT'),row(now,'pause-qa','HT')],extra={'counts':{'live':1,'finished':1,'matches_with_picks':3}})
-    for key,value in [('live','1'),('break','1'),('finished','1'),('with_pick','3')]:
+    for key,value in [('live','1'),('break','1'),('finished','1'),('with_pick','3' if legacy else 'Ver')]:
         assert page.locator(f'[data-test-kpi="{key}"] strong').inner_text()==value
     assert page.locator('a[href="/match/shown-qa"]').evaluate('el=>el===document.activeElement')
     assert page.locator('[data-canonical-live]').get_attribute('data-canonical-live')=='false'
@@ -213,7 +221,7 @@ def test_delayed_notice_is_server_rendered_even_without_javascript(delayed,histo
     from types import SimpleNamespace
     macros='{% macro page_header(a,b,c,d) %}{% endmacro %}{% macro kpi_card(a,b,c,d,e,f) %}{% endmacro %}{% macro section_header(a,b,c,d,e) %}{% endmacro %}{% macro match_card(a) %}{% endmacro %}{% macro filter_tabs(a,b) %}{% endmacro %}{% macro empty_state(a,b,c,d,e) %}{{ a }}{% endmacro %}{% macro sports_contract_attributes(a) %}{% endmacro %}'
     env=Environment(loader=DictLoader({'base.html':'{% block content %}{% endblock %}',
-        'live.html':(ROOT/'templates/live.html').read_text(), 'components/v933_ui.html':macros,
+        'live.html':(ROOT/'templates/live.html').read_text(encoding='utf-8'), 'components/v933_ui.html':macros,
         'components/realtime_live_card.html':'{% macro live_card(a) %}{% endmacro %}'}),autoescape=True)
     surface=SimpleNamespace(lane='finished' if historical else 'live',matches=[],historical=historical,contract='QA')
     markup=env.get_template('live.html').render(data={'v934_realtime':{'realtime_live_status':'stale' if delayed else 'no_live_events'}},
@@ -227,7 +235,7 @@ def test_updated_script_has_new_cache_identity_without_reverting_css(app_module)
     from hashlib import sha256
     from urllib.parse import parse_qs, urlsplit
     from test_http_versioned_static_cache import _realtime_script_src
-    source=(ROOT/'templates/base.html').read_text()
+    source=(ROOT/'templates/base.html').read_text(encoding='utf-8')
     src=_realtime_script_src(app_module)
     assert parse_qs(urlsplit(src).query)=={
         'v':[sha256((ROOT/'static/v934-realtime.js').read_bytes()).hexdigest()]
@@ -245,7 +253,36 @@ def test_pick_filtered_card_leaves_filter_when_no_longer_live(screen):
 
 def test_duplicate_script_keeps_one_poll_and_one_card(screen):
     page=screen()
-    page.add_script_tag(content=(ROOT/'static/v934-realtime.js').read_text())
+    page.add_script_tag(content=(ROOT/'static/v934-realtime.js').read_text(encoding='utf-8'))
     deliver(page,[row(NOW+timedelta(seconds=45))])
     assert page.evaluate('qa.calls.length')==1
     assert page.locator('[data-realtime-consumer]').count()==1
+
+
+@pytest.mark.parametrize('case', ['windows', 'other_os', 'missing_birth', 'other_birth', 'other_ctime',
+                                  'other_device', 'other_inode', 'other_size', 'other_mtime', 'changed_during_read'])
+def test_directo_script_requires_same_file_and_both_windows_clocks(app_module, monkeypatch, tmp_path, case):
+    from hashlib import sha256
+    from types import SimpleNamespace
+    path = tmp_path / 'v934-realtime.js'
+    data = b'window.ownedDirecto = true;'
+    path.write_bytes(data)
+    identity = (1, 2, len(data), 20, 10)
+    fields = dict(st_dev=1, st_ino=2, st_size=len(data), st_mtime_ns=20, st_ctime_ns=20, st_birthtime_ns=10)
+    changed = {'other_birth': 'st_birthtime_ns', 'other_ctime': 'st_ctime_ns', 'other_device': 'st_dev',
+               'other_inode': 'st_ino', 'other_size': 'st_size', 'other_mtime': 'st_mtime_ns'}
+    if case in changed:
+        fields[changed[case]] += 1
+    if case == 'missing_birth':
+        fields.pop('st_birthtime_ns')
+    calls = []
+    def observe(fd):
+        calls.append(fd)
+        if case == 'changed_during_read' and len(calls) == 2:
+            fields['st_ctime_ns'] += 1
+        return SimpleNamespace(**fields)
+    monkeypatch.setattr(app_module, 'os', SimpleNamespace(name='posix' if case == 'other_os' else 'nt',
+                                                          fstat=observe))
+    digest = app_module._realtime_script_digest(str(path), identity)
+    assert digest == (sha256(data).hexdigest() if case == 'windows' else '')
+    assert len(calls) == (2 if case in ('windows', 'changed_during_read') else 1)

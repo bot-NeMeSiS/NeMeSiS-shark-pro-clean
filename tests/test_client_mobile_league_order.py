@@ -150,3 +150,154 @@ def test_actual_mobile_live_match_link_without_javascript(owned_directo, auth_se
         finally:
             context.close()
             browser.close()
+
+
+@pytest.mark.parametrize('auth, js, route, width', [
+    (False, True, '/directo', 1366), (True, True, '/directo', 801),
+    (False, True, '/live', 320), (True, True, '/live-center', 980),
+    (False, True, '/en-directo', 981), (False, False, '/live', 320),
+    (True, False, '/directo', 1440),
+])
+def test_directo_dock_keeps_match_actions_and_search_reachable(owned_directo, auth_server, auth, js, route, width):
+    import json
+    import os
+    from urllib.parse import urlsplit
+    from engines.v934_realtime_sports_engine import invalidate_realtime_cache
+
+    _, path, origin, users, password, _ = auth_server
+    with sqlite3.connect(path) as db:
+        db.row_factory = sqlite3.Row
+        original = dict(db.execute("SELECT * FROM matches WHERE id='af-980000021'").fetchone())
+        for index in range(7):
+            item = dict(original)
+            fixture = 985000000 + index
+            item.update(id='af-' + str(fixture), external_id=str(fixture),
+                        home_team='Real Club Deportivo de La Coruña ' + str(index),
+                        away_team='Valladolid ' + str(index),
+                        home_team_id=str(11000 + index), away_team_id=str(12000 + index))
+            raw = json.loads(item['raw_json'])
+            raw['fixture']['id'] = fixture
+            for side in ('home', 'away'):
+                raw['teams'][side].update(id=int(item[side + '_team_id']), name=item[side + '_team'])
+            item['raw_json'] = json.dumps(raw)
+            db.execute('INSERT INTO matches(' + ','.join(item) + ') VALUES(' +
+                       ','.join('?' for _ in item) + ')', tuple(item.values()))
+    invalidate_realtime_cache()
+    blocked, errors = [], []
+    def own_only(intercept):
+        request = intercept.request
+        if request.url.startswith(origin + '/'):
+            local = urlsplit(request.url).path
+            if request.method == 'GET' or (auth and request.method == 'POST' and local == '/cliente-login'):
+                return intercept.continue_()
+            if request.method == 'POST' and local == '/api/growth/funnel-event':
+                return intercept.abort()
+        blocked.append(request.resource_type)
+        return intercept.abort()
+    centre = """el => {
+        const r = el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(r.left + r.width/2, r.top + r.height/2));
+    }"""
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.environ["NEMESIS_QA_CHROMIUM"])
+        try:
+            ctx = browser.new_context(viewport={'width': width, 'height': 845}, locale='es-ES',
+                                      timezone_id='Europe/Madrid', reduced_motion='reduce',
+                                      service_workers='block', java_script_enabled=js)
+            ctx.route('**/*', own_only)
+            page = ctx.new_page()
+            page.on('pageerror', lambda e: errors.append(type(e).__name__))
+            page.set_default_timeout(6500)
+            if auth:
+                page.goto(origin + '/cliente-login?next=/directo')
+                form = page.locator('.auth-card')
+                form.locator('input[name=login]').fill(users['client']['email'])
+                form.locator('input[name=password]').fill(password)
+                form.locator('button[type=submit]').click()
+                page.wait_for_url(origin + '/directo')
+                assert page.locator('.v933-client-topbar').count() == 1
+            url = origin + route
+            assert page.goto(url, wait_until='networkidle').status == 200
+            header = page.locator('.v933-mobile-header:visible,.v933-topbar:visible')
+            assert header.count() == 1
+            launcher = page.locator('.ns-assistant-launcher')
+            search = header.locator('[data-open-explore]:visible')
+            links = page.locator('#v936-live-board a[href^="/match/"]').filter(has_text='Ver partido')
+            assert links.count() == 8
+            target = links.last
+            target.evaluate("""el => {
+                const r = el.getBoundingClientRect();
+                const y = innerWidth <= 768 ? innerHeight-103 : innerHeight-51;
+                window.scrollBy({top:r.top+r.height/2-y,behavior:'instant'});
+            }""")
+            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+            # The former floating position is inside the bottom bar on some
+            # tablets. Only that bar may intercept there, never the launcher.
+            assert target.evaluate("""el => {
+                const r = el.getBoundingClientRect();
+                const y = r.top + r.height / 2;
+                const hit = document.elementFromPoint(r.left + r.width / 2, y);
+                if (el.contains(hit)) return true;
+                const nav = hit?.closest('.v933-mobile-bottom-nav');
+                if (!nav || y < nav.getBoundingClientRect().top) return false;
+                window.scrollBy({top:r.bottom-nav.getBoundingClientRect().top+8, behavior:'instant'});
+                return true;
+            }""")
+            assert target.evaluate("""el => {
+                const r = el.getBoundingClientRect();
+                return [.1,.5,.9].every(x=>el.contains(document.elementFromPoint(
+                    r.left+x*r.width, r.top+r.height/2)));
+            }""")
+            box, bar = launcher.bounding_box(), header.bounding_box()
+            assert box['width'] == box['height'] == 44
+            assert box['y'] >= bar['y'] and box['y'] + box['height'] <= bar['y'] + bar['height'] + 1
+            assert header.evaluate("el=>getComputedStyle(el).pointerEvents") == 'auto'
+            assert launcher.evaluate(centre) and search.evaluate(centre)
+            # When a card scrolls under the header the click must belong to
+            # the header or launcher, not to the hidden part of the card.
+            links.first.evaluate("""el => {
+                const r = el.getBoundingClientRect();
+                window.scrollBy({top:r.top+r.height/2-26, behavior:'instant'});
+            }""")
+            assert links.first.evaluate("""el => {
+                const r = el.getBoundingClientRect(), y = r.top+r.height/2;
+                const hit = document.elementFromPoint(r.left+r.width/2, y);
+                const cover = hit?.closest('.v933-mobile-header,.v933-topbar,.ns-assistant-launcher');
+                return !!cover && !el.contains(hit) && y >= cover.getBoundingClientRect().top &&
+                    y < cover.getBoundingClientRect().bottom;
+            }""")
+            launcher.focus()
+            assert launcher.evaluate('el => el === document.activeElement')
+            if js:
+                launcher.click()
+                dialog = page.locator('#ns-assistant-dialog[open]')
+                assert dialog.is_visible() and dialog.evaluate("el => el.contains(document.activeElement)")
+                dialog.locator('[data-assistant-minimize]').click()
+                assert launcher.evaluate('el => el === document.activeElement')
+                search.click()
+                page.locator('dialog[open] [data-explore-query]').wait_for(state='visible')
+                page.keyboard.press('Escape')
+                page.locator('dialog[open]').wait_for(state='detached')
+                assert search.evaluate('el => el === document.activeElement')
+            else:
+                page.keyboard.press('Enter')
+                page.wait_for_url(origin + '/shark')
+                page.go_back(wait_until='domcontentloaded')
+                page.wait_for_url(url)
+                search.focus()
+                page.keyboard.press('Enter')
+                page.wait_for_url(origin + '/explorar')
+                page.go_back(wait_until='domcontentloaded')
+                page.wait_for_url(url)
+            target.evaluate("el=>el.scrollIntoView({block:'center',behavior:'instant'})")
+            target.focus()
+            assert target.evaluate(centre)
+            href = target.get_attribute('href')
+            if js:
+                target.click()
+            else:
+                page.keyboard.press('Enter')
+            page.wait_for_url(origin + href)
+            assert not errors and not blocked
+        finally:
+            browser.close()

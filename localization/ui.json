@@ -1,5 +1,9 @@
 {
   "platform_refinement": {
+    "Pronósticos": {"en": "Predictions", "fr": "Pronostics"},
+    "Ver": {"en": "View", "fr": "Voir"},
+    "Directo con pronóstico": {"en": "Live with a prediction", "fr": "En direct avec pronostic"},
+    "Lecturas disponibles": {"en": "Available updates", "fr": "Données disponibles"},
     "Acceso de cliente": {"en": "Customer login", "fr": "Accès client"},
     "Vuelve a iniciar sesión": {"en": "Sign in again", "fr": "Reconnectez-vous"},
     "No hemos podido validar el formulario. Abre uno nuevo y vuelve a introducir tus datos.": {"en": "We couldn’t validate the form. Open a new one and enter your details again.", "fr": "Nous n’avons pas pu valider le formulaire. Ouvrez-en un nouveau et saisissez à nouveau vos identifiants."},

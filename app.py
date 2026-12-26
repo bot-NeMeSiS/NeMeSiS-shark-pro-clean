@@ -5372,7 +5372,13 @@ def _realtime_script_digest(path, identity):
             before_info = os.fstat(asset.fileno())
             before = tuple(getattr(before_info, key) for key in _REALTIME_SCRIPT_STAT_FIELDS)
             if before != identity:
-                return ''
+                # On Windows the path can report creation time as ctime while
+                # fstat reports the modification time there. Require both exact
+                # clocks and the same device, inode, length and modification.
+                if not (os.name == 'nt' and before[:-1] == identity[:-1]
+                        and getattr(before_info, 'st_birthtime_ns', None) == identity[-1]
+                        and before_info.st_ctime_ns == before_info.st_mtime_ns):
+                    return ''
             content = asset.read(_REALTIME_SCRIPT_MAX_BYTES + 1)
             after_info = os.fstat(asset.fileno())
             after = tuple(getattr(after_info, key) for key in _REALTIME_SCRIPT_STAT_FIELDS)
@@ -14149,6 +14155,9 @@ def inject_session_user():
         "ui_locale": current_ui_locale(),
         "ui_languages": LANGUAGE_NAMES,
         "ui_messages": {source: translate_ui(source, current_ui_locale()) for source in (
+            *(("Ahora", "Lecturas disponibles", "Recuento no disponible temporalmente",
+               "Recuento de información disponible; cada marcador conserva su propia vigencia.")
+              if request.endpoint == "live_page" else ()),
             "En directo", "Finalizado", "Aplazado", "Suspendido", "Programado", "Descanso", "Datos retrasados",
             "Partidos disponibles", "Esperando datos deportivos", "Estado confirmado", "Sin sincronización confirmada",
             "La información confirmada sigue disponible entre actualizaciones.", "Estado actualizado", "Última registrada",

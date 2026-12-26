@@ -43,17 +43,36 @@ body.ns-app [data-v1000-home] [data-home-secondary-actions]{grid-template-column
     text-align: center;
     line-height: 1.25;
   }
-  body.ns-app:is([data-ns-route="/"],[data-ns-route="/app"],[data-ns-route="/directo"],[data-ns-route="/picks"],[data-ns-route="/combinadas"]):has(.ns-assistant-launcher) .v933-mobile-header {
+  body.ns-app:is([data-ns-route="/"],[data-ns-route="/app"],[data-ns-route="/picks"],[data-ns-route="/combinadas"]):has(.ns-assistant-launcher) .v933-mobile-header {
     padding-inline: 8px calc(58px + env(safe-area-inset-right, 0px));
   }
-  body.ns-app:is([data-ns-route="/"],[data-ns-route="/app"],[data-ns-route="/directo"],[data-ns-route="/picks"],[data-ns-route="/combinadas"]):has(.v933-mobile-header) .ns-assistant-launcher {
+  body.ns-app:is([data-ns-route="/"],[data-ns-route="/app"],[data-ns-route="/picks"],[data-ns-route="/combinadas"]):has(.v933-mobile-header) .ns-assistant-launcher {
     top: 5px;
     right: calc(8px + env(safe-area-inset-right, 0px));
     bottom: auto;
     width: 44px;
     height: 44px;
   }
-  body.ns-app:is([data-ns-route="/"],[data-ns-route="/app"],[data-ns-route="/directo"],[data-ns-route="/picks"],[data-ns-route="/combinadas"]) .ns-assistant-launcher img { max-width: 94%; height: auto; }
+  body.ns-app:is([data-ns-route="/"],[data-ns-route="/app"],[data-ns-route="/picks"],[data-ns-route="/combinadas"]) .ns-assistant-launcher img { max-width: 94%; height: auto; }
+}
+/* On all Directo routes reserve a place in the active header for SHARK. */
+body.ns-app:has(.ns16-live):is(:has(.v933-mobile-header), :has(.v933-topbar)) .ns-assistant-launcher {
+  top: 5px;
+  right: calc(8px + env(safe-area-inset-right, 0px));
+  bottom: auto;
+  width: 44px;
+  height: 44px;
+}
+body.ns-app:has(.ns16-live) .ns-assistant-launcher img { max-width: 94%; height: auto; }
+body.ns-app:has(.ns16-live):has(.ns-assistant-launcher) .v933-mobile-header {
+  padding-inline: 8px calc(58px + env(safe-area-inset-right, 0px));
+}
+body.ns-app:has(.ns16-live) :is(.v933-mobile-header, .v933-topbar) { pointer-events: auto; }
+@media (min-width: 981px) {
+  body.ns-app:has(.ns16-live):has(.ns-assistant-launcher) .v933-topbar-inner {
+    padding-inline-end: calc(46px + env(safe-area-inset-right, 0px));
+  }
+  body.ns-app:has(.ns16-live):has(.v933-topbar) .ns-assistant-launcher { top: 10px; }
 }
 @media (max-width: 370px) {
   body.ns-app .v933-mobile-header-actions { gap: 4px; }
