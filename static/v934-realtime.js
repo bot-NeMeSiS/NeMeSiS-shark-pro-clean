@@ -1216,13 +1216,22 @@
         ? envelope.serverTime + Math.max(0, performance.now() - envelope.receivedMono) : Date.now();
       lastTrustedServerNow = serverNow; lastTrustedServerMono = performance.now(); lastTrustedClientWall = Date.now();
       var seen = new Set(), safe = true, newItems = false;
+      // The server can emit several local observations for one card. Compare
+      // validated view groups only for the notice, never to transfer a reading.
+      var represented = new Set(), unrendered = new Set();
       payload.matches.forEach(function (row) {
         seen.add(row.id);
         var accepted = accept(row.id, row.realtime_state, serverNow);
         if (!accepted) safe = false;
         if (accepted && wrappers.has(row.id)) updateLiveStatistics(wrappers.get(row.id), records.get(row.id).state, row.live_statistics, serverNow);
-        if (accepted && !wrappers.has(row.id) && belongsToLane(records.get(row.id), row.id)) newItems = true;
+        if (accepted && belongsToLane(records.get(row.id), row.id)) {
+          var group = fixtureInfo.view.get(row.id).group;
+          (wrappers.has(row.id) ? represented : unrendered).add(group);
+        }
       });
+      for (var candidate of unrendered) {
+        if (!represented.has(candidate)) { newItems = true; break; }
+      }
       records.forEach(function (entry, id) {
         if (!seen.has(id)) {
           if (wrappers.has(id)) entry.withheld = 'Fuera de la última lectura confirmada';
