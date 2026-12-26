@@ -6,6 +6,7 @@ Browser requests are served by this very WSGI App on loopback; only external
 browser resources are blocked. The only successful POST is the real local login.
 """
 from contextlib import closing
+from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 import os
 from pathlib import Path
@@ -15,6 +16,11 @@ from urllib.parse import urlsplit
 import pytest
 
 from browser_http_server import owned_http_server
+from test_v1000_auth_layout_browser import auth_server
+from test_admin_login_recovery import inspect
+from test_combi_routes_and_browser import browser
+from test_statistics_refresh_integration import fixture_payload
+from engines import api_football_live_tracker_engine as live
 
 ROOT = Path(__file__).resolve().parents[1]
 DESTINATIONS = (
@@ -494,3 +500,256 @@ def test_actual_admin_appearance_controls_remain_reachable_beside_navigation(act
         finally:
             context.close()
             browser.close()
+
+
+# Admin · Pronósticos. Navigation, empty states and the current quote review.
+def login(server, role='admin'):
+    a, _, _, users, password, _ = server
+    client = a.app.test_client()
+    path = '/admin-login' if role == 'admin' else '/cliente-login'
+    csrf = inspect(client.get(path)).fields['csrf_token']
+    response = client.post(path, data={'login': users[role]['email'], 'password': password, 'csrf_token': csrf})
+    assert response.status_code in (302, 303)
+    return client
+
+
+def fixture(server):
+    a, db, *_ = server
+    assert a.local_safe_mode_enabled()
+    at = datetime.now(timezone.utc)
+    live.ensure_live_tracker_schema(str(db))
+    with closing(sqlite3.connect(db)) as conn, conn:
+        row = fixture_payload(940422211, status='NS')
+        row['league'].update(id=140, name='LaLiga', country='Spain', season=at.year)
+        row['fixture'].update(date=(at+timedelta(hours=2)).isoformat(), status={'short':'NS','elapsed':None})
+        row['goals'] = {'home':None,'away':None}
+        row['teams']['home'].update(id=170001, name='Club Deportivo del Norte')
+        row['teams']['away'].update(id=170002, name='Real Unión de la Costa')
+        assert live._upsert_fixture(conn, row) == 1
+    a.invalidate_v934_realtime_cache('v934:sports:')
+    return 'af-940422211'
+
+
+def record(server, name, result='pending', state='published', risk=None):
+    a, db, *_ = server
+    assert a.local_safe_mode_enabled()
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("""INSERT INTO picks
+            (id,match_id,match_date,home_team,away_team,market,selection,odds,
+             status,result_status,risk_level,confidence,stake_units,created_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (name, 'af-940422211', a.today_iso(), 'Club Deportivo del Norte', 'Real Unión de la Costa',
+             '1X2', '1', 1.8, state, result, risk, 0, 0, datetime.now(timezone.utc).isoformat()))
+
+
+def admin_page(server, browser, width, js):
+    a, db, origin, users, password, _ = server
+    ctx = browser.new_context(viewport={'width': width, 'height': 720}, java_script_enabled=js,
+                              reduced_motion='reduce', service_workers='block', locale='es-ES')
+    page = ctx.new_page()
+    unexpected = []
+    def boundary(route):
+        if route.request.url.startswith(origin + '/'):
+            return route.continue_()
+        unexpected.append(route.request.resource_type)
+        route.abort()
+    page.route('**/*', boundary)
+    page.goto(origin+'/admin-login?next=/admin/picks', wait_until='domcontentloaded')
+    page.locator('input[name=login]').fill(users['admin']['email'])
+    page.locator('input[name=password]').fill(password)
+    with page.expect_navigation(wait_until='domcontentloaded') as result:
+        page.locator('input[name=password]').press('Enter')
+    assert result.value.status == 200 and page.url == origin+'/admin/picks'
+    return ctx, page, unexpected
+
+def get_screen(client, suffix=''):
+    response = client.get('/admin/picks' + suffix)
+    assert response.status_code == 200
+    return response.get_data(as_text=True)
+
+
+def test_empty_loss_and_mixed_do_not_redefine_other_consumers(auth_server):
+    a = auth_server[0]
+    fixture(auth_server)
+    c = login(auth_server)
+    for result, expected in [('empty', None), ('pending', None), ('void', None), ('lost', 0), ('won', 50)]:
+        if result != 'empty':
+            record(auth_server, 'owned-' + result, result)
+        body = get_screen(c)
+        assert 'Visibles según plan' not in body
+        assert 'Estado editorial' in body
+        accuracy = body.split('Acierto</span><strong>')[1].split('</strong>')[0]
+        if expected is None:
+            assert accuracy == 'Sin resultados cerrados'
+        else:
+            assert accuracy.endswith(' %') and float(accuracy[:-2]) == expected
+        with a.app.test_request_context('/'):
+            normal = a.pick_stats()
+            assert 'resolved_count' not in normal
+            assert normal['winrate'] == (expected or 0)
+
+
+def test_read_failure_is_not_an_empty_record(auth_server, monkeypatch):
+    a = auth_server[0]
+    fixture(auth_server)
+    c = login(auth_server)
+    original = a.get_picks
+
+    def unavailable(*args, **kwargs):
+        raise RuntimeError('private cause omitted')
+
+    def visible(*args, **kwargs):
+        if kwargs.get('include_admin'):
+            return unavailable()
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(a, 'get_picks', visible)
+    monkeypatch.setattr(a, 'pick_stats', unavailable)
+    body = get_screen(c)
+    assert 'Listado de pronósticos no disponible' in body and 'Indicadores no disponibles' in body
+    for message in ('Sin pronósticos guardados', 'Sin resultados cerrados', 'private cause omitted',
+                    'Construir el primer borrador', 'Acierto</span><strong>0'):
+        assert message not in body
+
+
+def test_access_and_csrf(auth_server):
+    a = auth_server[0]
+    fixture(auth_server)
+    record(auth_server, 'owned-draft', state='draft')
+    for client in (a.app.test_client(), login(auth_server, 'client')):
+        r = client.get('/admin/picks')
+        assert r.status_code in (302, 303, 403)
+        assert b'data-admin-price-note' not in r.data
+    c = login(auth_server)
+    r = c.post('/admin/picks', data={'action': 'archive', 'pick_id': 'owned-draft'})
+    assert r.status_code == 403
+    assert 'data-filter-value="draft"' in get_screen(c)
+
+
+def test_only_same_original_review_with_a_readable_quote(auth_server, monkeypatch):
+    from engines import api_football_odds_engine as odds
+    from engines import editorial_quote_publication as pub
+    from engines.combi_advisor_engine import CombiError
+    from test_api_football_odds_refresh import payload
+    a, db, _, users, *_ = auth_server
+    mid = fixture(auth_server)
+    admin = users['admin']['id']
+    at = datetime.now(timezone.utc) - timedelta(minutes=3)
+
+    def offer(when, price):
+        with closing(sqlite3.connect(db)) as conn, conn:
+            conn.row_factory = sqlite3.Row
+            row = dict(conn.execute('SELECT * FROM matches WHERE id=?', (mid,)).fetchone())
+            row.update(fixture_id=mid[3:])
+            event = payload(int(mid[3:]), update=when.isoformat())['response'][0]
+            event['bookmakers'][0]['bets'][0]['values'][0]['odd'] = price
+            odds._persist_fixture(conn, row, event, when)
+
+    offer(at, '2.10')
+    leg = next(x for x in pub.read_choices(db, admin, mid) if x['selection'] == '1')
+    created = pub.publish_choice(db, admin, leg['id'], leg['review_revision'],
+                                 'Revisión propia sobre precios de prueba con límites conocidos.')
+    assert created['created']
+    c = login(auth_server)
+    target = '?editorial_match_id=' + mid
+    ok = 'Cuota confirmada al revisar el partido.'
+    assert 'Precio guardado. Vigencia sin comprobar.' in get_screen(c)
+    body = get_screen(c, target)
+    assert ok in body and leg['observed_at'] in body and 'Casa verificada' in body
+    offer(at + timedelta(minutes=1), '2.28')
+    updated = get_screen(c, target)
+    assert 'La revisión no confirma esta cuota original.' in updated and ok not in updated
+    assert 'Cuota 2.28' in updated and leg['observed_at'] in updated
+
+    def unavailable(*args):
+        raise CombiError('STORAGE_UNAVAILABLE', 'No se pudo leer.', 503)
+
+    monkeypatch.setattr(pub, 'read_choices', unavailable)
+    unavailable_body = get_screen(c, target)
+    assert 'Revisión de cuotas no disponible' in unavailable_body and ok not in unavailable_body
+    assert 'No hay selecciones' not in unavailable_body
+
+
+@pytest.mark.parametrize('width,js', [(320, False), (390, True), (1360, True)])
+def test_keyboard_targets_filters_and_real_zeroes(auth_server, browser, tmp_path, width, js):
+    fixture(auth_server)
+    ctx, page, unexpected = admin_page(auth_server, browser, width, js)
+
+    def jump(anchor, following):
+        link = page.locator(f'a[href="#{anchor}"]').first
+        link.focus()
+        page.keyboard.press('Enter')
+        target = page.locator('#' + anchor)
+        page.wait_for_function('id => document.activeElement.id === id', arg=anchor, timeout=3000)
+        assert target.locator('h2').first.evaluate("""el => {
+            const r = el.getBoundingClientRect();
+            const top = document.elementFromPoint(r.left+r.width/2, r.top+r.height/2);
+            return top === el || el.contains(top);
+        }""")
+        assert target.evaluate("el => el.matches('section') && !!el.querySelector('h2')")
+        page.keyboard.press('Tab')
+        page.wait_for_function('sel => document.activeElement.matches(sel)', arg=following, timeout=3000)
+        assert page.locator(following).first.evaluate("""el => {
+            const r = el.getBoundingClientRect();
+            const top = document.elementFromPoint(r.left+r.width/2, r.top+r.height/2);
+            return top === el || el.contains(top);
+        }""")
+        assert page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth")
+
+    try:
+        jump('v936-new-pick', '.v928-admin-form select[name=match_id]')
+        risk = page.locator('select[name=risk_level]')
+        assert risk.input_value() == ''
+        page.screenshot(path=str(tmp_path/'initial-risk.png'))
+        risk.select_option('MEDIO')
+        assert risk.input_value() == 'MEDIO'
+        page.screenshot(path=str(tmp_path/'new-pick.png'))
+        record(auth_server, 'owned-one', risk='BAJO')
+        record(auth_server, 'owned-two', state='draft')
+        page.goto(auth_server[2] + '/admin/picks', wait_until='domcontentloaded')
+        jump('v936-picks-table', '[data-admin-list-search]' if js else 'button[value=archive]')
+        assert risk.input_value() == ''
+        rows = page.locator('[data-admin-filter-item]')
+        assert rows.count() == 2
+        item = page.locator('[data-filter-value=published]')
+        assert item.locator('[data-admin-price-note]').inner_text() == 'Sin hora original de cuota verificada.'
+        amounts = item.locator('td').nth(3).locator('strong').all_inner_texts()
+        assert float(amounts[0]) == float(amounts[1]) == 0 and amounts[2] == 'BAJO'
+        assert 'Sin dato' in page.locator('[data-filter-value=draft]').inner_text()
+        controls = page.locator('[data-admin-filter-controls]')
+        assert controls.is_visible() is js
+        if js:
+            search = controls.locator('input')
+            controls.locator('select').select_option('published')
+            assert item.is_visible() and not page.locator('[data-filter-value=draft]').is_visible()
+            search.fill('unión')
+            assert item.is_visible()
+            search.fill('zzzz')
+            assert not item.is_visible()
+            controls.locator('button').press('Enter')
+            assert page.locator('[data-admin-filter-item]:visible').count() == 2
+        page.screenshot(path=str(tmp_path/'review.png'))
+        rate = page.locator('.v933-admin-picks .v933-kpi strong').last
+        rate.evaluate("el => el.scrollIntoView({block:'center',behavior:'instant'})")
+        assert rate.inner_text() == 'Sin resultados cerrados'
+        assert rate.evaluate('el => el.scrollWidth <= el.clientWidth + 1')
+        page.screenshot(path=str(tmp_path/'indicators.png'))
+        assert not unexpected
+    finally:
+        ctx.close()
+
+def test_invalid_price_is_not_zero_and_review_does_not_make_a_missing_market(auth_server):
+    a, db, *_ = auth_server
+    fixture(auth_server)
+    record(auth_server, 'owned-missing')
+    c = login(auth_server)
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("UPDATE picks SET odds=0 WHERE id='owned-missing'")
+    body = get_screen(c)
+    assert 'Falta una cuota válida.' in body
+    assert 'Cuota media</span><strong>Sin dato</strong>' in body
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("UPDATE picks SET market='', pick_type='', odds=2 WHERE id='owned-missing'")
+    body = get_screen(c)
+    assert 'Falta mercado o selección.' in body
+    assert 'Cuota confirmada al revisar' not in body

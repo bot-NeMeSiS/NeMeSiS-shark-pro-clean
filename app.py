@@ -9654,9 +9654,11 @@ def update_pick_status(pick_id, status):
     return normalize_pick_row(one("SELECT * FROM picks WHERE id=?", (pick_id,)))
 
 
-def pick_stats():
+def pick_stats(*, _admin_view=False):
     seed_core()
     totals = {"total": 0, "published": 0, "draft": 0, "archived": 0, "won": 0, "lost": 0, "void": 0, "pending_result": 0, "avg_odds": 0, "avg_confidence": 0, "winrate": 0}
+    if _admin_view:
+        totals.update(resolved_count=0, winrate=None, avg_odds=None)
     all_rows = [normalize_pick_row(x) for x in rows("SELECT * FROM picks")]
     totals["total"] = len(all_rows)
     if not all_rows:
@@ -9666,10 +9668,16 @@ def pick_stats():
         rs = p.get("result_status") or "pending"
         if rs == "pending":
             totals["pending_result"] += 1
-    totals["avg_odds"] = round(sum(p.get("odds", 0) for p in all_rows) / len(all_rows), 2)
+    if _admin_view:
+        prices = [p["odds"] for p in all_rows if 1 < p["odds"] < float("inf")]
+        totals["avg_odds"] = round(sum(prices) / len(prices), 2) if prices else None
+    else:
+        totals["avg_odds"] = round(sum(p.get("odds", 0) for p in all_rows) / len(all_rows), 2)
     known_confidence = [p["confidence"] for p in all_rows if p.get("confidence") is not None]
     totals["avg_confidence"] = round(sum(known_confidence) / len(known_confidence), 1) if known_confidence else None
     resolved = [p for p in all_rows if p.get("result_status") in {"won", "lost"}]
+    if _admin_view:
+        totals["resolved_count"] = len(resolved)
     if resolved:
         totals["winrate"] = round(100 * len([p for p in resolved if p.get("result_status") == "won"]) / len(resolved), 1)
     return totals
@@ -26754,6 +26762,50 @@ def admin_backup_download(name):
     return send_file(path, as_attachment=True, download_name=os.path.basename(path))
 
 
+def _admin_quote_note(pick, match_id, choices, unavailable):
+    """Describe only the stored record and this request's explicit review."""
+    if not pick.get("match_id"):
+        return "Falta identificar el partido."
+    if pick.get("market_is_fallback") or not pick.get("selection"):
+        return "Falta mercado o selección."
+    if not pick.get("odds") or not 1 < pick["odds"] < float("inf"):
+        return "Falta una cuota válida."
+    if pick.get("quote_clock_scope") != "PROVIDER_QUOTE_TIME" or pick.get("odds_updated_at") in (None, "", "unverified"):
+        return "Sin hora original de cuota verificada."
+    if pick["match_id"] != match_id:
+        return "Precio guardado. Vigencia sin comprobar."
+    if unavailable:
+        return "Revisión no disponible."
+    from engines.editorial_quote_publication import SOURCE
+    from engines.combi_advisor_engine import market_family
+    if pick.get("source") == SOURCE:
+        # A reviewed pick is bound to the exact full revision: subject, market,
+        # outcome, price, bookmaker and original observation. A newer price for
+        # the same match is not evidence that the stored one is still valid.
+        try:
+            proof = json.loads(pick.get("raw_json") or "{}")
+        except (ValueError, TypeError, RecursionError):
+            proof = None
+        for choice in choices:
+            revision = choice.get("review_revision")
+            if (isinstance(proof, dict) and revision and proof.get("review_revision") == revision
+                    and pick.get("id") == "editorial-" + revision[:40]
+                    and choice.get("eligible") is True
+                    and choice.get("match_id") == match_id
+                    and choice.get("quote_clock_scope") == "PROVIDER_QUOTE_TIME"
+                    and choice.get("observed_at") == pick["odds_updated_at"]
+                    and choice.get("quote_id") == pick.get("quote_id")
+                    and choice.get("odds_source") == pick.get("odds_source")
+                    and choice.get("bookmaker") == pick.get("bookmaker")
+                    and choice.get("home") == pick.get("home_team")
+                    and choice.get("away") == pick.get("away_team")
+                    and choice.get("selection") == proof.get("selection")
+                    and market_family(choice.get("market")) == proof.get("market")
+                    and as_float(choice.get("odds"), 0.0) == pick["odds"]):
+                return "Cuota confirmada al revisar el partido."
+    return "La revisión no confirma esta cuota original."
+
+
 @app.route("/admin/picks", methods=["GET", "POST"])
 def admin_picks_page():
     if not is_admin_session():
@@ -26790,18 +26842,25 @@ def admin_picks_page():
             result = update_pick_status(request.form.get("pick_id"), "archived" if action == "archive" else action)
             message = "Estado del pick actualizado." if result else "Esta publicación conserva su revisión original; puedes archivarla, pero no reabrirla ni modificarla."
     data, _summary = v932_safe_dashboard_data(request.path, scope="admin")
-    data["admin_picks"] = v932_safe_context(request.path, "admin", "admin_picks", lambda: get_picks(limit=120, include_admin=True), [])
-    data["pick_stats"] = v932_safe_context(request.path, "admin", "admin_pick_stats", pick_stats, {})
-    data["matches_for_pick"] = v932_safe_context(request.path, "admin", "matches_for_pick", lambda: get_upcoming_matches(today_iso(), days=21, limit=220), [])
+    data["admin_picks"] = v932_safe_context(request.path, "admin", "admin_picks", lambda: get_picks(limit=120, include_admin=True), None)
+    data["pick_stats"] = v932_safe_context(request.path, "admin", "admin_pick_stats", lambda: pick_stats(_admin_view=True), {})
+    data["matches_for_pick"] = v932_safe_context(request.path, "admin", "matches_for_pick", lambda: get_upcoming_matches(today_iso(), days=21, limit=220), None)
     data["editorial_match_id"] = str(request.values.get("editorial_match_id") or "")[:180]
     data["editorial_choices"] = []
+    data["editorial_read_error"] = False
     if data["editorial_match_id"]:
         from engines.editorial_quote_publication import read_choices
         from engines.combi_advisor_engine import CombiError
         try:
             data["editorial_choices"] = read_choices(DB_PATH, current_user_id(), data["editorial_match_id"])
         except CombiError as error:
+            data["editorial_read_error"] = True
             message = str(error)
+    data["admin_picks"] = [
+        dict(pick, admin_quote_note=_admin_quote_note(
+            pick, data["editorial_match_id"], data["editorial_choices"], data["editorial_read_error"]))
+        for pick in data["admin_picks"]
+    ] if data["admin_picks"] is not None else None
     return render_template("admin_picks.html", data=data, message=message, result=result)
 
 
