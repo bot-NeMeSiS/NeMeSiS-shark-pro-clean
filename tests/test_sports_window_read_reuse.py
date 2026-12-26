@@ -34,8 +34,9 @@ def _owned_run(a,tmp_path,monkeypatch,*,early=True,live_error=False,calendar_fin
             conn.row_factory=sqlite3.Row
             return [dict(row) for row in conn.execute(query,params)]
     monkeypatch.setattr(a,'rows',read)
-    def observed_window():
-        value=window();windows.append(value)
+    def observed_window(*, scheduled_full=False):
+        assert scheduled_full is (not windows)
+        value=window(scheduled_full=scheduled_full);windows.append(value)
         # These are the observed 05:20Z phase costs, NOT measured owned timings.
         elapsed[0]+=(10.646 if len(windows)==1 else 10.821) if early else .2
         return value
