@@ -8,7 +8,7 @@
     "Tu jornada de fútbol": {"en": "Your matchday", "fr": "Votre journée de foot"},
     "Sigue a tus equipos, consulta los resultados y vuelve a tus favoritos.": {"en": "Follow your teams, check scores and revisit your favourites.", "fr": "Suivez vos équipes, consultez les scores et retrouvez vos favoris."},
     "Mostrar contraseña": {"en": "Show password", "fr": "Afficher le mot de passe"},
-    "Desmarca esta opción si compartes el equipo.": {"en": "Uncheck this on a shared device.", "fr": "Décochez cette option sur un appareil partagé."},
+    "Esta opción permite seguir conectado al volver. Si compartes el equipo, desmárcala. Al terminar, ve a Mi cuenta, elige Cerrar sesión y confirma.": {"en": "This lets you stay signed in when you return. On a shared device, uncheck it. When finished, go to My account, choose Sign out and confirm.", "fr": "Cette option permet de rester connecté à votre retour. Sur un appareil partagé, décochez-la. Pour finir, allez dans Mon compte, choisissez Déconnexion et confirmez."},
     "Grandes partidos de hoy": {"en": "Today’s big matches", "fr": "Les grandes affiches du jour"},
     "No hay partidos destacados para hoy. Consulta la agenda completa.": {"en": "No featured matches today. See the full schedule.", "fr": "Aucun match à la une aujourd’hui. Consultez le calendrier complet."},
     "Consulta la agenda completa por ligas y fechas.": {"en": "Browse the full schedule by league and date.", "fr": "Consultez le calendrier complet par ligue et par date."},

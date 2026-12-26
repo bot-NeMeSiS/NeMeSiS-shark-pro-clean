@@ -56,6 +56,13 @@ def test_client_login_without_script(auth_server,browser):
         context.route('**/*',lambda route:route.continue_() if route.request.url.startswith(origin+'/') else route.abort())
         assert page.goto(origin+'/cliente-login?plan=PRO&next=/favoritos',wait_until='networkidle').status==200
         form=page.locator('form.auth-card')
+        choice = form.locator('#client-remember-device')
+        assert choice.is_checked() and choice.get_attribute('aria-describedby') == 'client-session-help'
+        note = form.locator('#client-session-help').inner_text()
+        assert 'seguir conectado al volver' in note and 'compartes el equipo' in note
+        assert 'Mi cuenta' in note and 'Cerrar sesión' in note and 'confirma' in note
+        choice.press('Space')
+        assert not choice.is_checked()
         assert not form.locator('.ns-login-eye').is_visible()
         assert form.locator('#client-login-password').get_attribute('type')=='password'
         assert form.locator('input[name=next]').get_attribute('value')=='/favoritos'
