@@ -222,3 +222,68 @@ def test_context_does_not_move_a_pressed_match_link(customer_cohort, browser):
         assert not errors and not p.get('unexpected_browser_requests')
     finally:
         ctx.close()
+
+@pytest.mark.parametrize('width,case', [(320,'moved'), (1360,'moved'), (390,'duplicate'),
+                                         (390,'changed_day'), (390,'filters'), (390,'gone')])
+def test_match_back_uses_identity_after_calendar_reorders(customer_cohort, browser, width, case):
+    from flask import before_render_template
+    p = customer_cohort
+    ids = seed_calendar(p)
+    before = len(p['odds_attempts']), len(p['prediction_attempts'])
+    app = p['a']
+    url = '/calendario?lane=today&sort=time'
+    ctx, page, requests, errors = open_owned_page(
+        browser, p, url=url, width=width, height=680, assets_from_app=True, native_clock=True)
+
+    def ambiguous_reply(sender, template, context, **extra):
+        if template.name == 'calendar.html':
+            # Simulate an ambiguous server response. IDs in two groups disagree
+            # with their unique display labels. Never guess from the position.
+            rows = [league for day in context['data']['calendar']['day_groups']
+                    for group in day['league_sections'] for league in group['leagues']]
+            rows[-1]['competition_id'] = rows[1]['competition_id']
+
+    try:
+        sections = page.locator('details[data-v940-calendar-section=league]')
+        assert sections.count() == 5
+        target = sections.nth(2)
+        old_id = target.get_attribute('id')
+        original = target.get_attribute('data-v940-competition')
+        target.locator('summary').first.focus()
+        page.keyboard.press('Enter')
+        link = target.locator('[data-v934-match-card] a[href^="/match/"]').first
+        href = link.get_attribute('href')
+        link.focus()
+        with page.expect_navigation(wait_until='domcontentloaded', timeout=10000):
+            page.keyboard.press('Enter')
+        assert page.url.endswith(href)
+        with closing(sqlite3.connect(p['db'])) as db, db:
+            db.execute("DELETE FROM matches WHERE id=?", (ids[2 if case == 'gone' else 0],))
+        app.invalidate_v934_realtime_cache('v934:sports:')
+        if case == 'duplicate':
+            before_render_template.connect(ambiguous_reply, app.app)
+        if case in ('filters', 'changed_day'):
+            page.evaluate("""scenario => {
+                const key = Object.keys(sessionStorage).find(k => k.startsWith('nemesis:v940:calendar:'));
+                const state = JSON.parse(sessionStorage.getItem(key));
+                if (scenario === 'filters') state.url += '&q=other';
+                else state.matchReturn.group = '2000-02-01' + state.matchReturn.group.slice(10);
+                sessionStorage.setItem(key,JSON.stringify(state));
+            }""", case)
+        page.go_back(wait_until='networkidle')
+        assert page.url.endswith(url) and sections.count() == 4
+        if case == 'moved':
+            returned = sections.nth(1)
+            assert old_id != returned.get_attribute('id')
+            assert returned.get_attribute('data-v940-competition') == original
+            assert returned.evaluate("el=>el.open")
+            assert returned.locator('[data-v934-match-card] a[href^="/match/"]').first.get_attribute('href') == href
+            assert page.evaluate('document.activeElement.pathname') == href.split('?')[0]
+        else:
+            assert sections.evaluate_all('ns=>ns.map(n=>n.open)') == [True, False, False, False]
+            assert not page.locator('[data-v934-match-card] a:focus').count()
+        assert not errors and not p.get('unexpected_browser_requests')
+    finally:
+        before_render_template.disconnect(ambiguous_reply, app.app)
+        ctx.close()
+    assert before == (len(p['odds_attempts']), len(p['prediction_attempts']))

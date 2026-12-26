@@ -71,13 +71,29 @@
     },
   };
 
+  // Public section anchors contain the current sort index. For a match return,
+  // bind to the Madrid day, competition and match rendered for these filters.
+  function groupKey(node) {
+    if (!node) return "";
+    const day = node.dataset.v940Day;
+    const id = (node.dataset.v940Competition || "").trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !id || id.length > 140) return "";
+    return day + "|" + id;
+  }
+  function cardsFor(group, match) {
+    return Array.from(group.querySelectorAll("[data-v934-match-card]"))
+      .filter(card => card.dataset.v934MatchId === match);
+  }
+  let matchReturn;
+  window.addEventListener("pageshow", () => { matchReturn = undefined; });
   function savePosition() {
     const y = Number(window.scrollY || 0);
     storage.set(JSON.stringify({
-      contract: "calendar-position-v2", url: currentUrl,
+      contract: matchReturn === undefined ? "calendar-position-v2" : "calendar-position-v3", url: currentUrl,
       scrollY: Number.isFinite(y) ? Math.max(0, Math.round(y)) : 0,
-      sectionId, savedAt: Date.now(),
-      openLeagues: leagues.filter((node) => node.open).slice(0, 500).map((node) => node.id),
+      sectionId, savedAt: Date.now(), matchReturn,
+      openLeagues: leagues.filter((node) => node.open).slice(0, 500)
+        .map((node) => matchReturn === undefined ? node.id : groupKey(node)).filter(Boolean),
     }));
   }
 
@@ -103,7 +119,8 @@
     if (!raw) return;
     try {
       const state = JSON.parse(raw);
-      if (!state || state.contract !== "calendar-position-v2" || state.url !== currentUrl) return;
+      if (!state || state.url !== currentUrl ||
+          !["calendar-position-v2", "calendar-position-v3"].includes(state.contract)) return;
       const age = Date.now() - state.savedAt;
       if (typeof state.savedAt !== "number" || !Number.isFinite(state.savedAt)
           || age < 0 || age > maxRestoreAgeMs
@@ -111,6 +128,30 @@
           || state.scrollY < 0) return;
       window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
         if (userInteracted || window.location.hash) return;
+        if (state.contract === "calendar-position-v3") {
+          const point = state.matchReturn;
+          if (!point || !point.group || !point.match || !Array.isArray(state.openLeagues)) return;
+          const matches = leagues.filter(node => groupKey(node) === point.group);
+          if (matches.length !== 1) return;
+          const cards = cardsFor(matches[0], point.match);
+          if (cards.length !== 1) return;
+          const link = cards[0].querySelector('a[href^="/match/"]');
+          if (!link) return;
+          const opened = new Set(state.openLeagues.slice(0, 500));
+          const counts = new Map();
+          for (const node of leagues) {
+            const key = groupKey(node);
+            counts.set(key, (counts.get(key) || 0) + 1);
+          }
+          for (const node of leagues) {
+            const key = groupKey(node);
+            if (key && counts.get(key) === 1) node.open = node === matches[0] || opened.has(key);
+          }
+          if (point.keyboard === true) link.focus({preventScroll:true});
+          link.scrollIntoView({block:"center", behavior:"instant"});
+          showPosition(matches[0]);
+          return;
+        }
         if (Array.isArray(state.openLeagues)) {
           const opened = new Set(state.openLeagues.slice(0, 500).filter((id) => typeof id === "string" && id.length <= 160));
           leagues.forEach((node) => { node.open = opened.has(node.id); });
@@ -210,7 +251,19 @@
       // Native anchor scroll and history remain intact; keyboard focus follows.
       window.requestAnimationFrame(() => search.focus({preventScroll: true}));
     }
-    if (link.closest("[data-v934-match-card]")) savePosition();
+    const card = link.closest("[data-v934-match-card]");
+    matchReturn = undefined;
+    if (card && link.matches('a[href^="/match/"]')) {
+      const league = card.closest('details[data-v940-calendar-section="league"]');
+      const group = groupKey(league);
+      const match = card.dataset.v934MatchId;
+      // An ambiguous or absent identity leaves the browser's native return alone.
+      matchReturn = group && match && match.length <= 180 &&
+          leagues.filter(node => groupKey(node) === group).length === 1 && cardsFor(league, match).length === 1
+        ? {group, match, keyboard: event.detail === 0}
+        : null;
+    }
+    if (card) savePosition();
   });
   window.addEventListener("pagehide", savePosition);
   restorePosition();

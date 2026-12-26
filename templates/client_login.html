@@ -40,7 +40,7 @@
       </div>
     </div>
     <label class="small auth-session-choice" for="client-remember-device"><input id="client-remember-device" type="checkbox" name="remember_device" value="1" aria-describedby="client-session-help" checked><span>{{ ui('Mantener sesión en este dispositivo') }}</span></label>
-    <p class="small" id="client-session-help">{{ ui('Desmarca esta opción si compartes el equipo.') }}</p>
+    <p class="small" id="client-session-help">{{ ui('Esta opción permite seguir conectado al volver. Si compartes el equipo, desmárcala. Al terminar, ve a Mi cuenta, elige Cerrar sesión y confirma.') }}</p>
     <button class="v933-action is-primary" type="submit">{{ ui('Entrar y seguir con {plan}', plan=selected) if selected in ['PRO','ELITE'] else ui('Entrar') }}<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></button>
     <a class="small" href="/forgot-password">{{ ui("He olvidado mi contraseña") }}</a>
     <footer class="v1000-auth-secondary">

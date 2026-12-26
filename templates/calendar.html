@@ -273,6 +273,8 @@
         <details class="v933-league-group v940-calendar-league"
                  id="{{ league.get('anchor_id') }}"
                  data-v940-calendar-section="league"
+                 data-v940-day="{{ day.get('date') or '' }}"
+                 data-v940-competition="{{ league.get('competition_id') or league.get('key') or '' }}"
                  data-v940-context-label="{{ league.get('context_label') or '' }}"{% if open_group %} open{% endif %}>
           <summary>
             {% set league_name = league.get('label') or league.get('name') or league.get('competition') or ui('Competición') %}
@@ -345,5 +347,5 @@
   </section>
 </details>
 </div>
-<script src="{{ url_for('static', filename='v940-calendar.js') }}?v={{ app_version }}-calendar-context-3-labels-1-press-1" defer></script>
+<script src="{{ url_for('static', filename='v940-calendar.js') }}?v={{ app_version }}-calendar-context-3-labels-1-press-1-return-1" defer></script>
 {% endblock %}
