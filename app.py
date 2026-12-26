@@ -116,6 +116,7 @@ from engines.v935_launch_trust_engine import (
     is_match_complete as v935_is_match_complete,
     is_pick_evaluable as v935_is_pick_evaluable,
     is_pick_publishable as v935_is_pick_publishable,
+    match_kickoff_madrid as _v1002_kickoff_madrid,
     match_status_truth as v935_match_status_truth,
     reuse_agenda_payload_signals as _reuse_agenda_payload_signals,
     reuse_observation_inputs as _reuse_observation_inputs,
@@ -22452,6 +22453,22 @@ def _v991_attach_poll_statistics(frames):
     return output
 
 
+def _v1002_outside_retention_window(row, evaluated):
+    """Negative check only, after ranking and selection of the original subjects."""
+    if type(row) is not dict or type(row.get('kickoff_iso')) is not str:
+        return False
+    # Same first field and parser as the realtime state. Identity completion
+    # never rewrites kickoff. Missing or ambiguous input takes the full path.
+    try:
+        kickoff = _v1002_kickoff_madrid({'kickoff_iso': row['kickoff_iso']})
+        if kickoff is None or kickoff.tzinfo is None:
+            return False
+        elapsed = evaluated.astimezone(timezone.utc) - kickoff.astimezone(timezone.utc)
+        return not 0 <= elapsed.total_seconds() < 86400
+    except (ValueError, TypeError, OverflowError):
+        return False
+
+
 def _v1002_retained_directo_observations(summary, owned, scope):
     """Separate past observations: never members of a fresh descriptor or KPI."""
     if not owned or len(owned)<6 or scope['lane']=='finished':
@@ -22472,6 +22489,8 @@ def _v1002_retained_directo_observations(summary, owned, scope):
     result=[]
     evaluated=datetime.now(MADRID_TZ)
     for row in selected.rows:
+        if _v1002_outside_retention_window(row, evaluated):
+            continue
         frame=_v991_normalize_frame(_v991_own_realtime_source(row,match_kickoff_madrid_dt),evaluated) or {}
         state=frame.get('realtime_state') or {}
         identifier=str(row.get('id') or '')

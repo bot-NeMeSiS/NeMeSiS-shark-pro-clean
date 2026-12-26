@@ -434,3 +434,274 @@ def test_directo_future_pick_keyboard_and_accessible_counts(owned_directo, auth_
             assert not errors and not blocked
         finally:
             browser.close()
+
+
+def _duplicate_observation(database, lane, alias):
+    with sqlite3.connect(database) as db:
+        db.row_factory = sqlite3.Row
+        item = dict(db.execute("SELECT * FROM matches WHERE id='af-980000021'").fetchone())
+        if lane == 'break':
+            raw = json.loads(item['raw_json'])
+            raw['fixture']['status'] = {'short': 'HT', 'elapsed': 45}
+            item.update(status='HT', minute=45, raw_json=json.dumps(raw))
+            db.execute("UPDATE matches SET status='HT',minute=45,raw_json=? WHERE id=?",
+                       (item['raw_json'], item['id']))
+        item['id'] = alias
+        _insert_observation(db, item)
+    return item
+
+
+def _insert_observation(db, item):
+    db.execute('INSERT INTO matches(' + ','.join(item) + ') VALUES(' +
+               ','.join('?' for _ in item) + ')', tuple(item.values()))
+
+
+def _notice_frame(payload, shown, scenario):
+    """Use the server's own fixture descriptor and vary one edge in the next frame."""
+    payload.update(ok=True, poll_after_seconds=45)
+    members = payload['fixture_identity']['view']['members']
+    other = next(m for m in members if m['id'] != shown)
+    states = {row['id']: row['realtime_state'] for row in payload['matches']}
+    if scenario == 'missing_card':
+        # The displayed ID no longer qualifies for this query. The other ID still does.
+        members[:] = [other]
+    elif scenario == 'invalid_group':
+        other['basis'] = 'UNRESOLVED'
+    elif scenario == 'identity_change':
+        states[shown]['fixture_id'] = 'unexpected-fixture'
+    elif scenario == 'expired':
+        states[shown]['live_valid_until_madrid'] = states[shown]['provider_observed_at']
+    elif scenario == 'other_score':
+        state = states[other['id']]
+        observation = datetime.fromisoformat(state['provider_observed_at']) + timedelta(seconds=1)
+        state.update(provider_observed_at=observation.isoformat(), score_home=4)
+    elif scenario in ('wrapped_first', 'wrapped_last'):
+        payload['matches'].sort(key=lambda row: row['id'] == shown, reverse=scenario == 'wrapped_first')
+    else:
+        raise AssertionError(scenario)
+    return payload
+
+
+@pytest.mark.parametrize('scenario,lane,width,alias', [
+    ('real', 'live', 390, '01-local-same-21'),
+    ('real', 'live', 1366, 'zz-local-same-21'),
+    ('real', 'break', 320, 'zz-local-same-21'),
+] + [(case, 'live', 390, 'zz-local-same-21') for case in (
+    'wrapped_first', 'wrapped_last', 'other_score', 'missing_card', 'invalid_group', 'identity_change', 'expired',
+)])
+def test_directo_notice_uses_visible_groups(owned_directo, auth_server, scenario, lane, width, alias):
+    import os
+    from playwright.sync_api import sync_playwright
+    from engines.v934_realtime_sports_engine import invalidate_realtime_cache
+    from test_picks_read_path_efficiency import business_state
+
+    database, origin = owned_directo[1], auth_server[2]
+    target = '/directo?f=' + lane + '&q=Madrid'
+    item = _duplicate_observation(database, lane, alias)
+    invalidate_realtime_cache()
+    before = business_state(database)
+    blocked, errors, requests, frames = [], [], [], []
+
+    def own_get(route):
+        req = route.request
+        if not req.url.startswith(origin + '/') or req.method != 'GET':
+            blocked.append(req.resource_type)
+            return route.abort()
+        if req.url.startswith(origin + '/api/realtime/sports?'):
+            requests.append(req.url)
+            if frames:
+                return route.fulfill(status=200, json=frames.pop())
+        return route.continue_()
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.environ['NEMESIS_QA_CHROMIUM'])
+        try:
+            ctx = browser.new_context(viewport={'width': width, 'height': 845}, locale='es-ES',
+                                      timezone_id='Europe/Madrid', reduced_motion='reduce', service_workers='block')
+            ctx.route('**/*', own_get)
+            page = ctx.new_page()
+            page.on('pageerror', lambda error: errors.append(type(error).__name__))
+            page.set_default_timeout(6500)
+            page.clock.install()
+            assert page.goto(origin + target, wait_until='networkidle').status == 200
+            scope = page.locator('[data-v934-directo="inplace-v1"]')
+            frame = json.loads(scope.locator('[data-directo-fixture-identity]').text_content())
+            view = frame['fixture_identity']['view']
+            assert view['groups_before_limit'] == len({m['group'] for m in view['members']}) == 1
+            assert {m['id'] for m in view['members']} == {'af-980000021', alias}
+            assert {m['basis'] for m in view['members']} == {'PROVIDER_NATIVE_FIXTURE'}
+            notice = scope.locator('[data-directo-notice]')
+            refresh = scope.locator('[data-directo-refresh-list]')
+            card = scope.locator('[data-v934-match-id]')
+            assert card.count() == 1 and refresh.count() == notice.count() == 1
+            shown = card.get_attribute('data-v934-match-id')
+            score = card.locator('[data-v934-score]').inner_text()
+            focus = card.locator('a[href^="/match/"]').first
+            focus.focus()
+
+            def observed(view_count, visible):
+                assert scope.get_attribute('data-directo-live-count-state') == 'OBSERVED'
+                assert scope.get_attribute('data-directo-view-live-count') == str(view_count)
+                assert scope.get_attribute('data-directo-visible-live-count') == str(visible)
+
+            def poll():
+                # There is a synchronous expiry check before fetch and a second draw after it.
+                scope.evaluate("""el => {
+                    if (window.drawObserver) window.drawObserver.disconnect();
+                    window.receivedDraws = 0;
+                    window.drawObserver = new MutationObserver(list => { window.receivedDraws += list.length; });
+                    window.drawObserver.observe(
+                        el, {attributes:true, attributeFilter:['data-directo-live-count-state']});
+                }""")
+                with page.expect_response(lambda r: '/api/realtime/sports?' in r.url and 'directo-v2' in r.url) as poll:
+                    page.clock.fast_forward(46000)
+                assert poll.value.status in (200, 304)
+                page.wait_for_function('window.receivedDraws >= 2')
+
+            observed(1, 1)
+            assert not refresh.is_visible() and not notice.is_visible()
+            if scenario != 'real':
+                frames.append(_notice_frame(frame, shown, scenario))
+            poll()
+            assert len(requests) == 1 and not frames
+            if scenario in ('invalid_group', 'identity_change'):
+                assert scope.get_attribute('data-directo-live-count-state') == 'NOT_ESTABLISHED'
+                assert 'Recuento no disponible' in notice.inner_text()
+                if scenario == 'identity_change':
+                    assert card.get_attribute('data-canonical-live') == 'false'
+            elif scenario == 'expired':
+                observed(1, 0)
+                assert card.get_attribute('data-canonical-live') == 'false'
+                assert notice.is_visible() and refresh.is_visible()
+                assert 'no confirman' in notice.inner_text()
+            elif scenario == 'missing_card':
+                observed(1, 0)
+                assert refresh.is_visible() and 'fuera de esta vista' in notice.inner_text()
+            else:
+                observed(1, 1)
+                assert not refresh.is_visible() and not notice.is_visible()
+            assert business_state(database) == before
+            if scenario == 'real':
+                raw = json.loads(item['raw_json'])
+                raw['fixture']['id'] = 989900042
+                raw['teams']['away'].update(id=67021, name='Sevilla')
+                item.update(id='af-989900042', external_id='989900042', away_team='Sevilla',
+                            away_team_id='67021', raw_json=json.dumps(raw))
+                with sqlite3.connect(database) as db:
+                    _insert_observation(db, item)
+                invalidate_realtime_cache()
+                after = business_state(database)
+                poll()
+                observed(2, 1)
+                assert refresh.is_visible() and refresh.get_attribute('href') == target
+                assert 'fuera de esta vista' in notice.inner_text() and len(requests) == 2
+                assert business_state(database) == after
+            assert card.count() == 1 and card.get_attribute('data-v934-match-id') == shown
+            assert card.locator('[data-v934-score]').inner_text() == score
+            assert focus.evaluate('el => el === document.activeElement')
+            assert page.url == origin + target and not errors and not blocked
+        finally:
+            browser.close()
+
+
+def _retained_agenda(owned_directo, monkeypatch, count):
+    from test_realtime_request_read_efficiency import _cohort, _freeze
+    a, path, anchor = _cohort(owned_directo, count=count)
+    _freeze(a, monkeypatch, anchor)
+    kickoff = anchor - timedelta(minutes=60)
+    observed = anchor - timedelta(minutes=5)
+    with sqlite3.connect(path) as db:
+        raw = json.loads(db.execute("SELECT raw_json FROM matches WHERE id='af-981000000'").fetchone()[0])
+        raw['fixture'].update(date=kickoff.isoformat(), status={'short': '2H', 'elapsed': 62})
+        raw['goals'] = {'home': 2, 'away': 1}
+        db.execute("""UPDATE matches SET match_date=?, kickoff_iso=?, kickoff_time=?, raw_json=?, status='2H',
+                      minute=62, home_score=2, away_score=1, updated_at=?, last_synced_at=?
+                      WHERE id='af-981000000'""",
+                   (kickoff.date().isoformat(), kickoff.isoformat(), kickoff.strftime('%H:%M'), json.dumps(raw),
+                    observed.isoformat(), observed.isoformat()))
+    return a, path, anchor
+
+
+@pytest.mark.parametrize('route,role,retained', [
+    ('/live', 'anonymous', True),
+    ('/directo?f=break', 'ELITE', False),
+    ('/directo?q=owned', 'FREE', True),
+    ('/live-center?f=with_pick', 'PRO', False),
+])
+def test_directo_retention_does_not_rebuild_future_agenda(owned_directo, monkeypatch, route, role, retained):
+    from engines.v934_realtime_sports_engine import invalidate_realtime_cache
+    from test_picks_read_path_efficiency import business_state, capture
+
+    a, path, anchor = _retained_agenda(owned_directo, monkeypatch, 16)
+    client = client_for(owned_directo, role)
+    full = a._v1002_retained_directo_observations
+    normalize = a._v991_normalize_frame
+    calls = []
+    def track(row, evaluated):
+        calls.append(row['id'])
+        return normalize(row, evaluated)
+    def observe(*args, **kwargs):
+        with monkeypatch.context() as span:
+            span.setattr(a, '_v991_normalize_frame', track)
+            return full(*args, **kwargs)
+    monkeypatch.setattr(a, '_v1002_retained_directo_observations', observe)
+    invalidate_realtime_cache()
+    original = business_state(path)
+    with monkeypatch.context() as baseline:
+        baseline.setattr(a, '_v1002_outside_retention_window', lambda row, now: False, raising=False)
+        with capture(a) as previous:
+            before = client.get(route)
+    assert len(calls) == 18
+    calls.clear()
+    with capture(a) as current:
+        after = client.get(route)
+    assert before.status_code == after.status_code == 200
+    assert before.data == after.data
+    then = previous[-1]['live_experience']
+    view = current[-1]['live_experience']
+    assert then['fixture_bootstrap'] == view['fixture_bootstrap']
+    assert then['matches'] == view['matches']
+    assert then['retained_observations'] == view['retained_observations']
+    rows = view['retained_observations']
+    assert [row['id'] for row in rows] == (['af-981000000'] if retained else [])
+    if retained:
+        state = rows[0]['realtime_state']
+        assert state['is_stale'] and not state['is_live'] and not state['live_valid_until_madrid']
+        assert datetime.fromisoformat(state['provider_observed_at']) == anchor - timedelta(minutes=5)
+    assert original == business_state(path)
+    assert sorted(calls) == ['af-980000021', 'af-981000000']
+
+
+@pytest.mark.parametrize('evaluation,kickoff,outside', [
+    ('2026-03-29T18:00:00+02:00', '2026-03-28T17:00:00.001+01:00', False),
+    ('2026-03-29T18:00:00+02:00', '2026-03-28T17:00:00+01:00', True),
+    ('2026-10-25T18:00:00+01:00', '2026-10-24T18:30:00+02:00', True),
+    ('2026-12-26T00:02:00+01:00', '2026-12-25T23:59:00+01:00', False),
+    ('2026-12-26T00:02:00+01:00', '2026-12-25T23:02:00Z', False),
+    ('2026-12-26T00:02:00+01:00', '2026-12-26T00:02:00.001', True),
+    ('2026-12-26T00:02:00+01:00', 'invalid', False),
+    ('2026-12-26T00:02:00+01:00', None, False),
+])
+def test_directo_retention_window_requires_definite_elapsed_time(app_module, evaluation, kickoff, outside):
+    moment = datetime.fromisoformat(evaluation).astimezone(app_module.MADRID_TZ)
+    item = {'kickoff_iso': kickoff, 'match_date': '2020-01-01', 'kickoff_time': '20:00'}
+    assert app_module._v1002_outside_retention_window(item, moment) is outside
+
+
+def test_directo_retention_reads_kickoff_after_ranking_and_keeps_fallback(owned_directo, monkeypatch):
+    a, path, anchor = _retained_agenda(owned_directo, monkeypatch, 2)
+    with sqlite3.connect(path) as db:
+        db.row_factory = sqlite3.Row
+        stale = dict(db.execute("SELECT * FROM matches WHERE id='af-981000000'").fetchone())
+    other = dict(stale, id='other-observation', kickoff_iso='invalid', commence_time=stale['kickoff_iso'])
+    changed = dict(stale, kickoff_iso=(anchor + timedelta(hours=4)).isoformat())
+    def rank(row):
+        if row is changed:
+            row['kickoff_iso'] = stale['kickoff_iso']
+        return 0
+    monkeypatch.setattr(a, 'match_quality_score', rank)
+    owned = (None,) * 5 + ([(changed, None), (other, None)],)
+    with a.app.test_request_context('/directo'):
+        result = a._v1002_retained_directo_observations({}, owned, {'lane': 'live', 'query': ''})
+    assert [item['id'] for item in result] == ['af-981000000', 'other-observation']
+    assert all(item['realtime_state']['is_stale'] for item in result)
