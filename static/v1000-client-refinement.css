@@ -257,7 +257,7 @@ body.ns-app .ns-jornada-card .ns-jornada-quote > a[aria-disabled=true] {
   color: #ffd28e;
   font-size: .875rem;
 }
-body.ns-app .ns-jornada-card .ns-quote-pending > a { color: #88defa; text-decoration: underline; }
+body.ns-app .ns-jornada-card h3 a > small { color: #88defa; font-size: .8125rem; }
 body.ns-app .ns-jornada-card > details > summary { color: #c9ddef; font-size: .875rem; }
 body.ns-app .ns-jornada-card .ns-match-odds {
   display: grid;
@@ -272,6 +272,29 @@ body.ns-app .ns-jornada-card blockquote { margin: 6px 0; padding-inline-start: 1
 @media (max-width: 1023px) {
   body.ns-app .ns-jornada-card .ns-jornada-quote > a.v933-action { margin-inline-end: 0 !important; }
   body.ns-app .v933-picks-board .ns-jornada-card > details > summary { padding-inline-end: 0; }
+}
+/* Wide, shallow Home views need room for two full team names and the first action. */
+@media (min-width: 1150px) and (max-height: 640px) {
+  body.ns-app [data-v1000-home] .ns-jornada:has([data-provider-match]):has(.ns-jornada-filter-panel:not([open])) {
+    grid-template-columns: minmax(0,1fr) minmax(0,1fr) auto auto;
+  }
+  body.ns-app [data-v1000-home] .ns-jornada:has([data-provider-match]) > .ns-jornada-filter-panel:not([open]) {
+    grid-column: 3;
+  }
+  body.ns-app [data-v1000-home] .ns-jornada:has([data-provider-match]) > .ns-jornada-filter-panel:not([open]) ~ [data-combi-refresh-status] {
+    grid-area: 1 / 2;
+    align-self: center;
+    margin: 0;
+    font-size: .875rem;
+  }
+  body.ns-app [data-v1000-home] .ns-jornada:has(.ns-jornada-filter-panel:not([open])) .ns-jornada-jump {
+    grid-column: 4;
+  }
+  body.ns-app [data-v1000-home] .ns-jornada-card h3 { margin-block: 3px; }
+  body.ns-app [data-v1000-home] .ns-jornada-card .ns-jornada-selection {
+    margin-block: 3px;
+    padding-block: 2px;
+  }
 }
 @media (min-width: 1024px) and (max-height: 740px) {
   body.ns-app .ns-jornada-card:last-child .ns-jornada-quote > a.v933-action { margin-inline-end: 54px !important; }
